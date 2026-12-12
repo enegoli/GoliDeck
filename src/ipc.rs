@@ -1,7 +1,16 @@
 //! Communication between the dock process and the settings window.
 
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, RegisterWindowMessageW};
+use std::cell::RefCell;
+use std::path::Path;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, FindWindowW, GetClassNameW, GetWindowThreadProcessId,
+    HWND_MESSAGE, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, WM_COPYDATA, WNDCLASSEXW,
+};
 use windows::core::{PCWSTR, w};
 
 pub const DOCK_CLASS: PCWSTR = w!("GoliDeck.Dock");
@@ -67,33 +76,81 @@ pub fn settings_window_open() -> bool {
 
 /// `COPYDATASTRUCT::dwData` of a live preview (UTF-8 TOML of the whole config).
 pub const PREVIEW_MAGIC: usize = 0x474F_4C44; // "GOLD"
+const CONFIRM_MAGIC: usize = 0x474F_4C43;
+const CONFIRM_CLASS: PCWSTR = w!("GoliDeck.Preview");
+pub const MAX_PREVIEW_BYTES: usize = 4 << 20;
 
-/// Sends a configuration to the running dock so it is shown at once, before it is saved.
-/// `sender_hwnd` must be the settings window's native HWND so the dock can verify the
-/// sender belongs to the same GoliDeck executable.
-/// Returns false if there is no dock or it did not respond.
-pub fn send_preview(cfg: &crate::config::Config, sender_hwnd: isize) -> bool {
-    use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-    use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COPYDATA};
-    if sender_hwnd == 0 {
-        return false;
-    }
-    let Ok(text) = toml::to_string(cfg) else { return false };
+thread_local! {
+    static CONFIRM_WINDOW: Option<HWND> = create_confirm_window();
+    static PENDING: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn is_peer(hwnd: HWND, class: PCWSTR) -> bool {
+    let mut pid = 0;
+    let mut name = [0u16; 64];
     unsafe {
-        let Ok(hwnd) = FindWindowW(DOCK_CLASS, PCWSTR::null()) else { return false };
-        if hwnd.is_invalid() {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let len = GetClassNameW(hwnd, &mut name);
+        if pid == 0 || pid == std::process::id() || len <= 0
+            || &name[..len as usize] != class.as_wide()
+        {
             return false;
         }
+    }
+    let peer = crate::dock::fullscreen::process_path(pid);
+    let Ok(peer) = Path::new(&peer).canonicalize() else { return false };
+    let Ok(own) = crate::paths::exe_path().canonicalize() else { return false };
+    peer.as_os_str().eq_ignore_ascii_case(own.as_os_str())
+}
+
+fn create_confirm_window() -> Option<HWND> {
+    unsafe {
+        let instance = GetModuleHandleW(None).ok()?;
+        let class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            hInstance: instance.into(),
+            lpszClassName: CONFIRM_CLASS,
+            lpfnWndProc: Some(confirm_proc),
+            ..Default::default()
+        };
+        if RegisterClassExW(&class) == 0 {
+            return None;
+        }
+        CreateWindowExW(
+            Default::default(), CONFIRM_CLASS, PCWSTR::null(), Default::default(),
+            0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(instance.into()), None,
+        ).ok()
+    }
+}
+
+unsafe extern "system" fn confirm_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg != WM_COPYDATA || lp.0 == 0 {
+        return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+    }
+    let cds = unsafe { &*(lp.0 as *const COPYDATASTRUCT) };
+    if cds.dwData != CONFIRM_MAGIC || cds.lpData.is_null() || cds.cbData as usize > MAX_PREVIEW_BYTES {
+        return LRESULT(0);
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(cds.lpData.cast::<u8>(), cds.cbData as usize) };
+    let matches = PENDING.with_borrow(|pending| pending.as_deref().map(str::as_bytes) == Some(bytes));
+    LRESULT(matches as isize)
+}
+
+fn send_data(hwnd: HWND, sender: HWND, magic: usize, bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > MAX_PREVIEW_BYTES {
+        return false;
+    }
+    unsafe {
         let cds = COPYDATASTRUCT {
-            dwData: PREVIEW_MAGIC,
-            cbData: text.len() as u32,
-            lpData: text.as_ptr() as *mut _,
+            dwData: magic,
+            cbData: bytes.len() as u32,
+            lpData: bytes.as_ptr() as *mut _,
         };
         let mut result = 0usize;
         let sent = SendMessageTimeoutW(
             hwnd,
             WM_COPYDATA,
-            WPARAM(sender_hwnd as usize),
+            WPARAM(sender.0 as usize),
             LPARAM(&cds as *const COPYDATASTRUCT as isize),
             SMTO_ABORTIFHUNG,
             500,
@@ -101,6 +158,27 @@ pub fn send_preview(cfg: &crate::config::Config, sender_hwnd: isize) -> bool {
         );
         sent.0 != 0 && result == 1
     }
+}
+
+/// WPARAM is only a claimed sender. Round-trip the exact bytes to the settings
+/// thread, which handles synchronous messages while waiting for the dock's reply.
+pub fn confirm_preview(sender: HWND, dock: HWND, bytes: &[u8]) -> bool {
+    is_peer(sender, CONFIRM_CLASS) && send_data(sender, dock, CONFIRM_MAGIC, bytes)
+}
+
+pub fn send_preview(cfg: &crate::config::Config) -> bool {
+    let Ok(dock) = (unsafe { FindWindowW(DOCK_CLASS, PCWSTR::null()) }) else { return false };
+    if !is_peer(dock, DOCK_CLASS) {
+        return false;
+    }
+    let Some(sender) = CONFIRM_WINDOW.with(|window| *window) else { return false };
+    let Ok(text) = toml::to_string(cfg) else { return false };
+    PENDING.set(Some(text));
+    let sent = PENDING.with_borrow(|pending| {
+        pending.as_ref().is_some_and(|text| send_data(dock, sender, PREVIEW_MAGIC, text.as_bytes()))
+    });
+    PENDING.set(None);
+    sent
 }
 
 pub fn dock_running() -> bool {
@@ -138,5 +216,24 @@ pub fn open_settings_new(kind: crate::config::ItemKind, pos: usize) {
 pub fn start_dock() {
     if let Err(e) = std::process::Command::new(crate::paths::exe_path()).spawn() {
         crate::util::log(&format!("failed to start dock: {e}"));
+    }
+}
+
+#[cfg(all(test, feature = "live-os-tests"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "uses a message-only window; does not contact a running dock"]
+    fn preview_requires_the_pending_bytes_and_another_process() {
+        let window = CONFIRM_WINDOW.with(|window| window.unwrap());
+        let check = |bytes: &[u8]| send_data(window, window, CONFIRM_MAGIC, bytes);
+        assert!(!check(b"test"));
+        PENDING.set(Some("test".into()));
+        assert!(check(b"test"));
+        assert!(!check(b"other"));
+        assert!(!confirm_preview(window, window, b"test"));
+        PENDING.set(None);
+        assert!(!check(b"test"));
     }
 }

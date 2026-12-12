@@ -3,11 +3,13 @@
 //! never touches the network.
 
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use windows::Win32::Globalization::{MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 
 use crate::images::ImageLoader;
+use golideck_core::fs_util::write_atomic;
+use golideck_core::security::url::parse_http_url;
 pub use golideck_core::html::host_of;
 use golideck_core::html::{
     base_href, charset_in, code_page, head_part, icon_links, manifest_link, page_title,
@@ -18,7 +20,7 @@ use golideck_core::html::{
 const RETRY_AFTER: Duration = Duration::from_secs(24 * 3600);
 const PAGE_LIMIT: usize = 2 << 20;
 const ICON_LIMIT: usize = 1 << 20;
-const TIMEOUT_MS: i32 = 8000;
+const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// What was found out about a page.
 #[derive(Debug, Clone, Default)]
@@ -64,12 +66,21 @@ pub fn forget(url: &str) {
     }
 }
 
+fn allowed_resource(parent: &str, resource: &str) -> bool {
+    match (parse_http_url(parent), parse_http_url(resource)) {
+        (Some(page), Some(child)) => !page.secure || child.secure,
+        _ => false,
+    }
+}
+
 /// Fetches the page title and icon (blocking: call on a worker thread with COM initialized).
 pub fn fetch(url: &str, loader: &ImageLoader) -> PageInfo {
+    // One network deadline for the page, manifest, redirects and every icon candidate.
+    let deadline = Instant::now() + FETCH_TIMEOUT;
     let mut info = PageInfo { url: url.to_string(), ..Default::default() };
     let mut candidates: Vec<(i32, String)> = Vec::new();
     let mut page_url = url.to_string();
-    match crate::net::get(url, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", PAGE_LIMIT, TIMEOUT_MS) {
+    match crate::net::get(url, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", PAGE_LIMIT, deadline) {
         Ok(r) if (200..300).contains(&r.status) => {
             page_url = r.final_url.clone();
             if r.content_type.to_ascii_lowercase().contains("html") || r.content_type.is_empty() {
@@ -80,36 +91,39 @@ pub fn fetch(url: &str, loader: &ImageLoader) -> PageInfo {
                     .and_then(|b| crate::net::join_url(&page_url, &b))
                     .unwrap_or_else(|| page_url.clone());
                 candidates = icon_links(head, &base);
-                if let Some(m) = manifest_link(head, &base) {
-                    candidates.extend(manifest_icons(&m));
+                if let Some(m) = manifest_link(head, &base)
+                    && allowed_resource(&page_url, &m)
+                {
+                    candidates.extend(manifest_icons(&m, deadline));
                 }
             }
         }
-        Ok(r) => crate::util::log(&format!("page {url}: HTTP {}", r.status)),
-        Err(e) => crate::util::log(&format!("page {url}: {e}")),
+        Ok(r) => crate::util::log(&format!("page fetch: HTTP {}", r.status)),
+        Err(_) => crate::util::log("page fetch failed"),
     }
     if let Some(fav) = crate::net::join_url(&page_url, "/favicon.ico") {
         candidates.push((20, fav));
     }
+    candidates.retain(|(_, src)| allowed_resource(&page_url, src));
     candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
     candidates.dedup_by(|a, b| a.1 == b.1);
-    let _ = std::fs::create_dir_all(cache_dir());
+    // An abort during decoding must leave the same retry delay as a normal failure.
+    let Some(marker) = cache_file(url, "none") else { return info };
+    if write_atomic(&marker, b"").is_err() {
+        return info;
+    }
     for (_, icon_url) in candidates.iter().take(5) {
-        if let Some(path) = download_icon(icon_url, url, loader) {
+        if let Some(path) = download_icon(icon_url, url, loader, deadline) {
             info.icon = Some(path);
             break;
         }
     }
-    if info.icon.is_none()
-        && let Some(p) = cache_file(url, "none") {
-            let _ = std::fs::write(p, b"");
-        }
     info
 }
 
 /// Downloads one icon candidate and stores it as PNG (at most 256 px).
-fn download_icon(icon_url: &str, page_url: &str, loader: &ImageLoader) -> Option<PathBuf> {
-    let r = crate::net::get(icon_url, "image/*,*/*;q=0.5", ICON_LIMIT, TIMEOUT_MS).ok()?;
+fn download_icon(icon_url: &str, page_url: &str, loader: &ImageLoader, deadline: Instant) -> Option<PathBuf> {
+    let r = crate::net::get(icon_url, "image/*,*/*;q=0.5", ICON_LIMIT, deadline).ok()?;
     if !(200..300).contains(&r.status) || r.body.is_empty() {
         return None;
     }
@@ -199,12 +213,12 @@ fn decode_text(body: &[u8], content_type: &str) -> String {
 }
 
 /// Icons listed in a web app manifest.
-fn manifest_icons(url: &str) -> Vec<(i32, String)> {
+fn manifest_icons(url: &str, deadline: Instant) -> Vec<(i32, String)> {
     let Ok(r) = crate::net::get(
         url,
         "application/manifest+json,application/json,*/*;q=0.5",
         256 * 1024,
-        TIMEOUT_MS,
+        deadline,
     ) else {
         return Vec::new();
     };
@@ -218,6 +232,9 @@ fn manifest_icons(url: &str) -> Vec<(i32, String)> {
                 .iter()
                 .filter_map(|i| {
                     let src = crate::net::join_url(&r.final_url, i.get("src")?.as_str()?)?;
+                    if !allowed_resource(&r.final_url, &src) {
+                        return None;
+                    }
                     let size = i
                         .get("sizes")
                         .and_then(|s| s.as_str())
@@ -229,6 +246,21 @@ fn manifest_icons(url: &str) -> Vec<(i32, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::allowed_resource;
+
+    #[test]
+    fn resources_cannot_downgrade_their_parent() {
+        let secure = "https://example.org/";
+        let plain = "http://example.org/";
+        assert!(!allowed_resource(secure, plain));
+        assert!(allowed_resource(secure, secure));
+        assert!(allowed_resource(plain, secure));
+        assert!(allowed_resource(plain, plain));
+    }
 }
 
 #[cfg(all(test, feature = "live-os-tests"))]

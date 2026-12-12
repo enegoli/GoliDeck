@@ -114,25 +114,42 @@ pub fn quote_arg(s: &str) -> String {
     out
 }
 
-/// Returns true if an executable extension is safe to receive dropped file paths as arguments.
-///
-/// `.bat` and `.cmd` are deliberately excluded because `cmd.exe` interprets shell
-/// metacharacters (`&`, `|`, `%`, `^`, `!`) even inside double quotes (BatBadBut).
-pub fn is_safe_drop_target_path(target: &str) -> bool {
-    let ext = Path::new(target.trim())
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    matches!(ext.as_deref(), Some("exe" | "com" | "lnk"))
+/// Windows path syntax, independent of the platform running the core tests.
+fn program_path(target: &str) -> &str {
+    let path = target.trim().trim_matches('"').trim();
+    let drive = matches!(path.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..]);
+    let start = if drive { 2 } else { 0 };
+    let end = path[start..].find(':').map_or(path.len(), |i| start + i);
+    path[..end].trim_end_matches([' ', '.'])
 }
 
-/// Returns true if `ext` is a batch/script extension that would invoke `cmd.exe` parsing.
+fn program_name(target: &str) -> &str {
+    program_path(target)
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+}
+
+/// A link is only a candidate. Its destination must pass `is_safe_argument_program`.
+pub fn is_safe_drop_target_path(target: &str) -> bool {
+    if target.is_empty() || target.contains(['\0', '"']) || program_path(target) != target {
+        return false;
+    }
+    let name = program_name(target).to_ascii_lowercase();
+    !name.contains(':')
+        && name != "cmd.exe"
+        && (name.ends_with(".exe") || name.ends_with(".com") || name.ends_with(".lnk"))
+}
+
+/// Only direct executables can receive untrusted arguments. Never quote for cmd.exe.
+pub fn is_safe_argument_program(target: &str) -> bool {
+    is_safe_drop_target_path(target) && !target.to_ascii_lowercase().ends_with(".lnk")
+}
+
+/// Recognize batch files even with quotes, trailing dots/spaces or a stream suffix.
 pub fn is_batch_script_path(target: &str) -> bool {
-    let ext = Path::new(target.trim())
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    matches!(ext.as_deref(), Some("bat" | "cmd"))
+    let name = program_name(target).to_ascii_lowercase();
+    name.ends_with(".bat") || name.ends_with(".cmd")
 }
 
 #[cfg(test)]

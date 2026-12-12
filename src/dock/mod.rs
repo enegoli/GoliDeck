@@ -22,7 +22,6 @@ pub mod ticker;
 mod watch_web;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
@@ -74,39 +73,6 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 pub(crate) static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
 pub(crate) static WEB_DONE_QUEUE: Mutex<Vec<crate::web::PageInfo>> = Mutex::new(Vec::new());
 
-/// Verifies that the sender HWND passed in `WM_COPYDATA`'s `WPARAM` belongs to a
-/// process running the same GoliDeck executable image.
-fn is_same_executable_sender(sender_wp: WPARAM) -> bool {
-    if sender_wp.0 == 0 {
-        return false;
-    }
-    let sender_hwnd = HWND(sender_wp.0 as *mut _);
-    let mut pid = 0u32;
-    unsafe {
-        if !IsWindow(Some(sender_hwnd)).as_bool() {
-            return false;
-        }
-        GetWindowThreadProcessId(sender_hwnd, Some(&mut pid));
-    }
-    if pid == 0 {
-        return false;
-    }
-    if pid == std::process::id() {
-        return true;
-    }
-    let sender_path = fullscreen::process_path(pid);
-    if sender_path.is_empty() {
-        return false;
-    }
-    let own = crate::paths::exe_path();
-    let own_cmp = std::fs::canonicalize(&own).unwrap_or(own);
-    let sender_buf = PathBuf::from(&sender_path);
-    let sender_cmp = std::fs::canonicalize(&sender_buf).unwrap_or(sender_buf);
-    own_cmp
-        .to_string_lossy()
-        .eq_ignore_ascii_case(&sender_cmp.to_string_lossy())
-}
-
 thread_local! {
     static DOCK: RefCell<Option<Dock>> = const { RefCell::new(None) };
 }
@@ -155,12 +121,26 @@ pub fn load_or_create_config() -> Config {
             cfg
         }
         Err(e) => {
-            crate::util::log(&format!("config error, using defaults: {e}"));
+            crate::util::log("configuration load failed, using defaults");
+            let recovery = match crate::config::preserve_failed_config() {
+                Ok(path) => format!(
+                    "{} {}",
+                    crate::i18n::tr("Backup:", "バックアップ先:"),
+                    path.display()
+                ),
+                Err(err) => format!(
+                    "{}\n{err}",
+                    crate::i18n::tr(
+                        "Backup failed. Saving is disabled to protect the original file.",
+                        "退避に失敗しました。元のファイルを保護するため、保存を無効にしました。",
+                    )
+                ),
+            };
             unsafe {
                 MessageBoxW(
                     None,
                     &HSTRING::from(format!(
-                        "{}\n\n{e}",
+                        "{}\n{recovery}\n\n{e}",
                         crate::i18n::tr(
                             "Could not load the configuration file. Starting with default settings.",
                             "設定ファイルを読み込めませんでした。既定の設定で起動します。",
@@ -596,20 +576,22 @@ impl Dock {
                 return Some(LRESULT(0));
             }
             WM_COPYDATA => {
-                if lp.0 == 0 || !is_same_executable_sender(wp) {
-                    crate::util::log("preview rejected: untrusted sender");
+                if lp.0 == 0 || wp.0 == 0 {
                     return Some(LRESULT(0));
                 }
                 let cds = unsafe { &*(lp.0 as *const COPYDATASTRUCT) };
                 if cds.dwData != crate::ipc::PREVIEW_MAGIC
                     || cds.lpData.is_null()
-                    || cds.cbData > 4 << 20
+                    || cds.cbData as usize > crate::ipc::MAX_PREVIEW_BYTES
                 {
                     return Some(LRESULT(0));
                 }
                 let bytes = unsafe {
                     std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize)
                 };
+                if !crate::ipc::confirm_preview(HWND(wp.0 as *mut _), self.hwnd, bytes) {
+                    return Some(LRESULT(0));
+                }
                 match std::str::from_utf8(bytes)
                     .map_err(|e| e.to_string())
                     .and_then(|t| toml::from_str::<Config>(t).map_err(|e| e.to_string()))
@@ -619,7 +601,7 @@ impl Dock {
                         self.frame();
                         return Some(LRESULT(1));
                     }
-                    Err(e) => crate::util::log(&format!("preview rejected: {e}")),
+                    Err(_) => crate::util::log("preview rejected: invalid configuration"),
                 }
                 return Some(LRESULT(0));
             }
@@ -689,7 +671,7 @@ impl Dock {
                     self.fetch_web_info();
                 }
                 Ok(None) => {}
-                Err(e) => crate::util::log(&format!("reload failed: {e}")),
+                Err(_) => crate::util::log("reload failed: saving disabled"),
             }
             self.frame();
             return Some(LRESULT(0));

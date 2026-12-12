@@ -553,27 +553,6 @@ impl Dock {
         }
     }
 
-    /// Adds dropped files to a stack (or copies/moves them into its folder).
-    pub(crate) fn drop_into_stack(&mut self, idx: usize, files: Vec<String>, keys: u32) {
-        let Some(stack) = self.cfg.items.get(idx).cloned() else {
-            return;
-        };
-        if stack.is_folder_stack() {
-            let folder = crate::util::expand_env(stack.target.trim());
-            if keys & 0x4 != 0 {
-                launch::move_into(files, folder);
-            } else {
-                launch::copy_into(files, folder);
-            }
-            return;
-        }
-        let data: Vec<super::dragdrop::Dropped> = files
-            .iter()
-            .map(|f| super::dragdrop::Dropped::file(f))
-            .collect();
-        self.drop_into_group(idx, &data);
-    }
-
     /// Adds dropped files, apps and links to a group.
     pub(crate) fn drop_into_group(&mut self, idx: usize, data: &[super::dragdrop::Dropped]) {
         let items: Vec<Item> = data.iter().map(super::item_from_dropped).collect();

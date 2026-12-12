@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use golideck_core::security::cmd::{is_safe_argument_program, is_safe_drop_target_path};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -36,8 +37,41 @@ impl Drop for ComGuard {
     }
 }
 
+type LaunchCommand = (String, String, String);
+
+/// Execute the checked program itself: asking the shell to reopen the link could
+/// select a different target. Keep its preset arguments and working directory.
+fn argument_command(
+    file: String,
+    args: String,
+    mut dir: String,
+    resolve: impl FnOnce(&str) -> Option<LaunchCommand>,
+) -> Option<LaunchCommand> {
+    if !is_safe_drop_target_path(&file) {
+        return None;
+    }
+    if is_safe_argument_program(&file) {
+        return Some((file, args, dir));
+    }
+    let (program, mut preset, link_dir) = resolve(&file)?;
+    if !is_safe_argument_program(&program) {
+        return None;
+    }
+    if dir.is_empty() {
+        dir = link_dir;
+    }
+    if !preset.is_empty() {
+        preset.push(' ');
+    }
+    preset.push_str(&args);
+    Some((program, preset, dir))
+}
+
 /// What will actually be executed for an item: (file, parameters, working dir).
 pub fn command_for(item: &Item, extra_files: &[String]) -> Option<(String, String, String)> {
+    if !extra_files.is_empty() && !accepts_files(item) {
+        return None;
+    }
     let mut args = expand_env(&item.args);
     for f in extra_files {
         if !args.is_empty() {
@@ -60,11 +94,13 @@ pub fn command_for(item: &Item, extra_files: &[String]) -> Option<(String, Strin
             if browser.is_empty() {
                 Some((url.to_string(), String::new(), String::new()))
             } else {
-                let dir = Path::new(&browser)
-                    .parent()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                Some((browser, quote_arg(url), dir))
+                let (browser, args, mut dir) = argument_command(
+                    browser, quote_arg(url), String::new(), crate::resolve::shortcut_command,
+                )?;
+                if dir.is_empty() && let Some(parent) = Path::new(&browser).parent() {
+                    dir = parent.to_string_lossy().into_owned();
+                }
+                Some((browser, args, dir))
             }
         }
         ItemKind::Command => {
@@ -127,12 +163,11 @@ pub fn command_for(item: &Item, extra_files: &[String]) -> Option<(String, Strin
             if target.to_ascii_lowercase().starts_with("shell:") {
                 return Some((explorer_exe(), quote_arg(&target), String::new()));
             }
-            // Guard against cmd.exe metacharacter injection if extra files were somehow supplied to a batch file.
-            if !extra_files.is_empty() && golideck_core::security::cmd::is_batch_script_path(&target)
-            {
-                return None;
-            }
             let mut dir = expand_env(item.workdir.trim());
+            if !extra_files.is_empty() {
+                (target, args, dir) =
+                    argument_command(target, args, dir, crate::resolve::shortcut_command)?;
+            }
             if dir.is_empty() {
                 let p = Path::new(&target);
                 if p.is_file()
@@ -237,29 +272,29 @@ fn apps_folder_launch_id(item: &Item, extra_files: &[String]) -> Option<(String,
 
 /// Launches an item (optionally passing dropped files to it).
 pub fn launch(item: &Item, extra_files: Vec<String>) {
-    let Some((file, params, dir)) = command_for(item, &extra_files) else {
-        return;
-    };
-    let apps_launch = apps_folder_launch_id(item, &extra_files);
+    let item = item.clone();
     let show = match item.run {
         RunMode::Normal => SW_SHOWNORMAL.0,
         RunMode::Minimized => SW_SHOWMINNOACTIVE.0,
         RunMode::Maximized => SW_SHOWMAXIMIZED.0,
     };
-    let verb = runs_elevated(item, &file).then_some("runas");
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
     std::thread::spawn(move || {
         let _com = ComGuard::new();
-        if let Some((aumid, app_args)) = apps_launch
+        let Some((file, params, dir)) = command_for(&item, &extra_files) else {
+            return;
+        };
+        let verb = runs_elevated(&item, &file).then_some("runas");
+        if let Some((aumid, app_args)) = apps_folder_launch_id(&item, &extra_files)
             && activate_app(&aumid, &app_args).is_ok() {
                 return;
             }
         if let Err(e) = shell_execute_verb(verb, &file, &params, &dir, show) {
             // ERROR_CANCELLED: the user declined the elevation prompt.
             if e.code().0 as u32 != 0x800704C7 {
-                crate::util::log(&format!("launch failed: {file} {params}: {e}"));
+                crate::util::log(&format!("launch failed: HRESULT {:#x}", e.code().0));
             }
         }
     });
@@ -304,6 +339,9 @@ fn file_op(func: u32, files: Vec<String>, to: Option<String>) {
             fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMMKDIR.0) as u16,
             ..Default::default()
         };
+        if let Some(folder) = &to && !Path::new(folder).is_dir() {
+            return;
+        }
         let r = unsafe { SHFileOperationW(&mut op) };
         if r != 0 {
             crate::util::log(&format!("file operation {func} failed: {r:#x}"));
@@ -354,7 +392,7 @@ pub fn recycle(files: Vec<String>) {
 
 /// Target folder of an item if it points to a directory.
 pub fn folder_target(item: &Item) -> Option<String> {
-    if item.kind != ItemKind::Shortcut {
+    if item.kind != ItemKind::Shortcut && !item.is_folder_stack() {
         return None;
     }
     let t = expand_env(item.target.trim());
@@ -376,7 +414,7 @@ pub fn accepts_files(item: &Item) -> bool {
     if lower.starts_with("shell:") || lower.starts_with("::") {
         return false;
     }
-    golideck_core::security::cmd::is_safe_drop_target_path(&t)
+    is_safe_drop_target_path(&t)
 }
 
 #[cfg(test)]
@@ -407,6 +445,38 @@ mod tests {
         );
         let plain = Item::shortcut("Notepad", r"C:\Windows\notepad.exe");
         assert_eq!(apps_folder_launch_id(&plain, &[]), None);
+    }
+
+    #[test]
+    fn missing_stack_folder_is_not_a_drop_target() {
+        let stack = Item::stack("Missing", "");
+        assert_eq!(folder_target(&stack), None);
+        let stack = Item::stack("Not a folder", file!());
+        assert_eq!(folder_target(&stack), None);
+    }
+
+    #[test]
+    fn arguments_only_reach_checked_executables() {
+        let command = |dest: Option<&str>| {
+            argument_command("app.lnk".into(), "doc.txt".into(), String::new(), |_| {
+                Some((dest?.into(), "--open".into(), r"C:\Work".into()))
+            })
+        };
+        assert!(command(None).is_none());
+        for path in ["app.bat", "app.CMD", "cmd.exe", "other.lnk", ""] {
+            assert!(command(Some(path)).is_none());
+        }
+        assert_eq!(
+            command(Some("editor.exe")),
+            Some(("editor.exe".into(), "--open doc.txt".into(), r"C:\Work".into()))
+        );
+        let mut web = Item::web("Page", "https://example.org/");
+        for browser in ["cmd.exe", "browser.bat", "browser.cmd"] {
+            web.browser = browser.into();
+            assert!(command_for(&web, &[]).is_none());
+        }
+        web.browser = "browser.exe".into();
+        assert!(command_for(&web, &[]).is_some());
     }
 
     #[test]

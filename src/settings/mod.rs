@@ -294,7 +294,7 @@ impl SettingsApp {
         if self.cfg != self.previewed {
             if self.preview_at.elapsed() >= Duration::from_millis(30) && (self.isolated || self.hwnd != 0) {
                 if !self.isolated {
-                    self.dock_running = crate::ipc::send_preview(&self.cfg.clone().sanitized(), self.hwnd);
+                    self.dock_running = crate::ipc::send_preview(&self.cfg.clone().sanitized());
                 }
                 self.previewed = self.cfg.clone();
                 self.preview_at = Instant::now();

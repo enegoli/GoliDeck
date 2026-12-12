@@ -7,11 +7,12 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use golideck_core::fs_util::write_atomic;
+use golideck_core::config::Config;
+use golideck_core::fs_util::{backup_unreadable_config, write_atomic};
 use golideck_core::paths::DataPaths;
 use golideck_core::security::cida::parse_cida;
 use golideck_core::security::cmd::{
-    image_bytes, is_batch_script_path, is_safe_drop_target_path, quote_arg,
+    image_bytes, is_batch_script_path, is_safe_argument_program, is_safe_drop_target_path, quote_arg,
 };
 use golideck_core::security::log::sanitize_log_message;
 use golideck_core::security::path::{is_safe_single_name, safe_relative};
@@ -145,8 +146,29 @@ fn regression_ssrf_and_crlf_and_host_pinning() {
 }
 
 #[test]
+fn regression_translated_addresses() {
+    for address in [
+        "192.0.0.1",
+        "64:ff9b::10.0.0.1",
+        "64:ff9b:1::192.168.0.1",
+        "2002:7f00:1::1",
+    ] {
+        assert!(is_blocked_ip(address.parse().unwrap()), "{address}");
+    }
+    for address in ["64:ff9b::8.8.8.8", "2002:808:808::1"] {
+        assert!(!is_blocked_ip(address.parse().unwrap()), "{address}");
+    }
+}
+
+#[test]
 fn regression_batch_drop_injection_and_arg_quoting() {
     for dangerous in [
+        "run.bat.",
+        "run.bat::$DATA",
+        "\"run.bat\"",
+        "RUN.BAT",
+        "run.cmd",
+        r"C:\tools\run.CMD. :stream.exe",
         r"C:\Scripts\build.bat",
         r"C:\Scripts\BUILD.BAT",
         r"C:\Scripts\deploy.cmd",
@@ -157,6 +179,10 @@ fn regression_batch_drop_injection_and_arg_quoting() {
     }
 
     assert!(is_safe_drop_target_path(r"C:\Program Files\App\app.exe"));
+    assert!(is_safe_argument_program(r"C:\Program Files\App\app.exe"));
+    for path in ["cmd.exe", r"C:\Windows\System32\CMD.EXE", "tool.lnk", "cmd.exe. ", "tool.bat:foo.exe"] {
+        assert!(!is_safe_argument_program(path), "{path}");
+    }
     assert!(!is_safe_drop_target_path(""));
     assert!(!is_safe_drop_target_path("C:\\app.exe\0.txt"));
 
@@ -165,6 +191,47 @@ fn regression_batch_drop_injection_and_arg_quoting() {
     assert_eq!(quote_arg("line1\rline2"), "\"line1\rline2\"");
     assert_eq!(quote_arg(r#"a"b c"#), r#""a\"b c""#);
     assert_eq!(image_bytes(u32::MAX, 2), None);
+}
+
+#[test]
+fn huge_finite_coordinates_do_not_panic() {
+    let mut parts = Vec::new();
+    for i in 0..20 {
+        match i {
+            0 | 12 => parts.push("M-3e38 -3e38L3e38 3e38Z".into()),
+            6 => parts.push("M3e38 -3e38L-3e38 3e38Z".into()),
+            _ => {}
+        }
+        let x = (i * 37) % 250;
+        parts.push(format!("M{x} 0V256H{}V0Z", x + 2));
+    }
+    let svg = format!(r#"<svg viewBox="0 0 256 256"><path d="{}"/></svg>"#, parts.join(" "));
+    for px in [32, 64, 128, 256] {
+        assert!(render_svg(&svg, px, None).is_some());
+    }
+}
+
+#[test]
+#[ignore = "extended SVG regression; run in release mode"]
+fn shuffled_svg_coordinates() {
+    let mut seed = 42u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed as usize
+    };
+    for i in 0..3000 {
+        let mut parts = Vec::new();
+        for _ in 0..20 {
+            let x = next() % 250;
+            parts.push(format!("M{x} 0V256H{}V0Z", x + 2));
+        }
+        for j in 0..=i % 12 {
+            let diagonal = if j % 2 == 0 { "M-3e38 -3e38L3e38 3e38Z" } else { "M3e38 -3e38L-3e38 3e38Z" };
+            parts.insert(next() % (parts.len() + 1), diagonal.into());
+        }
+        let svg = format!(r#"<svg viewBox="0 0 256 256"><path d="{}"/></svg>"#, parts.join(" "));
+        assert!(render_svg(&svg, 256, None).is_some());
+    }
 }
 
 #[test]
@@ -218,6 +285,24 @@ fn regression_cida_malformed_buffers() {
     bad_cb.extend_from_slice(&1u16.to_le_bytes());
     bad_cb.extend_from_slice(&0u16.to_le_bytes());
     assert!(parse_cida(&bad_cb).is_none());
+}
+
+#[test]
+fn failed_config_load_preserves_previous_backups_and_original_bytes() {
+    let dir = make_temp_dir("recovery");
+    let path = dir.join("config.toml");
+    assert!(backup_unreadable_config(&path).is_err());
+    fs::write(&path, b"invalid = [").unwrap();
+    assert!(Config::load_from(&path).is_err());
+    let first = backup_unreadable_config(&path).unwrap();
+    assert_eq!(first, dir.join("config.toml.bad"));
+    fs::write(&path, b"\xff").unwrap();
+    let second = backup_unreadable_config(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"\xff");
+    Config::default().save_to(&path).unwrap();
+    assert_eq!(fs::read(first).unwrap(), b"invalid = [");
+    assert_eq!(fs::read(second).unwrap(), b"\xff");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

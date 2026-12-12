@@ -181,12 +181,38 @@ pub fn command_icon(command: &str) -> Option<String> {
     find_program(&file).map(|p| format!("shell:{p}"))
 }
 
-/// Icon location set in a `.lnk` shortcut, else its target: (path, icon index).
-pub fn shortcut_icon(lnk: &str) -> Option<(String, Option<i32>)> {
+fn load_link(lnk: &str) -> Option<IShellLinkW> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let file: IPersistFile = link.cast().ok()?;
         file.Load(&HSTRING::from(lnk), STGM_READ).ok()?;
+        Some(link)
+    }
+}
+
+/// Read all launch fields from the same link. Never use the icon path as a program.
+pub fn shortcut_command(lnk: &str) -> Option<(String, String, String)> {
+    let link = load_link(lnk)?;
+    let mut buf = vec![0u16; 32768];
+    unsafe {
+        link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+        let path = expand_env(&from_wide(&buf));
+        if !Path::new(&path).is_absolute() || !Path::new(&path).is_file() {
+            return None;
+        }
+        buf.fill(0);
+        link.GetArguments(&mut buf).ok()?;
+        let args = from_wide(&buf);
+        buf.fill(0);
+        link.GetWorkingDirectory(&mut buf).ok()?;
+        Some((path, args, expand_env(&from_wide(&buf))))
+    }
+}
+
+/// Icon location set in a `.lnk` shortcut, else its target: (path, icon index).
+pub fn shortcut_icon(lnk: &str) -> Option<(String, Option<i32>)> {
+    let link = load_link(lnk)?;
+    unsafe {
         let mut buf = vec![0u16; 1024];
         let mut index = 0i32;
         if link.GetIconLocation(&mut buf, &mut index).is_ok() {
@@ -218,6 +244,39 @@ mod tests {
     use super::*;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::UI::Shell::{SHCreateItemFromParsingName, SHGetIDListFromObject};
+
+    #[test]
+    #[ignore = "reads temporary Windows Shell links without executing them"]
+    fn checks_link_destination_before_building_a_drop_command() {
+        let dir = std::env::temp_dir().join(format!("golideck-link-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            for ext in ["exe", "bat", "cmd"] {
+                let target = dir.join(format!("sample.{ext}"));
+                let path = dir.join(format!("sample-{ext}.lnk"));
+                std::fs::write(&target, []).unwrap();
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                link.SetPath(&HSTRING::from(target.as_os_str())).unwrap();
+                link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str())).unwrap();
+                link.SetArguments(&HSTRING::from("--open")).unwrap();
+                let file: IPersistFile = link.cast().unwrap();
+                file.Save(&HSTRING::from(path.as_os_str()), true).unwrap();
+                let item = crate::config::Item::shortcut("Sample", path.to_string_lossy());
+                let command = crate::dock::launch::command_for(&item, &["doc.txt".into()]);
+                if ext == "exe" {
+                    let (program, args, cwd) = command.unwrap();
+                    assert_eq!(Path::new(&program), target);
+                    assert_eq!(args, "--open doc.txt");
+                    assert_eq!(Path::new(&cwd), dir);
+                } else {
+                    assert!(command.is_none());
+                }
+            }
+            CoUninitialize();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     #[ignore = "queries live Windows Shell COM / AppsFolder"]

@@ -16,6 +16,17 @@ use windows::core::HSTRING;
 use crate::config::*;
 
 const REG_KEY: &str = "Software\\RocketDock";
+const MAX_IMPORT_ITEMS: i64 = 4096;
+
+fn import_count(count: i64) -> Result<usize, String> {
+    if !(0..=MAX_IMPORT_ITEMS).contains(&count) {
+        return Err(crate::i18n::tr(
+            "Invalid RocketDock item count.",
+            "RocketDock のアイテム数が不正です。",
+        ).into());
+    }
+    Ok(count as usize)
+}
 
 enum Source {
     Registry,
@@ -385,7 +396,7 @@ pub fn import() -> Result<(Config, ImportReport), String> {
     }
 
     // --- Items ---
-    let count = src.num("Icons", "count").unwrap_or(0).max(0) as usize;
+    let count = import_count(src.num("Icons", "count").unwrap_or(0))?;
     let mut items = Vec::new();
     for i in 0..count {
         let g = |k: &str| src.get("Icons", &format!("{i}-{k}")).unwrap_or_default();
@@ -442,6 +453,14 @@ pub fn import() -> Result<(Config, ImportReport), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounds_item_count_before_import() {
+        assert_eq!(import_count(3), Ok(3));
+        assert!(import_count(MAX_IMPORT_ITEMS).is_ok());
+        assert!(import_count(-1).is_err());
+        assert!(import_count(i64::MAX).is_err());
+    }
 
     #[test]
     fn ini_parsing() {

@@ -105,7 +105,7 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
 }
 
 fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, _, _] = ip.octets();
+    let [a, b, c, _] = ip.octets();
     ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
@@ -118,6 +118,7 @@ fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
         // 100.64.0.0/10 (Carrier-Grade NAT / Tailscale / internal mesh)
         || (a == 100 && (64..=127).contains(&b))
         // 192.0.0.0/24, 198.18.0.0/15 (benchmarking), 240.0.0.0/4 (reserved)
+        || (a == 192 && b == 0 && c == 0)
         || (a == 198 && (b == 18 || b == 19))
         || a >= 240
 }
@@ -129,7 +130,18 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4() {
         return is_blocked_ipv4(v4);
     }
-    let seg0 = ip.segments()[0];
+    let [seg0, b, c, d, e, f, _, _] = ip.segments();
+    let bytes = ip.octets();
+    // Local-use NAT64 has no single fixed placement of the translated address.
+    if [seg0, b, c] == [0x64, 0xff9b, 1] {
+        return true;
+    }
+    if [seg0, b, c, d, e, f] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        return is_blocked_ipv4(Ipv4Addr::new(bytes[12], bytes[13], bytes[14], bytes[15]));
+    }
+    if seg0 == 0x2002 {
+        return is_blocked_ipv4(Ipv4Addr::new(bytes[2], bytes[3], bytes[4], bytes[5]));
+    }
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()

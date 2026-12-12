@@ -43,7 +43,7 @@ body:
     attributes:
       label: GoliDeck version & edition / バージョンと形式
       description: Version number and whether you use the Installer or Portable edition. / バージョンと、インストーラー版・ポータブル版の別
-      placeholder: e.g. v0.1.0 (Installer) / v0.1.0 (Portable)
+      placeholder: e.g. v0.1.1 (Installer) / v0.1.1 (Portable)
     validations:
       required: true
 

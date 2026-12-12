@@ -5,11 +5,13 @@ mod raster;
 mod xml;
 
 use path::shape;
-use raster::{composite, fill_coverage, stroke_coverage};
+use raster::{RenderBudget, composite, fill_coverage, stroke_coverage};
 use xml::{Nums, TagKind, gradient_colors, parse_len, tokenize};
 
 const MAX_SVG_DEPTH: usize = 64;
 const MAX_SHAPE_OPS: usize = 2_048;
+// Pixel visits and scanline edge checks, across all shapes in one icon.
+const MAX_RASTER_WORK: usize = 96 * 1024 * 1024;
 
 /// Premultiplied RGBA image buffer (shared with Win32 image loader).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +127,15 @@ const SKIPPED: [&str; 14] = [
 /// Renders an SVG into a `px` x `px` image (premultiplied RGBA), fitted and centered.
 /// `color` is used for `currentColor` (black when `None`).
 pub fn render_svg(svg: &str, px: u32, color: Option<[u8; 3]>) -> Option<Rgba> {
+    render_with_budget(svg, px, color, RenderBudget(MAX_RASTER_WORK))
+}
+
+fn render_with_budget(
+    svg: &str,
+    px: u32,
+    color: Option<[u8; 3]>,
+    mut budget: RenderBudget,
+) -> Option<Rgba> {
     let tags = tokenize(svg);
     let root = tags
         .iter()
@@ -211,7 +222,7 @@ pub fn render_svg(svg: &str, px: u32, color: Option<[u8; 3]>) -> Option<Rgba> {
                     let a = style.fill_opacity * style.opacity;
                     if a.is_finite() && a > 0.0 {
                         cov.iter_mut().for_each(|c| *c = 0.0);
-                        fill_coverage(&subs, size, size, style.even_odd, &mut cov);
+                        fill_coverage(&subs, size, size, style.even_odd, &mut cov, &mut budget)?;
                         composite(&mut out, &cov, rgb, a);
                         drawn = true;
                     }
@@ -221,7 +232,7 @@ pub fn render_svg(svg: &str, px: u32, color: Option<[u8; 3]>) -> Option<Rgba> {
                     let wdt = (style.stroke_width * style.xf.scale_factor()).min(size as f32 * 2.0);
                     if a.is_finite() && a > 0.0 && wdt.is_finite() && wdt > 0.0 {
                         cov.iter_mut().for_each(|c| *c = 0.0);
-                        stroke_coverage(&subs, size, size, wdt, style.cap, &mut cov);
+                        stroke_coverage(&subs, size, size, wdt, style.cap, &mut cov, &mut budget)?;
                         composite(&mut out, &cov, rgb, a);
                         drawn = true;
                     }
@@ -244,6 +255,17 @@ mod tests {
 
     fn alpha(img: &Rgba, x: usize, y: usize) -> u8 {
         img.pixels[(y * img.width as usize + x) * 4 + 3]
+    }
+
+    #[test]
+    fn strokes_share_one_document_budget() {
+        let line = r#"<path fill="none" stroke="black" stroke-width="20" d="M0 0L10 10"/>"#;
+        let render = |paths: &str| {
+            let svg = format!(r#"<svg viewBox="0 0 10 10">{paths}</svg>"#);
+            render_with_budget(&svg, 10, None, RenderBudget(200))
+        };
+        assert!(render(line).is_some());
+        assert!(render(&line.repeat(2)).is_none());
     }
 
     #[test]

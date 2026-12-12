@@ -6,7 +6,7 @@ use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYME
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{
-    CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
+    CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE,
     IDropTarget, IDropTarget_Impl, ReleaseStgMedium,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
@@ -47,7 +47,7 @@ pub trait DropHandler {
     fn drag_enter(&mut self, data: Vec<Dropped>, x: i32, y: i32, keys: u32) -> DROPEFFECT;
     fn drag_over(&mut self, x: i32, y: i32, keys: u32) -> DROPEFFECT;
     fn drag_leave(&mut self);
-    fn drop_files(&mut self, x: i32, y: i32, keys: u32) -> DROPEFFECT;
+    fn drop_files(&mut self, x: i32, y: i32, keys: u32, source: DROPEFFECT) -> DROPEFFECT;
 }
 
 pub type HandlerBridge = fn(&mut dyn FnMut(&mut dyn DropHandler));
@@ -203,15 +203,16 @@ fn dropped_of(obj: &IDataObject) -> Vec<Dropped> {
     url_of(obj).into_iter().collect()
 }
 
-/// Our wish, adjusted to what the drag source allows.
-fn allowed(effect: DROPEFFECT, allowed: DROPEFFECT) -> DROPEFFECT {
-    if effect == DROPEFFECT_NONE || effect.0 & allowed.0 != 0 {
-        return effect;
+/// Creating a dock entry can copy the offered data. Never substitute a file
+/// operation or tell a move-only source to delete its original for a link.
+pub(super) fn allowed(effect: DROPEFFECT, source: DROPEFFECT) -> DROPEFFECT {
+    if effect.0 & source.0 != 0 {
+        effect
+    } else if effect == DROPEFFECT_LINK && source.0 & DROPEFFECT_COPY.0 != 0 {
+        DROPEFFECT_COPY
+    } else {
+        DROPEFFECT_NONE
     }
-    [DROPEFFECT_LINK, DROPEFFECT_COPY, DROPEFFECT_MOVE]
-        .into_iter()
-        .find(|e| e.0 & allowed.0 != 0)
-        .unwrap_or(DROPEFFECT_NONE)
 }
 
 impl IDropTarget_Impl for DropTarget_Impl {
@@ -262,8 +263,8 @@ impl IDropTarget_Impl for DropTarget_Impl {
         let mut effect = DROPEFFECT_NONE;
         let (x, y, k) = (pt.x, pt.y, grfkeystate.0);
         let source_allows = unsafe { *pdweffect };
-        (self.handler)(&mut |h| effect = h.drop_files(x, y, k));
-        unsafe { *pdweffect = allowed(effect, source_allows) };
+        (self.handler)(&mut |h| effect = h.drop_files(x, y, k, source_allows));
+        unsafe { *pdweffect = effect };
         Ok(())
     }
 }
@@ -275,12 +276,16 @@ pub fn new_target(handler: HandlerBridge) -> IDropTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::System::Ole::DROPEFFECT_MOVE;
 
     #[test]
     fn effects_follow_the_source() {
         let both = DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0);
         assert_eq!(allowed(DROPEFFECT_LINK, both), DROPEFFECT_LINK);
-        assert_eq!(allowed(DROPEFFECT_MOVE, both), DROPEFFECT_LINK);
+        assert_eq!(allowed(DROPEFFECT_MOVE, both), DROPEFFECT_NONE);
+        assert_eq!(allowed(DROPEFFECT_MOVE, DROPEFFECT_MOVE), DROPEFFECT_MOVE);
+        assert_eq!(allowed(DROPEFFECT_COPY, DROPEFFECT_LINK), DROPEFFECT_NONE);
+        assert_eq!(allowed(DROPEFFECT_LINK, DROPEFFECT_MOVE), DROPEFFECT_NONE);
         assert_eq!(allowed(DROPEFFECT_LINK, DROPEFFECT_COPY), DROPEFFECT_COPY);
         assert_eq!(allowed(DROPEFFECT_NONE, both), DROPEFFECT_NONE);
     }

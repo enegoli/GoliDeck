@@ -297,7 +297,6 @@ impl Dock {
                     && (item.kind == ItemKind::Group
                         || (all_files
                             && (item.kind == ItemKind::RecycleBin
-                                || item.is_folder_stack()
                                 || launch::folder_target(item).is_some()))
                         || (all_files_or_urls && launch::accepts_files(item)));
                 let slot = &l.slots[si];
@@ -305,7 +304,7 @@ impl Dock {
                 let middle = (0.25..=0.75).contains(&t) || !item.kind.is_divider() && locked;
                 if accepts && (middle || locked) {
                     DropAt::Onto(idx)
-                } else if locked {
+                } else if locked || (middle && item.is_folder_stack() && all_files) {
                     DropAt::None
                 } else if t < 0.5 {
                     DropAt::Insert(items_before)
@@ -326,9 +325,7 @@ impl Dock {
                     DROPEFFECT_MOVE
                 } else if item.kind == ItemKind::Group {
                     DROPEFFECT_LINK
-                } else if (launch::folder_target(item).is_some() || item.is_folder_stack())
-                    && keys & 0x4 != 0
-                {
+                } else if keys & 0x4 != 0 && launch::folder_target(item).is_some() {
                     DROPEFFECT_MOVE
                 } else {
                     DROPEFFECT_COPY
@@ -386,12 +383,15 @@ impl dragdrop::DropHandler for Dock {
         self.needs_redraw = true;
     }
 
-    fn drop_files(&mut self, x: i32, y: i32, keys: u32) -> DROPEFFECT {
-        let effect = self.update_ext_drag(x, y, keys);
+    fn drop_files(&mut self, x: i32, y: i32, keys: u32, source: DROPEFFECT) -> DROPEFFECT {
+        let effect = dragdrop::allowed(self.update_ext_drag(x, y, keys), source);
         let Some(e) = self.ext_drag.take() else {
             return DROPEFFECT_NONE;
         };
         self.needs_redraw = true;
+        if effect == DROPEFFECT_NONE {
+            return DROPEFFECT_NONE;
+        }
         match e.at {
             DropAt::None => DROPEFFECT_NONE,
             DropAt::Insert(pos) => {
@@ -407,19 +407,22 @@ impl dragdrop::DropHandler for Dock {
                 let files = e.files();
                 if item.kind == ItemKind::Group {
                     self.drop_into_group(i, &e.data);
-                } else if item.is_folder_stack() {
-                    self.drop_into_stack(i, files, keys);
                 } else if item.kind == ItemKind::RecycleBin {
                     launch::recycle(files);
+                    return DROPEFFECT_NONE;
                 } else if let Some(folder) = launch::folder_target(&item) {
-                    if keys & 0x4 != 0 {
+                    if effect == DROPEFFECT_MOVE {
                         launch::move_into(files, folder);
                     } else {
                         launch::copy_into(files, folder);
                     }
-                } else {
+                    // The dock performs the operation. The source must not delete anything.
+                    return DROPEFFECT_NONE;
+                } else if effect == DROPEFFECT_COPY && launch::accepts_files(&item) {
                     let args: Vec<String> = e.data.iter().map(|d| d.target.clone()).collect();
                     launch::launch(&item, args);
+                } else {
+                    return DROPEFFECT_NONE;
                 }
                 effect
             }

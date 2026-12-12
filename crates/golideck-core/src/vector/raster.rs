@@ -3,8 +3,26 @@
 use super::Cap;
 use super::path::SubPath;
 
+/// Shared by every paint in one document. Charge before entering costly pixel loops.
+pub(super) struct RenderBudget(pub(super) usize);
+
+impl RenderBudget {
+    fn charge(&mut self, units: usize) -> Option<()> {
+        self.0 = self.0.checked_sub(units)?;
+        Some(())
+    }
+}
+
 /// Coverage (0..1) of the filled shape, per pixel.
-pub(crate) fn fill_coverage(subs: &[SubPath], w: usize, h: usize, even_odd: bool, cov: &mut [f32]) {
+pub(super) fn fill_coverage(
+    subs: &[SubPath],
+    w: usize,
+    h: usize,
+    even_odd: bool,
+    cov: &mut [f32],
+    budget: &mut RenderBudget,
+) -> Option<()> {
+    budget.charge(cov.len())?;
     struct Edge {
         x0: f32,
         y0: f32,
@@ -29,7 +47,7 @@ pub(crate) fn fill_coverage(subs: &[SubPath], w: usize, h: usize, even_odd: bool
         }
     }
     if edges.is_empty() {
-        return;
+        return Some(());
     }
     let ymin = edges
         .iter()
@@ -45,6 +63,7 @@ pub(crate) fn fill_coverage(subs: &[SubPath], w: usize, h: usize, even_odd: bool
         .clamp(0.0, h as f32) as usize)
         .min(h);
     const SS: usize = 5;
+    budget.charge((ymax - ymin).checked_mul(SS)?.checked_mul(w + edges.len())?)?;
     let mut xs: Vec<(f32, i32)> = Vec::new();
     let mut row = vec![0f32; w + 1];
     for y in ymin..ymax {
@@ -55,13 +74,16 @@ pub(crate) fn fill_coverage(subs: &[SubPath], w: usize, h: usize, even_odd: bool
             for e in &edges {
                 if sy >= e.y0 && sy < e.y1 {
                     let t = (sy - e.y0) / (e.y1 - e.y0);
-                    xs.push((e.x0 + (e.x1 - e.x0) * t, e.dir));
+                    let x = e.x0 + (e.x1 - e.x0) * t;
+                    if x.is_finite() {
+                        xs.push((x, e.dir));
+                    }
                 }
             }
             if xs.len() < 2 {
                 continue;
             }
-            xs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            xs.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut wind = 0;
             for k in 0..xs.len() - 1 {
                 wind += xs[k].1;
@@ -85,17 +107,20 @@ pub(crate) fn fill_coverage(subs: &[SubPath], w: usize, h: usize, even_odd: bool
             *o = (*o + r / SS as f32).min(1.0);
         }
     }
+    Some(())
 }
 
 /// Coverage of the stroked outline: distance to the polyline, so joins are round.
-pub(crate) fn stroke_coverage(
+pub(super) fn stroke_coverage(
     subs: &[SubPath],
     w: usize,
     h: usize,
     width: f32,
     cap: Cap,
     cov: &mut [f32],
-) {
+    budget: &mut RenderBudget,
+) -> Option<()> {
+    budget.charge(cov.len())?;
     let r = width * 0.5;
     let (r_draw, alpha) = if width < 1.0 {
         (0.5, width.max(0.0))
@@ -147,6 +172,7 @@ pub(crate) fn stroke_coverage(
             let y0 = ((a.1.min(b.1) - pad).floor().clamp(0.0, h as f32)) as usize;
             let x1 = ((a.0.max(b.0) + pad).ceil().clamp(0.0, w as f32) as usize).min(w);
             let y1 = ((a.1.max(b.1) + pad).ceil().clamp(0.0, h as f32) as usize).min(h);
+            budget.charge((x1 - x0) * (y1 - y0))?;
             for y in y0..y1 {
                 let py = y as f32 + 0.5;
                 for x in x0..x1 {
@@ -175,6 +201,7 @@ pub(crate) fn stroke_coverage(
             }
         }
     }
+    Some(())
 }
 
 /// Source-over of a coverage mask in one color onto premultiplied RGBA.
