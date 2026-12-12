@@ -8,6 +8,33 @@ A lightweight application dock for Windows 10 / 11 (x64), inspired by RocketDock
 
 The application UI (dock context menu, settings window, and installer) supports both **English** and **Japanese** — it automatically follows your Windows display language and can also be switched anytime under **Settings → General → Language**.
 
+![GoliDeck hover magnification demo](assets/demo-dock.gif)
+
+*Hover magnification demo (custom monochrome Liquid Glass icons with reflections)*
+
+![GoliDeck dock screenshot](assets/screenshot-dock.png)
+
+## Download
+
+Download the latest release from [GitHub Releases](https://github.com/enegoli/GoliDeck/releases/latest):
+
+| Edition | File | Recommended for |
+| --- | --- | --- |
+| **Installer** | `GoliDeck-Setup-<version>.exe` | Most users. Per-user install to `%LOCALAPPDATA%\Programs\GoliDeck` (no admin privileges required), Start Menu shortcuts, optional auto-start, clean upgrades and uninstall via Windows Settings → Apps. |
+| **Portable** | `GoliDeck-<version>-portable-x64.zip` | USB drives or users who prefer no installer. Extract and run `GoliDeck.exe` — includes an empty `portable` marker file so all config, icons, skins, and caches stay inside the extracted folder. |
+
+> [!NOTE]
+> **Windows Defender SmartScreen warning**
+>
+> Because GoliDeck is an independent open-source project distributed without a paid code-signing certificate, Windows Defender SmartScreen may display **"Windows protected your PC"** on first launch.
+>
+> - To run the downloaded installer or executable, click **"More info"** → **"Run anyway"**.
+> - You can verify file integrity against `SHA256SUMS.txt` attached to each release:
+>   ```powershell
+>   Get-FileHash .\GoliDeck-Setup-0.1.0.exe -Algorithm SHA256
+>   ```
+> - If you prefer not to run prebuilt binaries, you can build from source yourself (see [Building & Verification](#building--verification)) and run `scripts\security-harness.ps1` to audit the compiled binary's Win32 PE import table against `security\allowed-imports.txt`.
+
 ## Features
 
 - Place the dock on any screen edge (top, bottom, left, right) on any monitor, with smooth bubble or plateau magnification on hover
@@ -19,7 +46,17 @@ The application UI (dock context menu, settings window, and installer) supports 
 - Custom icons from images (`png`, `ico`, `svg`, `jpg`), `exe`/`dll` resources, or an integrated icon library (Lucide, Material Symbols, Tabler Icons, Fluent UI System Icons, Simple Icons) with global and per-item styling (colors, backgrounds, shapes, borders, shadows, glass)
 - Automatic disable when a fullscreen or borderless-fullscreen window covers the dock's monitor, with a configurable exclusion list
 - Automatic one-time import of existing RocketDock settings on first launch (items, position, skins, fonts, auto-hide, etc.)
-- Lightweight software rendering for the dock (no GPU context needed, ~5–7 MB resident memory in Task Manager), single standalone executable, no Visual C++ Redistributable required
+- Lightweight CPU software rendering for the dock (no resident GPU context needed; ~5–8 MB Private Working Set while idle — see [Memory Usage](#memory-usage)), single standalone executable, no Visual C++ Redistributable required
+
+### Memory Usage
+
+The dock renders using a lightweight software renderer without keeping a GPU context resident:
+
+- **Metric:** Private Working Set (the "Memory" column in Windows Task Manager's Processes tab)
+- **Measured example:** **~7.5 MB** Private Working Set (~9.1 MB committed private bytes) while idle with the settings window closed
+- **Measurement conditions:** Windows 11 (x64), 2560×1440 at 100% DPI, 22 items (19 icons + 3 separators), 50 px base icon size (98 px zoomed), reflections enabled, Lightweight Mode off
+- **Typical range:** ~5–7 MB with fewer items or Lightweight Mode enabled; actual usage varies with item count, icon/zoom size, reflections/blur, and monitor DPI
+- **Settings window:** Opens as a separate process (`GoliDeck.exe --settings`, rendered with `egui`/OpenGL), so its memory is allocated only while the settings window is open and released immediately on close
 
 ## Usage
 
@@ -49,7 +86,7 @@ The settings window is organized into four tabs (switching to a two-column layou
 ### Configuration & Portable Mode
 
 - **Standard mode:** Stored in `%APPDATA%\GoliDeck` (`config.toml`, `icons\`, `skins\`, `golideck.log`, `iconlib.toml`, and `cache\`)
-- **Portable mode:** Place an empty file named `portable` next to `GoliDeck.exe` to store all configuration and caches in the executable's directory
+- **Portable mode:** Place an empty file named `portable` next to `GoliDeck.exe` (pre-included in the Portable ZIP release) to store all configuration and caches in the executable's directory
 - Relative paths in item targets and icon paths resolve relative to this data directory
 - Place RocketDock-compatible skins in `%APPDATA%\GoliDeck\skins\<skin-name>\` (or `skins\<skin-name>\` next to `GoliDeck.exe`)
 
@@ -60,10 +97,10 @@ When a normal foreground window covers the entire monitor where the dock resides
 ## Installation & Migrating from RocketDock
 
 1. If you use RocketDock, exit it and disable RocketDock's "Run at Startup" option (both default to the `Ctrl+Alt+R` toggle hotkey)
-2. Run the installer `GoliDeck-Setup-<version>.exe` (see **Installer** below)
-   - Or copy `GoliDeck.exe` anywhere (for example `%LOCALAPPDATA%\Programs\GoliDeck`), launch it, and enable "Start with Windows" in Settings → General
+2. Download and run `GoliDeck-Setup-<version>.exe` from [Releases](https://github.com/enegoli/GoliDeck/releases/latest)
+   - Or extract `GoliDeck-<version>-portable-x64.zip` anywhere, launch `GoliDeck.exe`, and optionally enable "Start with Windows" in Settings → General
 
-## Installer
+## Installer & Portable Packaging
 
 The installer performs a per-user installation to `%LOCALAPPDATA%\Programs\GoliDeck` without administrator privileges. Installer language automatically follows Windows UI language (English / Japanese).
 
@@ -73,18 +110,19 @@ The installer performs a per-user installation to `%LOCALAPPDATA%\Programs\GoliD
 - On upgrade, gracefully closes any running GoliDeck instance, cleans up legacy top-level Start Menu shortcuts if present, updates files, and restarts the dock
 - Uninstall via **Settings → Apps**; asks at the end whether to delete `%APPDATA%\GoliDeck` (kept by default)
 
-### Building the Installer
+### Building Release Packages
 
-Requires the build prerequisites below plus **Inno Setup 6** (`winget install JRSoftware.InnoSetup`):
+Building the installer requires the build prerequisites below plus **Inno Setup 6** (`winget install JRSoftware.InnoSetup`):
 
 | Target | Command | Output (`target\installer\`) |
 | --- | --- | --- |
-| Public distribution (default) | `powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1` | `GoliDeck-Setup-<version>.exe` |
-| Personal PC copy (bundles local skins & config) | `powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1 -Personal` | `GoliDeck-Setup-<version>-personal.exe` |
+| Public installer (default) | `powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1` | `GoliDeck-Setup-<version>.exe` |
+| Portable ZIP | `powershell -ExecutionPolicy Bypass -File installer\build-portable.ps1` | `GoliDeck-<version>-portable-x64.zip` |
+| Personal PC installer (bundles local skins & config) | `powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1 -Personal` | `GoliDeck-Setup-<version>-personal.exe` |
 
-By default, `build-installer.ps1` produces a clean redistributable installer without local skins or settings. Pass `-Personal` (or `-IncludeSkins` / `-IncludeSettings` individually) only when creating an installer for your own machines — do **not** redistribute `-personal` installers because your config may contain local paths/usernames and third-party skins carry their own authors' rights.
+By default, `build-installer.ps1` and `build-portable.ps1` produce clean redistributable packages without local skins or settings. Pass `-Personal` (or `-IncludeSkins` / `-IncludeSettings` individually) only when creating an installer for your own machines — do **not** redistribute `-personal` installers because your config may contain local paths/usernames and third-party skins carry their own authors' rights.
 
-Both builds automatically bundle `LICENSE.txt` and `THIRD-PARTY-LICENSES.txt` (generated from `cargo tree` and crate license texts by `installer\third-party-licenses.ps1`). Because the binary is unsigned, Windows Defender SmartScreen may show a warning on first launch ("More info" → "Run anyway").
+All release packages automatically bundle `LICENSE.txt` and `THIRD-PARTY-LICENSES.txt` (generated from `cargo tree` and crate license texts by `installer\third-party-licenses.ps1`).
 
 ## Building & Verification
 
@@ -123,6 +161,10 @@ Developer command-line arguments:
 
 - Third-party Docklet plugins (Stacks Docklet functionality is built in as Stacks)
 - Running-application indicators and minimizing windows to the dock
+
+## Feedback & Bug Reports
+
+Found a bug or have a feature idea? Please open an issue on [GitHub Issues](https://github.com/enegoli/GoliDeck/issues) using the Bug Report or Feature Request template (both English and Japanese are welcome).
 
 ## License
 

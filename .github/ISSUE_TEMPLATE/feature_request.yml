@@ -1,0 +1,34 @@
+name: Feature Request / 機能要望
+description: Suggest an improvement or new feature for GoliDeck / 新機能や改善のアイデアを提案します
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Both **English** and **Japanese** are welcome!
+        **日本語・英語どちらでも**お気軽にご提案ください。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case / 解決したい課題・ユースケース
+      description: What problem does this solve, or when would you use it? / どのような場面で困っている・便利にしたいか教えてください。
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution / 提案する機能・仕様
+      description: Describe how you envision this feature working. / どのような動作・設定があるとよいかご記入ください。
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context / 補足情報
+      description: Screenshots, mockups, or references to other docks if applicable. / 参考画像や他ソフトの例などがあればご記入ください。
+    validations:
+      required: false

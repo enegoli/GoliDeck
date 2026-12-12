@@ -1,0 +1,91 @@
+name: Bug Report / 不具合報告
+description: Report a bug or unexpected behavior in GoliDeck / GoliDeck の不具合や意図しない動作を報告します
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! Both **English** and **Japanese** are welcome.
+        不具合のご報告ありがとうございます。**日本語・英語どちらでも**ご記入いただけます。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened? / 発生した問題
+      description: Describe the bug clearly and concisely. / どのような不具合が起きたか教えてください。
+      placeholder: e.g. The dock does not reappear after exiting a fullscreen game.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 再現手順
+      description: Step-by-step instructions to reproduce the issue. / 問題を再現するための手順をご記入ください。
+      placeholder: |
+        1. Open ...
+        2. Click / hover on ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior / 期待される動作
+      description: What did you expect to happen instead? / 本来どう動作するべきと考えていますか？
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: GoliDeck version & edition / バージョンと形式
+      description: Version number and whether you use the Installer or Portable edition. / バージョンと、インストーラー版・ポータブル版の別
+      placeholder: e.g. v0.1.0 (Installer) / v0.1.0 (Portable)
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Windows version & monitor setup / Windows バージョンとモニター構成
+      description: Windows 10/11 build, display resolution(s), DPI scaling, and dock edge. / Windows 10/11 ビルド、解像度・DPI、ドック配置位置など
+      placeholder: e.g. Windows 11 24H2, 2560x1440 (100%), dual monitor, bottom edge
+    validations:
+      required: true
+
+  - type: dropdown
+    id: background
+    attributes:
+      label: Dock background setting / ドック背景の設定
+      options:
+        - Glass (default) / ガラス（標準）
+        - None / 背景なし
+        - Skin (RocketDock skin) / スキン
+        - Not sure / 不明
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or screenshots / ログやスクリーンショット
+      description: |
+        If available, paste relevant lines from `%APPDATA%\GoliDeck\golideck.log` (or `golideck.log` next to `GoliDeck.exe` in portable mode).
+        Please remove any personal paths or usernames before posting.
+        ログ（`golideck.log`）やスクリーンショットがあれば添付してください（ユーザー名など個人情報が含まれる場合は伏せてください）。
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist / 確認事項
+      options:
+        - label: I searched existing issues to make sure this is not a duplicate / 既存の Issue に同じ報告がないことを確認しました
+          required: false
+        - label: I removed personal file paths or private info from any logs or screenshots / ログや画像から個人情報を除きました
+          required: false

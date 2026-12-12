@@ -6,6 +6,33 @@
 
 RocketDock の操作感を踏襲した、Windows 10 / 11 (x64) 向けの軽量アプリケーションドックです。Rust で一から開発しており、[MIT License](LICENSE) の下で公開しています。
 
+![GoliDeck のホバー拡大デモ](assets/demo-dock.gif)
+
+*ホバー拡大デモ（モノクロ＋リキッドグラス風カスタム・鏡面反射ありの例）*
+
+![GoliDeck ドックのスクリーンショット](assets/screenshot-dock.png)
+
+## ダウンロード
+
+最新版は [GitHub Releases](https://github.com/enegoli/GoliDeck/releases/latest) からダウンロードできます。
+
+| 配布形式 | ファイル | おすすめの用途 |
+| --- | --- | --- |
+| **インストーラー版** | `GoliDeck-Setup-<バージョン>.exe` | 通常利用におすすめ。管理者権限なしで `%LOCALAPPDATA%\Programs\GoliDeck` へ導入でき、スタートメニュー登録・自動起動・更新・Windows の「設定 → アプリ」からのアンインストールに対応しています。 |
+| **ポータブル版** | `GoliDeck-<バージョン>-portable-x64.zip` | インストール不要で試したい場合や USB メモリでの持ち運びに。展開して `GoliDeck.exe` を起動するだけで使えます（空ファイル `portable` を同梱済みのため、設定やキャッシュはすべて展開フォルダ内に保存されます）。 |
+
+> [!NOTE]
+> **Windows Defender SmartScreen の警告について**
+>
+> GoliDeck は個人開発のオープンソースアプリであり、有料のコード署名証明書による署名がされていないため、初回起動時に Windows Defender SmartScreen の **「Windows によって PC が保護されました」** が表示されることがあります。
+>
+> - そのまま起動するには **「詳細情報」→「実行」** をクリックしてください。
+> - リリースに添付された `SHA256SUMS.txt` と比較することで、ダウンロードしたファイルの改ざんがないか検証できます。
+>   ```powershell
+>   Get-FileHash .\GoliDeck-Setup-0.1.0.exe -Algorithm SHA256
+>   ```
+> - 配布バイナリの実行を避けたい場合は、ソースコードからご自身でビルドすることもできます（「[ビルドとテスト](#ビルドとテスト)」参照）。また、`scripts\security-harness.ps1` でビルド済みバイナリの Win32 PE インポートテーブルが `security\allowed-imports.txt` の許可リストと一致することを検証できます。
+
 ## 主な特徴
 
 - 画面の上下左右どこにでも置け、マウスを近づけるとアイコンが拡大します（なめらか拡大・台形拡大）
@@ -18,7 +45,17 @@ RocketDock の操作感を踏襲した、Windows 10 / 11 (x64) 向けの軽量�
 - ドックが置かれたモニターでフルスクリーン／ボーダレスフルスクリーンのウィンドウが前面にあるときは、ドックを自動で無効にします
 - 初回起動時に RocketDock の設定（アイテム、位置、スキン、フォント、自動的に隠す など）を自動で取り込みます
 - 英語・日本語 UI の両対応（Windows の表示言語に自動追従し、設定画面の「全般」タブからいつでも切り替え可能）
-- 軽量: ドックの描画は GPU を使わない自前のソフトウェア描画で、常駐時のメモリは RocketDock と同程度（タスク マネージャーの「メモリ」で 5～7 MB 前後）。exe 1 つで動き、Visual C++ ランタイムも不要です
+- 軽量: ドックの描画は GPU を使わない自前のソフトウェア描画で、常駐時のメモリは RocketDock と同程度（アイドル時 約 5～8 MB。測定条件は下の「[メモリ使用量の測定条件](#メモリ使用量の測定条件)」を参照）。exe 1 つで動き、Visual C++ ランタイムも不要です
+
+### メモリ使用量の測定条件
+
+ドック本体は GPU コンテキストを常駐させない自前のソフトウェア描画で動作します。
+
+- **指標**: プライベート ワーキング セット（Windows タスク マネージャー「プロセス」タブの「メモリ」列に相当）
+- **実測例**: アイドル常駐時（設定画面を閉じた状態）で **約 7.5 MB**（プライベート ワーキング セット。コミットサイズ約 9.1 MB）
+- **測定環境・条件**: Windows 11 (x64) / 2560×1440 (DPI 100%)、登録アイテム 22 個（アイコン 19 個＋区切り線 3 本）、アイコンサイズ 50 px（ズーム時 98 px）、鏡面反射オン、軽量モードオフ
+- **目安・変動要因**: 登録アイテム数が少ない構成や軽量モード時は **約 5～7 MB** 程度になります。アイテム数、アイコンサイズ・ズーム倍率、鏡面反射や背景ぼかしの有無、モニターの解像度・DPI によって変動します
+- **設定画面のメモリ**: 設定画面（`GoliDeck.exe --settings`、egui / OpenGL）は別プロセスとして起動するため、開いている間だけ一時的にメモリを使用し、閉じるとすぐに解放されます
 
 ## 使い方
 
@@ -77,7 +114,7 @@ RocketDock の操作感を踏襲した、Windows 10 / 11 (x64) 向けの軽量�
 ### 設定ファイルの場所
 
 - 通常: `%APPDATA%\GoliDeck`（`config.toml`、`icons\`、`skins\`、`golideck.log`、アイコンライブラリの最近使ったもの・お気に入り `iconlib.toml`、取得したサイトのアイコンとライブラリのアイコンのキャッシュ `cache\`）
-- exe と同じフォルダに `portable` という名前の空ファイルを置くと、exe のフォルダに保存するポータブルモードになります
+- exe と同じフォルダに `portable` という名前の空ファイルを置くと、exe のフォルダに保存するポータブルモードになります（ポータブル版 ZIP には最初から同梱済みです）
 - アイテムの「リンク先」や画像に相対パスを書いた場合は、このフォルダ（ポータブルモードなら exe のフォルダ）からの相対パスになります
 
 スキンは `%APPDATA%\GoliDeck\skins\<スキン名>\`（または exe と同じフォルダの `skins\<スキン名>\`）に RocketDock 形式のまま置けば選べるようになります。
@@ -96,10 +133,10 @@ RocketDock の操作感を踏襲した、Windows 10 / 11 (x64) 向けの軽量�
 ## インストール / RocketDock からの切り替え
 
 1. RocketDock を利用している場合は、RocketDock を終了し、RocketDock 側の「Windows の起動時に実行」をオフにします（ホットキー `Ctrl+Alt+R` が重なるため）
-2. インストーラー `GoliDeck-Setup-<バージョン>.exe` を実行します（作り方は下の「インストーラー」）
-   - インストーラーを使わない場合は、`GoliDeck.exe` を任意の場所（例: `%LOCALAPPDATA%\Programs\GoliDeck`）にコピーして起動し、設定画面の「全般」タブで「Windows の起動時に起動」をオンにします
+2. [Releases](https://github.com/enegoli/GoliDeck/releases/latest) からインストーラー `GoliDeck-Setup-<バージョン>.exe` をダウンロードして実行します
+   - インストーラーを使わない場合は、ポータブル版 `GoliDeck-<バージョン>-portable-x64.zip` を任意のフォルダへ展開して `GoliDeck.exe` を起動し、必要に応じて設定画面の「全般」タブで「Windows の起動時に起動」をオンにします
 
-## インストーラー
+## インストーラーとポータブル版のビルド
 
 インストーラーは管理者権限なしで、ユーザーごとに `%LOCALAPPDATA%\Programs\GoliDeck` へインストールします。Windows の表示言語に合わせて日本語・英語を自動で切り替えます。
 
@@ -110,18 +147,17 @@ RocketDock の操作感を踏襲した、Windows 10 / 11 (x64) 向けの軽量�
 - 更新時は、実行中の GoliDeck を閉じてから上書きし、終わったら起動し直します（旧バージョンがスタートメニュー直下に作ったショートカットも自動で整理します）
 - アンインストールは「設定 → アプリ」から。GoliDeck の設定（`%APPDATA%\GoliDeck`）を消すかどうかを最後に聞きます（既定は残す）
 
-作り方（必要なもの: 下記のビルド環境に加えて Inno Setup 6。`winget install JRSoftware.InnoSetup`）:
+作り方（インストーラーのビルドには下記のビルド環境に加えて Inno Setup 6 が必要です: `winget install JRSoftware.InnoSetup`）:
 
 | 用途 | コマンド | できるファイル（`target\installer\`） |
 | --- | --- | --- |
-| 配布用（既定） | `powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1` | `GoliDeck-Setup-<バージョン>.exe` |
-| 自分の別の PC 用 | `powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1 -Personal` | `GoliDeck-Setup-<バージョン>-personal.exe` |
+| 配布用インストーラー（既定） | `powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1` | `GoliDeck-Setup-<バージョン>.exe` |
+| ポータブル版 ZIP | `powershell -ExecutionPolicy Bypass -File installer\build-portable.ps1` | `GoliDeck-<バージョン>-portable-x64.zip` |
+| 自分の別の PC 用インストーラー | `powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1 -Personal` | `GoliDeck-Setup-<バージョン>-personal.exe` |
 
-既定ではスキンや個人設定を含めないクリーンな配布用インストーラーを生成します。`-Personal`（または `-IncludeSkins` / `-IncludeSettings`）を指定した場合のみ、この PC のスキン（`%APPDATA%\GoliDeck\skins`）や設定（`config.toml` と `icons`）を同梱します。設定にはファイルのパス（ユーザー名を含む）が入り、RocketDock から取り込んだスキンやアイコンにはそれぞれ作者の権利があるので、`-personal` の付いたものは他の人に渡さないでください。
+既定ではスキンや個人設定を含めないクリーンな配布用パッケージを生成します。`-Personal`（または `-IncludeSkins` / `-IncludeSettings`）を指定した場合のみ、この PC のスキン（`%APPDATA%\GoliDeck\skins`）や設定（`config.toml` と `icons`）を同梱します。設定にはファイルのパス（ユーザー名を含む）が入り、RocketDock から取り込んだスキンやアイコンにはそれぞれ作者の権利があるので、`-personal` の付いたものは他の人に渡さないでください。
 
-どちらにも、GoliDeck 本体の `LICENSE.txt` と、組み込まれている Rust クレートのライセンス表記 `THIRD-PARTY-LICENSES.txt`（`installer\third-party-licenses.ps1` が `cargo tree` と各クレートのライセンス文から生成）が同梱されます。
-
-コード署名していないため、インターネットからダウンロードしたインストーラーを初めて開くと Windows Defender SmartScreen の警告が出ることがあります（「詳細情報」→「実行」）。
+いずれのパッケージにも、GoliDeck 本体の `LICENSE.txt` と、組み込まれている Rust クレートのライセンス表記 `THIRD-PARTY-LICENSES.txt`（`installer\third-party-licenses.ps1` が `cargo tree` と各クレートのライセンス文から生成）が同梱されます。
 
 ## ビルドとテスト
 
@@ -159,10 +195,14 @@ C ランタイムは静的にリンクし、exe が読み込む DLL は `System3
 - Docklet（ドックに載せるプラグイン）。Stacks Docklet にあたる機能はスタックとして内蔵しています
 - 実行中アプリのインジケーター表示、ウィンドウのドックへの最小化
 
+## 不具合報告・機能要望
+
+不具合のご報告や機能のご提案は、[GitHub Issues](https://github.com/enegoli/GoliDeck/issues) のテンプレート（Bug Report / Feature Request）からお気軽にお寄せください（日本語・英語どちらでも歓迎します）。
+
 ## ライセンス
 
 GoliDeck は [MIT License](LICENSE) の下で公開されています（Copyright (c) 2026 enegolin）。
 
-- **サードパーティライブラリ**: バイナリに組み込まれる Rust クレートのライセンス表記は `installer\third-party-licenses.ps1` によって生成され、インストーラー同梱の `THIRD-PARTY-LICENSES.txt` に収録されます。
+- **サードパーティライブラリ**: バイナリに組み込まれる Rust クレートのライセンス表記は `installer\third-party-licenses.ps1` によって生成され、配布パッケージ同梱の `THIRD-PARTY-LICENSES.txt` に収録されます。
 - **アイコンライブラリ**: 設定画面のアイコンライブラリで選択したアイコンは Iconify API（`api.iconify.design`）からオンデマンド取得され、各アイコンセットのライセンスに従います（Lucide: ISC / Material Symbols: Apache 2.0 / Tabler Icons: MIT / Fluent UI System Icons: MIT / Simple Icons: CC0 1.0）。Simple Icons のブランドロゴは各社の商標であり、各社のガイドラインに従って使用してください。
 - **商標・帰属について**: GoliDeck は独立したオープンソースプロジェクトであり、RocketDock および Punk Labs とは関係ありません。記載されている各製品名・名称はそれぞれの権利者に帰属します。
