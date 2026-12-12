@@ -1,0 +1,7 @@
+/target
+*.log
+Thumbs.db
+Desktop.ini
+.DS_Store
+/portable
+/THIRD-PARTY-LICENSES.txt

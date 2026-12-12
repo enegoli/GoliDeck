@@ -1,0 +1,883 @@
+//! Settings window (egui). Runs as its own process (`GoliDeck.exe --settings`). Every
+//! change is shown in the dock at once (live preview), saved to config.toml a moment
+//! later, and the dock is told to reload. While the window is open the dock stays
+//! visible (it is told so through `ipc::notify_settings_open`).
+
+mod anim_preview;
+mod apppick;
+mod backdrop;
+mod iconpick;
+mod items;
+mod pages;
+#[cfg(debug_assertions)]
+mod script;
+mod thumbs;
+mod ui;
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant, SystemTime};
+
+use eframe::egui;
+use egui::{Color32, RichText, Vec2};
+
+use crate::config::*;
+use crate::monitors::Monitor;
+use ui::{glyph, has_icons};
+
+/// Tabs of the window. There are few of them, and each keeps everything about one thing,
+/// animations included, so related settings sit next to each other: the icon size beside
+/// the hover zoom, auto-hide beside the show / hide animation, and so on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Page {
+    /// What is in the dock.
+    Items,
+    /// Each icon: size, look, labels, and how it reacts (zoom, glow, click, motion).
+    Icons,
+    /// The dock as a whole: position, length and scrolling, showing and hiding, background.
+    Dock,
+    /// The settings window and the application.
+    General,
+}
+
+impl Page {
+    const ALL: [Page; 4] = [Page::Items, Page::Icons, Page::Dock, Page::General];
+    pub fn label(self) -> &'static str {
+        match self {
+            Page::Items => crate::i18n::tr("Items", "アイテム"),
+            Page::Icons => crate::i18n::tr("Icons", "アイコン"),
+            Page::Dock => crate::i18n::tr("Dock", "ドック"),
+            Page::General => crate::i18n::tr("General", "全般"),
+        }
+    }
+    /// Tab named on the command line (`--page fullscreen`, `--page icons`, ...).
+    /// Accepts the names of earlier versions' pages too.
+    fn from_arg(s: &str) -> Option<Page> {
+        match s.to_ascii_lowercase().as_str() {
+            "items" => Some(Page::Items),
+            "icons" | "icon" | "zoom" | "labels" | "animations" | "animation" | "effects" => Some(Page::Icons),
+            "dock" | "scroll" | "appearance" | "theme" | "background" | "behavior" | "position" | "fullscreen" | "autohide" => {
+                Some(Page::Dock)
+            }
+            "general" => Some(Page::General),
+            _ => None,
+        }
+    }
+    fn glyph(self) -> char {
+        match self {
+            Page::Items => glyph::APPS,
+            Page::Icons => glyph::PHOTO,
+            Page::Dock => glyph::DOCK,
+            Page::General => glyph::SETTINGS,
+        }
+    }
+}
+
+/// Widest the content gets in one column, and the width from which the cards go in two
+/// columns (and how wide those two get at most).
+const ONE_COLUMN_MAX: f32 = 1000.0;
+const TWO_COLUMNS_FROM: f32 = 1180.0;
+const TWO_COLUMNS_MAX: f32 = 1600.0;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Confirm {
+    Import,
+    ResetAll,
+    ResetPage(Page),
+}
+
+/// A new item being filled in (from the dock's menu or the "add" menu), shown in a
+/// dialog first so an empty item never appears in the dock.
+pub(crate) struct Draft {
+    pub item: Item,
+    /// Position in the dock, or in the group `group`.
+    pub pos: usize,
+    pub group: Option<usize>,
+}
+
+pub(crate) const FONT_SUGGESTIONS: [&str; 8] = [
+    "Yu Gothic UI",
+    "Meiryo UI",
+    "BIZ UDPGothic",
+    "Segoe UI",
+    "Tahoma",
+    "MS UI Gothic",
+    "Arial",
+    "Verdana",
+];
+
+pub(crate) struct SettingsApp {
+    pub cfg: Config,
+    saved: Config,
+    changed_at: Option<Instant>,
+    file_mtime: Option<SystemTime>,
+    last_file_check: Instant,
+    /// Last configuration sent to the dock as a live preview.
+    previewed: Config,
+    preview_at: Instant,
+    page: Page,
+    /// Width of the content column this frame, and whether its cards go in two columns.
+    col_w: f32,
+    pub wide: bool,
+    search: String,
+    pub selected: Option<usize>,
+    /// Selected item inside the selected group.
+    pub selected_child: Option<usize>,
+    /// The item list changed while an editor worked on a copy: do not write it back.
+    pub structure_changed: bool,
+    pub thumbs: thumbs::Thumbs,
+    monitors: Vec<Monitor>,
+    skins: Vec<String>,
+    skins_checked: Instant,
+    /// The skin list was open last frame (opening it reloads the skins).
+    skin_combo_open: bool,
+    autostart: bool,
+    rocketdock_autostart: bool,
+    status: Option<(String, Instant)>,
+    confirm: Option<Confirm>,
+    new_ignore: String,
+    dock_running: bool,
+    pub draft: Option<Draft>,
+    pub icon_picker: Option<iconpick::Picker>,
+    pub app_picker: Option<apppick::Picker>,
+    pub web: items::WebFetcher,
+    /// Theme applied to the window, and when the Windows setting was last read.
+    dark: Option<bool>,
+    theme_checked: Instant,
+    /// Executable of an exclusion rule and its friendly name.
+    programs: HashMap<String, (Option<String>, Option<String>)>,
+    /// The native window (for the backdrop and title bar), and whether it was made
+    /// transparent so the blurred desktop can show through.
+    hwnd: isize,
+    transparent_window: bool,
+    /// The blurred backdrop is on (the background is then painted translucent).
+    backdrop_on: bool,
+    /// (dark, glass wanted, Windows transparency switch) last applied to the window.
+    backdrop_state: Option<(bool, bool, bool)>,
+    theme_seen: Option<(ThemeMode, bool)>,
+    lang_applied: Option<crate::i18n::Lang>,
+    /// Talks to no dock (a window driven by a test script).
+    isolated: bool,
+    #[cfg(debug_assertions)]
+    script: Option<script::Script>,
+}
+
+fn mtime() -> Option<SystemTime> {
+    std::fs::metadata(crate::paths::config_path()).and_then(|m| m.modified()).ok()
+}
+
+/// Picks an image or icon file; paths inside the data folder are kept relative, so the
+/// configuration stays portable.
+pub(crate) fn pick_icon_file() -> Option<String> {
+    let mut dlg = rfd::FileDialog::new()
+        .add_filter(
+            crate::i18n::tr("Images & Icons", "画像・アイコン"),
+            &["png", "ico", "svg", "jpg", "jpeg", "bmp", "gif", "exe", "dll"],
+        )
+        .add_filter(crate::i18n::tr("All Files", "すべてのファイル"), &["*"]);
+    let icons = crate::paths::icons_dir();
+    if icons.is_dir() {
+        dlg = dlg.set_directory(&icons);
+    }
+    let f = dlg.pick_file()?;
+    let data = crate::paths::data_dir();
+    Some(match f.strip_prefix(&data) {
+        Ok(rel) => rel.to_string_lossy().to_string(),
+        Err(_) => f.to_string_lossy().to_string(),
+    })
+}
+
+impl SettingsApp {
+    fn new(
+        cfg: Config,
+        item: Option<usize>,
+        new: Option<(ItemKind, usize)>,
+        page: Option<&str>,
+        isolated: bool,
+    ) -> Self {
+        let lang = crate::i18n::apply(cfg.settings.language);
+        let selected = item.filter(|&i| i < cfg.items.len()).or(if cfg.items.is_empty() { None } else { Some(0) });
+        let mut app = SettingsApp {
+            saved: cfg.clone(),
+            previewed: cfg.clone(),
+            preview_at: Instant::now(),
+            cfg,
+            changed_at: None,
+            file_mtime: mtime(),
+            last_file_check: Instant::now(),
+            page: page.and_then(Page::from_arg).unwrap_or(Page::Items),
+            col_w: ONE_COLUMN_MAX,
+            wide: false,
+            search: String::new(),
+            selected,
+            selected_child: None,
+            structure_changed: false,
+            thumbs: thumbs::Thumbs::new(),
+            monitors: crate::monitors::enumerate(),
+            skins: crate::paths::list_skins(),
+            skins_checked: Instant::now(),
+            skin_combo_open: false,
+            autostart: crate::autostart::is_enabled(),
+            rocketdock_autostart: crate::autostart::rocketdock_registered(),
+            status: None,
+            confirm: None,
+            new_ignore: String::new(),
+            dock_running: !isolated && crate::ipc::dock_running(),
+            draft: None,
+            icon_picker: None,
+            app_picker: None,
+            web: items::WebFetcher::new(),
+            dark: None,
+            theme_checked: Instant::now(),
+            programs: HashMap::new(),
+            isolated,
+            hwnd: 0,
+            transparent_window: false,
+            backdrop_on: false,
+            backdrop_state: None,
+            theme_seen: None,
+            lang_applied: Some(lang),
+            #[cfg(debug_assertions)]
+            script: None,
+        };
+        if let Some((kind, pos)) = new {
+            app.start_new(kind, pos);
+        }
+        app
+    }
+
+    /// Starts adding an item of `kind` at `pos` (asked for by the dock's menu).
+    fn start_new(&mut self, kind: ItemKind, pos: usize) {
+        self.page = Page::Items;
+        self.search.clear();
+        let item = items::new_item(kind);
+        if matches!(kind, ItemKind::Web | ItemKind::Command | ItemKind::Shortcut) {
+            self.draft = Some(Draft { item, pos, group: None });
+        } else {
+            let pos = pos.min(self.cfg.items.len());
+            self.cfg.items.insert(pos, item);
+            self.selected = Some(pos);
+            self.selected_child = None;
+        }
+    }
+
+    pub(crate) fn set_status(&mut self, s: impl Into<String>) {
+        self.status = Some((s.into(), Instant::now()));
+    }
+
+    /// Looks for new or removed skins (a folder dropped into `skins`, say).
+    fn refresh_skins(&mut self, force: bool) {
+        if !force && self.skins_checked.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.skins_checked = Instant::now();
+        let now = crate::paths::list_skins();
+        if now != self.skins {
+            self.skins = now;
+        }
+    }
+
+    /// Path and friendly name of the program of a fullscreen exclusion rule (cached).
+    pub(crate) fn program_info(&mut self, rule: &str) -> (Option<String>, Option<String>) {
+        if let Some(v) = self.programs.get(rule) {
+            return v.clone();
+        }
+        let path = if rule.contains('\\') || rule.contains('/') { Some(rule.to_string()) } else { crate::resolve::find_program(rule) };
+        let name = path.as_deref().map(crate::apps::file_description).filter(|s| !s.is_empty());
+        let v = (path, name);
+        self.programs.insert(rule.to_string(), v.clone());
+        v
+    }
+
+    /// Live preview in the dock (at most ~30 times a second), saving a moment after the
+    /// last change, and picking up changes made elsewhere (drag & drop in the dock).
+    fn sync(&mut self, ctx: &egui::Context) {
+        if self.cfg != self.previewed {
+            if self.preview_at.elapsed() >= Duration::from_millis(30) && (self.isolated || self.hwnd != 0) {
+                if !self.isolated {
+                    self.dock_running = crate::ipc::send_preview(&self.cfg.clone().sanitized(), self.hwnd);
+                }
+                self.previewed = self.cfg.clone();
+                self.preview_at = Instant::now();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(30));
+            }
+        }
+        if self.cfg != self.saved {
+            let t = *self.changed_at.get_or_insert_with(Instant::now);
+            if t.elapsed() >= Duration::from_millis(300) {
+                let c = self.cfg.clone().sanitized();
+                match crate::config::save_config(&c) {
+                    Ok(()) => {
+                        self.saved = self.cfg.clone();
+                        self.file_mtime = mtime();
+                        if !self.isolated {
+                            self.dock_running = crate::ipc::notify_dock_reload();
+                        }
+                    }
+                    Err(e) => self.set_status(format!(
+                        "{}: {e}",
+                        crate::i18n::tr("Could not save settings", "保存できませんでした")
+                    )),
+                }
+                self.changed_at = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+        } else if self.last_file_check.elapsed() >= Duration::from_secs(1) {
+            self.last_file_check = Instant::now();
+            self.dock_running = !self.isolated && crate::ipc::dock_running();
+            let m = mtime();
+            if m != self.file_mtime {
+                self.file_mtime = m;
+                if let Ok(Some(c)) = crate::config::load_config()
+                    && c != self.cfg {
+                        self.cfg = c.clone();
+                        self.previewed = c.clone();
+                        self.saved = c;
+                        if self.selected.map(|i| i >= self.cfg.items.len()).unwrap_or(false) {
+                            self.selected = self.cfg.items.len().checked_sub(1);
+                        }
+                    }
+            }
+            self.refresh_skins(false);
+            if let Some((kind, pos)) = take_request() {
+                self.start_new(kind, pos);
+            }
+        }
+        ctx.request_repaint_after(Duration::from_millis(1000));
+    }
+
+    /// Applies the selected UI language and updates the window title when it changes.
+    fn update_language(&mut self, ctx: &egui::Context) {
+        let lang = crate::i18n::apply(self.cfg.settings.language);
+        if self.lang_applied != Some(lang) {
+            self.lang_applied = Some(lang);
+            let title = if self.isolated {
+                format!("{} (test)", crate::ipc::settings_title())
+            } else {
+                crate::ipc::settings_title().to_string()
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+    }
+
+    /// Follows the chosen theme (and the Windows setting when it is "auto").
+    fn update_theme(&mut self, ctx: &egui::Context) {
+        let wanted = (self.cfg.settings.theme, self.cfg.settings.glass);
+        if self.dark.is_some() && self.theme_seen == Some(wanted) && self.theme_checked.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.theme_checked = Instant::now();
+        self.theme_seen = Some(wanted);
+        let dark = crate::dock::glass::is_dark(wanted.0);
+        if self.dark != Some(dark) {
+            self.dark = Some(dark);
+            ui::apply_theme(ctx, dark);
+            // Previews drawn for the other theme (group plates) are made again.
+            self.thumbs.clear();
+        }
+        // The blurred desktop behind the window (the kind depends on the Windows
+        // transparency switch, so it is applied again when that changes).
+        let glass = wanted.1 && self.transparent_window;
+        let state = (dark, glass, backdrop::transparency_enabled());
+        if self.backdrop_state != Some(state) {
+            self.backdrop_state = Some(state);
+            self.backdrop_on = backdrop::apply(self.hwnd, glass, dark);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+
+    /// The bar at the top: the tabs, and the search box on the right.
+    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for p in Page::ALL {
+                let sel = self.page == p && self.search.trim().is_empty();
+                if ui::tab(ui, sel, p.glyph(), p.label()).clicked() {
+                    self.page = p;
+                    self.search.clear();
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let icons = has_icons(ui.ctx());
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text(crate::i18n::tr("Search settings", "設定を検索"))
+                        .desired_width(ui.available_width().clamp(110.0, 240.0))
+                        .margin(egui::Margin { left: if icons { 30 } else { 10 }, right: 10, top: 6, bottom: 6 }),
+                );
+                if icons {
+                    let p = egui::pos2(r.rect.left() + 16.0, r.rect.center().y);
+                    ui.painter().text(p, egui::Align2::CENTER_CENTER, glyph::SEARCH, egui::FontId::new(13.0, egui::FontFamily::Name("icons".into())), ui.visuals().weak_text_color());
+                }
+                if r.changed() && !self.search.is_empty() {
+                    ui.ctx().request_repaint();
+                }
+            });
+        });
+    }
+
+    fn search_results(&mut self, ui: &mut egui::Ui) {
+        let q = self.search.trim().to_string();
+        let found = pages::search(&q);
+        let mut go: Option<(Page, &'static str)> = None;
+        let heading = if crate::i18n::is_ja() {
+            format!("「{q}」の検索結果")
+        } else {
+            format!("Search results for \"{q}\"")
+        };
+        ui::card(ui, &heading, |ui| {
+            if found.is_empty() {
+                ui.label(
+                    RichText::new(crate::i18n::tr("No matching settings found.", "見つかりませんでした。"))
+                        .weak(),
+                );
+                return;
+            }
+            for p in Page::ALL {
+                let here: Vec<&(Page, &str)> = found.iter().filter(|(pg, _)| *pg == p).collect();
+                if here.is_empty() {
+                    continue;
+                }
+                ui.add_space(4.0);
+                let tab_title = if crate::i18n::is_ja() {
+                    format!("{} タブ", p.label())
+                } else {
+                    format!("{} tab", p.label())
+                };
+                ui.label(RichText::new(tab_title).strong());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    for (pg, label) in here {
+                        if ui.link(*label).clicked() {
+                            go = Some((*pg, label));
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+            }
+        });
+        if let Some((p, label)) = go {
+            self.page = p;
+            self.search.clear();
+            ui::set_highlight(ui.ctx(), label);
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let msg = match &self.status {
+                Some((s, t)) if t.elapsed() < Duration::from_secs(8) => s.clone(),
+                _ => crate::i18n::tr(
+                    "Changes apply to the dock immediately and are saved automatically.",
+                    "変更はすぐにドックに反映され、自動で保存されます。",
+                )
+                .into(),
+            };
+            ui.label(RichText::new(msg).small());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !self.dock_running {
+                    ui.label(
+                        RichText::new(crate::i18n::tr("Dock not running", "ドック停止中"))
+                            .small()
+                            .color(Color32::from_rgb(220, 160, 60)),
+                    );
+                }
+            });
+        });
+    }
+
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(kind) = self.confirm else { return };
+        let (title, body) = match kind {
+            Confirm::Import => (
+                crate::i18n::tr("Import RocketDock Settings", "RocketDock の設定を取り込む"),
+                crate::i18n::tr(
+                    "Your current items and settings will be replaced with those from RocketDock. Continue?",
+                    "現在のアイテムと設定は RocketDock のものに置き換えられます。よろしいですか？",
+                )
+                .to_string(),
+            ),
+            Confirm::ResetAll => (
+                crate::i18n::tr("Reset All Settings", "すべて初期設定に戻す"),
+                crate::i18n::tr(
+                    "All settings, including your dock items, will be restored to defaults. Continue?",
+                    "アイテムを含むすべての設定が初期状態に戻ります。よろしいですか？",
+                )
+                .to_string(),
+            ),
+            Confirm::ResetPage(Page::Icons) => (
+                crate::i18n::tr("Reset to Defaults", "初期値に戻す"),
+                crate::i18n::tr(
+                    "Reset icon size, zoom, glow, labels, shared look, click effects, and animations to their defaults (per-item custom styles are kept). Continue?",
+                    "アイコンの大きさ・ズーム・グロー・ラベル・共通の見た目・クリックやアニメーションの動きを初期値に戻します（アイテムごとの見た目はそのまま残ります）。よろしいですか？",
+                )
+                .to_string(),
+            ),
+            Confirm::ResetPage(Page::Dock) => (
+                crate::i18n::tr("Reset to Defaults", "初期値に戻す"),
+                crate::i18n::tr(
+                    "Reset dock position, scrolling, show/hide, fullscreen, and background settings to their defaults (items and scroll boundaries are kept). Continue?",
+                    "ドックの位置・スクロール・表示と非表示・フルスクリーン・背景を初期値に戻します（アイテムとスクロール境界の位置はそのまま残ります）。よろしいですか？",
+                )
+                .to_string(),
+            ),
+            Confirm::ResetPage(p) => (
+                crate::i18n::tr("Reset to Defaults", "初期値に戻す"),
+                if crate::i18n::is_ja() {
+                    format!("「{}」タブの設定を初期値に戻します。よろしいですか？", p.label())
+                } else {
+                    format!("Reset settings on the \"{}\" tab to defaults. Continue?", p.label())
+                },
+            ),
+        };
+        let mut close = false;
+        let mut ok = false;
+        let resp = egui::Modal::new(egui::Id::unique("golideck-confirm")).frame(ui::dialog_frame(ctx)).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(RichText::new(title).size(17.0).strong());
+            ui.add_space(6.0);
+            ui.label(body);
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(egui::Button::new(crate::i18n::tr("Yes", "はい")).min_size(Vec2::new(80.0, 26.0)))
+                    .clicked()
+                {
+                    ok = true;
+                    close = true;
+                }
+                if ui.button(crate::i18n::tr("Cancel", "キャンセル")).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if ok {
+            match kind {
+                Confirm::Import => match crate::rdimport::import() {
+                    Ok((c, r)) => {
+                        let lang = self.cfg.settings.language;
+                        self.cfg = c;
+                        self.cfg.settings.language = lang;
+                        self.refresh_skins(true);
+                        self.thumbs.clear();
+                        self.selected = if self.cfg.items.is_empty() { None } else { Some(0) };
+                        let mut msg = if crate::i18n::is_ja() {
+                            format!("{} 個のアイテムと {} 個のスキンを取り込みました。", r.items, r.skins)
+                        } else {
+                            format!("Imported {} item(s) and {} skin(s).", r.items, r.skins)
+                        };
+                        if r.skipped_docklets > 0 {
+                            if crate::i18n::is_ja() {
+                                msg.push_str(&format!("（ドックレット {} 個は対象外）", r.skipped_docklets));
+                            } else {
+                                msg.push_str(&format!(" ({} docklet(s) skipped)", r.skipped_docklets));
+                            }
+                        }
+                        self.set_status(msg);
+                    }
+                    Err(e) => self.set_status(e),
+                },
+                Confirm::ResetAll => {
+                    let theme = self.cfg.settings.theme;
+                    let lang = self.cfg.settings.language;
+                    self.cfg = Config::default();
+                    self.cfg.settings.theme = theme;
+                    self.cfg.settings.language = lang;
+                    self.thumbs.clear();
+                    self.selected = Some(0);
+                    self.selected_child = None;
+                    self.set_status(crate::i18n::tr(
+                        "Restored all settings to defaults.",
+                        "初期設定に戻しました。",
+                    ));
+                }
+                Confirm::ResetPage(p) => self.reset_page(p),
+            }
+        }
+        if close || resp.should_close() {
+            self.confirm = None;
+        }
+    }
+}
+
+impl eframe::App for SettingsApp {
+    /// Saving is debounced: keep a change made just before the window was closed (also
+    /// when the installer closes it for an update), and let the dock hide again.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let saved = self.cfg != self.saved
+            && crate::config::save_config(&self.cfg.clone().sanitized()).is_ok();
+        if !self.isolated {
+            if saved {
+                crate::ipc::notify_dock_reload();
+            }
+            crate::ipc::notify_settings_open(false);
+        }
+    }
+
+    /// The whole window is painted by `ui::paint_background`; a transparent window
+    /// starts clear so the blurred desktop can show through.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.transparent_window { [0.0; 4] } else { [0.0, 0.0, 0.0, 1.0] }
+    }
+
+    #[cfg(debug_assertions)]
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(s) = &self.script {
+            s.keep_alive(ctx);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(s) = &mut self.script {
+            s.feed(ctx, raw_input);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(debug_assertions)]
+        if let Some(s) = &mut self.script {
+            s.keep_alive(ui.ctx());
+        }
+        let ctx = ui.ctx().clone();
+        self.update_language(&ctx);
+        self.update_theme(&ctx);
+        self.sync(&ctx);
+
+        let look = ui::Look { dark: self.dark.unwrap_or(false), translucent: self.backdrop_on };
+        ui::set_look(&ctx, look);
+        ui::paint_background(&ctx, look);
+
+        // The content is one column centered in the window: up to ONE_COLUMN_MAX wide, or,
+        // in a wide window, two columns of cards side by side. The tab bar, the item strip
+        // and the status bar line up with it. (12 px around the window, 10 px around the
+        // cards for their shadows.)
+        let avail = (ctx.content_rect().width() - 44.0).max(200.0);
+        self.wide = avail >= TWO_COLUMNS_FROM;
+        self.col_w = avail.min(if self.wide { TWO_COLUMNS_MAX } else { ONE_COLUMN_MAX });
+        let col_w = self.col_w;
+
+        // The dock's items stay on top whatever the tab, with the tabs below them.
+        egui::Panel::top("tabs")
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, right: 22, top: 10, bottom: 2 }))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui::centered(ui, col_w, |ui| {
+                    self.item_strip(ui);
+                    ui.add_space(4.0);
+                    ui::surface(ui, 24.0, egui::Margin::symmetric(8, 6), true, |ui| {
+                        ui.set_width(ui.available_width());
+                        self.tab_bar(ui);
+                    });
+                });
+            });
+        egui::Panel::bottom("status")
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, right: 22, top: 2, bottom: 8 }))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui::centered(ui, col_w, |ui| {
+                    ui::surface(ui, 14.0, egui::Margin::symmetric(12, 4), true, |ui| {
+                        ui.set_width(ui.available_width());
+                        self.status_bar(ui);
+                    });
+                });
+            });
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            let searching = !self.search.trim().is_empty();
+            let margin = egui::Margin { left: 22, right: 22, top: 12, bottom: 16 };
+            // Each tab keeps its own scroll position (one opened for the first time starts at the top).
+            let salt = if searching { None } else { Some(self.page) };
+            egui::ScrollArea::vertical().id_salt(("page-scroll", salt)).auto_shrink([false, false]).show(ui, |ui| {
+                egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                    ui::centered(ui, col_w, |ui| {
+                        if searching {
+                            self.search_results(ui);
+                            return;
+                        }
+                        match self.page {
+                            Page::Items => self.item_editor_area(ui),
+                            Page::Icons => self.icons_page(ui),
+                            Page::Dock => self.dock_page(ui),
+                            Page::General => self.general_page(ui),
+                        }
+                    });
+                });
+            });
+        });
+        self.drag_ghost(&ctx);
+        self.draft_dialog(&ctx);
+        self.icon_picker_dialog(&ctx);
+        self.app_picker_dialog(&ctx);
+        self.confirm_dialog(&ctx);
+        #[cfg(debug_assertions)]
+        if let Some(s) = &mut self.script {
+            s.after_pass(&ctx);
+        }
+    }
+}
+
+fn window_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }
+}
+
+/// Gives the window the exe's icon (resource 1) at the sizes Windows uses, so the small
+/// title bar icon comes from the simplified 16-32 px drawing instead of a scaled one.
+fn set_window_icon(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON,
+        SendMessageW, WM_SETICON,
+    };
+    let Ok(handle) = cc.window_handle() else { return };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+    let hwnd = HWND(h.hwnd.get() as *mut _);
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        for (which, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let px = GetSystemMetrics(metric);
+            // MAKEINTRESOURCE(1)
+            let name = windows::core::PCWSTR(std::ptr::dangling::<u16>());
+            if let Ok(icon) = LoadImageW(Some(module.into()), name, IMAGE_ICON, px, px, LR_DEFAULTCOLOR) {
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
+            }
+        }
+    }
+}
+
+/// Brings an already open settings window to the front. Returns true if one exists.
+fn focus_existing() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
+    unsafe {
+        for name in [crate::ipc::SETTINGS_TITLE_EN, crate::ipc::SETTINGS_TITLE_JA] {
+            let title = windows::core::HSTRING::from(name);
+            if let Ok(h) = FindWindowW(windows::core::PCWSTR::null(), &title)
+                && !h.is_invalid()
+            {
+                if IsIconic(h).as_bool() {
+                    let _ = ShowWindow(h, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(h);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Item kind of the `--new` argument.
+pub fn kind_from_arg(s: &str) -> ItemKind {
+    match s {
+        "web" => ItemKind::Web,
+        "command" => ItemKind::Command,
+        "group" => ItemKind::Group,
+        _ => ItemKind::Shortcut,
+    }
+}
+
+fn kind_to_arg(k: ItemKind) -> &'static str {
+    match k {
+        ItemKind::Web => "web",
+        ItemKind::Command => "command",
+        ItemKind::Group => "group",
+        _ => "shortcut",
+    }
+}
+
+/// A request to add an item, left for a settings window that is already open.
+fn request_path() -> std::path::PathBuf {
+    crate::paths::data_dir().join("settings-new.request")
+}
+
+fn take_request() -> Option<(ItemKind, usize)> {
+    let path = request_path();
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let mut parts = text.split_whitespace();
+    let kind = kind_from_arg(parts.next()?);
+    let pos = parts.next().and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
+    Some((kind, pos))
+}
+
+/// Opens the settings window. `item` selects an item; `new` starts adding an item of
+/// that kind at that position (from the dock's menu).
+pub fn run(item: Option<usize>, new: Option<(ItemKind, usize)>, page: Option<&str>, ui_script: Option<&str>) {
+    // A window driven by a test script (debug builds) stays out of the way: it opens in
+    // the background, under another title, and talks to no dock.
+    #[cfg(debug_assertions)]
+    let script = ui_script.and_then(script::Script::load);
+    #[cfg(not(debug_assertions))]
+    let script: Option<()> = {
+        let _ = ui_script;
+        None
+    };
+    let isolated = script.is_some();
+    if !isolated {
+        if focus_existing() {
+            if let Some((kind, pos)) = new {
+                let _ = std::fs::write(request_path(), format!("{} {}", kind_to_arg(kind), pos));
+            }
+            return;
+        }
+        let _ = std::fs::remove_file(request_path());
+    }
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+    let cfg = crate::dock::load_or_create_config();
+    let base_title = crate::ipc::settings_title();
+    let title = if isolated {
+        format!("{base_title} (test)")
+    } else {
+        base_title.to_string()
+    };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(title.clone())
+        .with_inner_size([1140.0, 760.0])
+        .with_min_inner_size([720.0, 520.0])
+        // No eframe icon: the window gets the exe's own icon below.
+        .with_icon(egui::IconData::default());
+    if isolated {
+        viewport = viewport.with_active(false).with_position([-24000.0, -24000.0]);
+    }
+    // Windows 11: a transparent window, so the system backdrop (blurred desktop) can show
+    // through the glass. A test window stays opaque, so its screenshots show the colors.
+    let transparent = !isolated && backdrop::supported();
+    if transparent {
+        viewport = viewport.with_transparent(true);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let mut app = SettingsApp::new(cfg, item, new, page, isolated);
+    app.transparent_window = transparent;
+    #[cfg(debug_assertions)]
+    {
+        app.script = script;
+    }
+    let result = eframe::run_native(
+        &title,
+        options,
+        Box::new(move |cc| {
+            app.hwnd = window_hwnd(cc);
+            set_window_icon(cc);
+            ui::setup_fonts(&cc.egui_ctx);
+            // The window exists now: the dock stays shown while it is open.
+            if !isolated {
+                crate::ipc::notify_settings_open(true);
+            }
+            Ok(Box::new(app))
+        }),
+    );
+    if let Err(e) = result {
+        crate::util::log(&format!("settings window failed: {e}"));
+    }
+    if !isolated {
+        crate::ipc::notify_settings_open(false);
+    }
+}

@@ -1,0 +1,4 @@
+# Link the C runtime statically: the exe then runs without the Visual C++
+# redistributable and does not load vcruntime140.dll from its own folder.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,589 @@
+//! Stack popup: a second layered window that shows the contents of a stack item
+//! next to the dock, either as a "fan" (a column of icons with labels, like
+//! RocketDock's Stacks Docklet) or as a grid panel.
+//!
+//! The popup behaves like a standard Windows flyout: it takes focus while open and
+//! closes on `Esc`, when focus moves to another window (`WM_ACTIVATE` / `WA_INACTIVE`),
+//! when an item is launched, or when the stack icon is clicked again. No global
+//! keyboard or mouse hooks are installed.
+
+mod layout;
+mod render;
+
+use std::os::windows::fs::MetadataExt;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, w};
+
+use super::Bmp;
+use super::gfx::{Mask, RectF};
+use super::{Action, DOCK_HWND, Dock, launch, lparam_point, run_action, with_dock};
+use crate::config::{Item, ItemKind, StackEffect};
+
+pub(crate) const STACK_CLASS: PCWSTR = w!("GoliDeck.Stack");
+pub(crate) const WM_APP_STACK_CLOSE: u32 = WM_APP + 3;
+
+const MAX_FOLDER_ENTRIES: usize = 150;
+/// "Auto" uses the fan up to this many items.
+pub(super) const AUTO_FAN_MAX: usize = 10;
+
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
+
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) struct Entry {
+    pub item: Item,
+    /// Index in the stack's `children` (None for the contents of a folder).
+    pub child: Option<usize>,
+    pub(super) icon: Option<Bmp>,
+    pub(super) label: Option<(Rc<Mask>, f32, f32)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum View {
+    Fan,
+    Grid,
+}
+
+/// Placement of one entry, in window-local coordinates (final position).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Cell {
+    pub(super) icon: RectF,
+    /// Fan: the label pill. Grid: the cell (hover highlight).
+    pub(super) pill: RectF,
+    /// Top-left of the label text.
+    pub(super) text: (f32, f32),
+    pub(super) hit: RectF,
+}
+
+pub(crate) struct Popup {
+    pub owner: usize,
+    pub view: View,
+    pub entries: Vec<Entry>,
+    pub(super) cells: Vec<Cell>,
+    pub(super) pos: POINT,
+    pub(super) w: i32,
+    pub(super) h: i32,
+    /// Center of the stack icon in the dock (local coordinates).
+    pub(super) origin: (f32, f32),
+    /// Unit vector pointing away from the dock.
+    pub(super) dir: (f32, f32),
+    pub(super) icon_px: f32,
+    pub(super) panel: RectF,
+    pub(super) title: Option<(Rc<Mask>, f32, f32)>,
+    pub(super) title_pos: (f32, f32),
+    /// Shown instead of entries when the stack is empty.
+    pub(super) message: Option<(Rc<Mask>, f32, f32)>,
+    pub(super) message_pill: RectF,
+    pub hover: Option<usize>,
+    pub(super) opened: Instant,
+    /// 0 = closed, 1 = fully open. Runs back to 0 while closing.
+    pub(super) anim: f32,
+    /// Length of the opening animation (0 = none).
+    pub(super) open_secs: f32,
+    /// Closing: (started, anim when it started).
+    pub(super) closing: Option<(Instant, f32)>,
+    pub(super) effect: StackEffect,
+    pub needs_redraw: bool,
+    pub(super) tracking: bool,
+}
+
+impl Popup {
+    pub fn animating(&self) -> bool {
+        self.anim < 1.0 || self.needs_redraw
+    }
+}
+
+pub(crate) struct MenuReq {
+    owner: usize,
+    child: Option<usize>,
+    item: Item,
+    folder: Option<String>,
+    x: i32,
+    y: i32,
+}
+
+const SCMD_LOCATE: u32 = 1;
+const SCMD_TO_DOCK: u32 = 2;
+const SCMD_REMOVE: u32 = 3;
+const SCMD_OPEN_FOLDER: u32 = 4;
+const SCMD_STACK_SETTINGS: u32 = 5;
+
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
+
+pub(crate) fn create_window() -> windows::core::Result<HWND> {
+    unsafe {
+        let hinst = GetModuleHandleW(None)?;
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: STACK_CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            STACK_CLASS,
+            w!("GoliDeck Stack"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+    }
+}
+
+fn dock_hwnd() -> HWND {
+    HWND(DOCK_HWND.load(Ordering::SeqCst) as *mut _)
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if (wp.0 as u16) == VK_ESCAPE.0 && !MENU_OPEN.load(Ordering::SeqCst) {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(dock_hwnd()),
+                        WM_APP_STACK_CLOSE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+                return LRESULT(0);
+            }
+        }
+        WM_ACTIVATE => {
+            let state = (wp.0 & 0xFFFF) as u32;
+            let other = lp.0;
+            if state == WA_INACTIVE
+                && !MENU_OPEN.load(Ordering::SeqCst)
+                && other != DOCK_HWND.load(Ordering::SeqCst)
+            {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(dock_hwnd()),
+                        WM_APP_STACK_CLOSE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = lparam_point(lp);
+            with_dock(|d| d.stack_mouse_move(x, y));
+            return LRESULT(0);
+        }
+        WM_MOUSELEAVE_MSG => {
+            with_dock(|d| d.stack_mouse_leave());
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = lparam_point(lp);
+            let action = with_dock(|d| d.stack_click(x, y)).flatten();
+            run_action(dock_hwnd(), action);
+            return LRESULT(0);
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = lparam_point(lp);
+            if let Some(Some(req)) = with_dock(|d| d.stack_menu_request(x, y)) {
+                MENU_OPEN.store(true, Ordering::SeqCst);
+                let cmd = show_menu(&req);
+                MENU_OPEN.store(false, Ordering::SeqCst);
+                let action = with_dock(|d| {
+                    d.modal_open = false;
+                    d.stack_menu_command(cmd, &req)
+                })
+                .flatten();
+                run_action(dock_hwnd(), action);
+            }
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+fn show_menu(req: &MenuReq) -> u32 {
+    let owner = dock_hwnd();
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return 0 };
+        let add = |id: u32, text: &str| {
+            let _ = AppendMenuW(menu, MF_STRING, id as usize, &HSTRING::from(text));
+        };
+        if launch::locatable(&req.item) {
+            add(SCMD_LOCATE, crate::i18n::tr("Open File Location", "ファイルの場所を開く"));
+        }
+        if req.child.is_some() {
+            add(SCMD_TO_DOCK, crate::i18n::tr("Move to Dock", "ドックへ移動"));
+            add(SCMD_REMOVE, crate::i18n::tr("Remove from Group", "グループから削除"));
+        }
+        if req.folder.is_some() {
+            add(SCMD_OPEN_FOLDER, crate::i18n::tr("Open Folder", "フォルダを開く"));
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        add(
+            SCMD_STACK_SETTINGS,
+            if req.folder.is_some() {
+                crate::i18n::tr("Stack Settings...", "スタックの設定...")
+            } else {
+                crate::i18n::tr("Group Settings...", "グループの設定...")
+            },
+        );
+        let _ = SetForegroundWindow(owner);
+        let cmd = super::modal(owner, || {
+            TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                req.x,
+                req.y,
+                None,
+                owner,
+                None,
+            )
+        });
+        let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+        cmd.0 as u32
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contents
+// ---------------------------------------------------------------------------
+
+/// Items shown by a stack, or a message when there is nothing to show.
+pub(crate) fn contents(stack: &Item) -> (Vec<(Item, Option<usize>)>, Option<String>) {
+    if !stack.is_folder_stack() {
+        let items: Vec<_> = stack
+            .children
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, it)| (it, Some(i)))
+            .collect();
+        let msg = if items.is_empty() {
+            Some(
+                crate::i18n::tr(
+                    "Empty group (drop items here to add)",
+                    "空のグループです（アイテムをドロップすると追加できます）",
+                )
+                .to_string(),
+            )
+        } else {
+            None
+        };
+        return (items, msg);
+    }
+    let dir = crate::util::expand_env(stack.target.trim());
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return (
+            Vec::new(),
+            Some(crate::i18n::tr("Folder not found", "フォルダが見つかりません").into()),
+        );
+    };
+    let mut list: Vec<(bool, String, String)> = Vec::new(); // (is_dir, sort key, path)
+    for e in rd.flatten() {
+        let Ok(meta) = e.metadata() else { continue };
+        // FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
+        if meta.file_attributes() & 0x6 != 0 {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.eq_ignore_ascii_case("desktop.ini") {
+            continue;
+        }
+        list.push((
+            meta.is_dir(),
+            name.to_lowercase(),
+            e.path().to_string_lossy().to_string(),
+        ));
+    }
+    list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let items: Vec<_> = list
+        .into_iter()
+        .take(MAX_FOLDER_ENTRIES)
+        .map(|(_, _, p)| (super::item_from_path(&p), None))
+        .collect();
+    let msg = if items.is_empty() {
+        Some(crate::i18n::tr("Folder is empty", "フォルダは空です").to_string())
+    } else {
+        None
+    };
+    (items, msg)
+}
+
+pub(super) fn contains(r: &RectF, x: f32, y: f32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+pub(super) fn center(r: &RectF) -> (f32, f32) {
+    ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5)
+}
+
+// ---------------------------------------------------------------------------
+// Dock lifecycle & interaction
+// ---------------------------------------------------------------------------
+
+impl Dock {
+    pub(crate) fn stack_owner(&self) -> Option<usize> {
+        self.stack.as_ref().map(|p| p.owner)
+    }
+
+    pub(crate) fn toggle_stack(&mut self, idx: usize) {
+        if self.stack_owner() == Some(idx) {
+            self.close_stack();
+        } else {
+            self.open_stack(idx);
+        }
+    }
+
+    /// Closes the popup, playing its closing animation if it has one.
+    pub(crate) fn close_stack(&mut self) {
+        let Some(mut p) = self.stack.take() else {
+            return;
+        };
+        if !self.offscreen && p.open_secs > 0.0 && p.anim > 0.0 && self.window_visible {
+            p.closing = Some((Instant::now(), p.anim));
+            p.hover = None;
+            p.needs_redraw = true;
+            self.stack_closing = Some(p);
+            self.needs_redraw = true;
+            return;
+        }
+        self.stack_closing = None;
+        self.hide_stack_window();
+        self.needs_redraw = true;
+    }
+
+    /// Ends a closing animation at once (a new popup is about to use the window).
+    pub(super) fn finish_closing(&mut self) {
+        if self.stack_closing.take().is_some() && self.stack.is_none() {
+            self.hide_stack_window();
+        }
+    }
+
+    pub(super) fn hide_stack_window(&mut self) {
+        if !self.offscreen {
+            unsafe {
+                let _ = ShowWindow(self.stack_hwnd, SW_HIDE);
+            }
+            // The popup bitmap can be large (grid view); it is recreated on the next open.
+            self.stack_surf.free();
+            // Keep the icons of small stacks for a quick reopen, not those of big folders.
+            if self.stack_icons.len() > 40 {
+                self.stack_icons.clear();
+            }
+            crate::util::compact_heap();
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Advances the opening / closing animation; called every frame.
+    pub(crate) fn update_stack(&mut self) {
+        if let Some(p) = &mut self.stack_closing {
+            let (started, from) = p.closing.unwrap_or((Instant::now(), 0.0));
+            // Closing is a little quicker than opening.
+            let secs = (p.open_secs * 0.75).max(0.01);
+            p.anim = (from - started.elapsed().as_secs_f32() / secs).max(0.0);
+            if p.anim <= 0.0 {
+                self.stack_closing = None;
+                if self.stack.is_none() {
+                    self.hide_stack_window();
+                }
+            } else if self.stack.is_none() {
+                self.render_stack();
+            }
+        }
+        let Some(p) = &mut self.stack else { return };
+        if p.anim < 1.0 {
+            p.anim = if p.open_secs > 0.0 {
+                (p.opened.elapsed().as_secs_f32() / p.open_secs).min(1.0)
+            } else {
+                1.0
+            };
+            p.needs_redraw = true;
+        }
+        if p.needs_redraw {
+            self.render_stack();
+        }
+    }
+
+    fn stack_hit(&self, x: i32, y: i32) -> Option<usize> {
+        let p = self.stack.as_ref()?;
+        let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+        p.cells.iter().position(|c| contains(&c.hit, fx, fy))
+    }
+
+    pub(crate) fn stack_mouse_move(&mut self, x: i32, y: i32) {
+        let hit = self.stack_hit(x, y);
+        let hwnd = self.stack_hwnd;
+        let Some(p) = &mut self.stack else { return };
+        if p.hover != hit {
+            p.hover = hit;
+            p.needs_redraw = true;
+        }
+        if !p.tracking {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                if TrackMouseEvent(&mut tme).is_ok() {
+                    p.tracking = true;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn stack_mouse_leave(&mut self) {
+        if let Some(p) = &mut self.stack {
+            p.tracking = false;
+            if p.hover.take().is_some() {
+                p.needs_redraw = true;
+            }
+        }
+    }
+
+    pub(crate) fn stack_click(&mut self, x: i32, y: i32) -> Option<Action> {
+        let i = self.stack_hit(x, y)?;
+        let item = self.stack.as_ref()?.entries.get(i)?.item.clone();
+        self.close_stack();
+        match item.kind {
+            ItemKind::Settings => Some(Action::OpenSettings(None)),
+            ItemKind::Quit => Some(Action::Quit),
+            ItemKind::Shortcut | ItemKind::RecycleBin | ItemKind::Web | ItemKind::Command => {
+                launch::launch(&item, Vec::new());
+                None
+            }
+            ItemKind::Separator | ItemKind::ScrollBoundary | ItemKind::Stack | ItemKind::Group => {
+                None
+            }
+        }
+    }
+
+    pub(crate) fn stack_menu_request(&mut self, x: i32, y: i32) -> Option<MenuReq> {
+        let i = self.stack_hit(x, y)?;
+        let p = self.stack.as_ref()?;
+        let e = p.entries.get(i)?;
+        let stack = self.cfg.items.get(p.owner)?;
+        let folder = if stack.is_folder_stack() {
+            Some(crate::util::expand_env(stack.target.trim()))
+        } else {
+            None
+        };
+        self.modal_open = true;
+        Some(MenuReq {
+            owner: p.owner,
+            child: e.child,
+            item: e.item.clone(),
+            folder,
+            x: x + p.pos.x,
+            y: y + p.pos.y,
+        })
+    }
+
+    pub(crate) fn stack_menu_command(&mut self, cmd: u32, req: &MenuReq) -> Option<Action> {
+        let owner = req.owner;
+        let valid = |c: &crate::config::Config| {
+            c.items
+                .get(owner)
+                .map(|s| s.kind == ItemKind::Group)
+                .unwrap_or(false)
+        };
+        match cmd {
+            SCMD_LOCATE => {
+                self.close_stack();
+                launch::reveal_in_explorer(&req.item);
+                None
+            }
+            SCMD_OPEN_FOLDER => {
+                self.close_stack();
+                if let Some(f) = &req.folder {
+                    launch::open_path(f);
+                }
+                None
+            }
+            SCMD_TO_DOCK => {
+                let k = req.child?;
+                if valid(&self.cfg) && k < self.cfg.items[owner].children.len() {
+                    self.modify_config(|c| {
+                        let it = c.items[owner].children.remove(k);
+                        c.items.insert(owner + 1, it);
+                    });
+                }
+                None
+            }
+            SCMD_REMOVE => {
+                let k = req.child?;
+                if valid(&self.cfg) && k < self.cfg.items[owner].children.len() {
+                    self.modify_config(|c| {
+                        c.items[owner].children.remove(k);
+                    });
+                    // Keep the stack open so several items can be removed in a row.
+                    self.open_stack(owner);
+                }
+                None
+            }
+            SCMD_STACK_SETTINGS => {
+                self.close_stack();
+                Some(Action::OpenSettings(Some(owner)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Adds dropped files to a stack (or copies/moves them into its folder).
+    pub(crate) fn drop_into_stack(&mut self, idx: usize, files: Vec<String>, keys: u32) {
+        let Some(stack) = self.cfg.items.get(idx).cloned() else {
+            return;
+        };
+        if stack.is_folder_stack() {
+            let folder = crate::util::expand_env(stack.target.trim());
+            if keys & 0x4 != 0 {
+                launch::move_into(files, folder);
+            } else {
+                launch::copy_into(files, folder);
+            }
+            return;
+        }
+        let data: Vec<super::dragdrop::Dropped> = files
+            .iter()
+            .map(|f| super::dragdrop::Dropped::file(f))
+            .collect();
+        self.drop_into_group(idx, &data);
+    }
+
+    /// Adds dropped files, apps and links to a group.
+    pub(crate) fn drop_into_group(&mut self, idx: usize, data: &[super::dragdrop::Dropped]) {
+        let items: Vec<Item> = data.iter().map(super::item_from_dropped).collect();
+        if items.is_empty() {
+            return;
+        }
+        self.modify_config(|c| {
+            if let Some(s) = c.items.get_mut(idx).filter(|s| s.kind == ItemKind::Group) {
+                s.children.extend(items);
+            }
+        });
+    }
+}

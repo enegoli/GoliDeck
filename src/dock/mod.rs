@@ -1,0 +1,703 @@
+//! The dock: a single layered window drawn by a small software renderer (see `gfx`).
+
+mod animation;
+mod diagnostics;
+pub mod dragdrop;
+mod frame_layout;
+pub mod fullscreen;
+pub mod gfx;
+pub mod glass;
+pub mod hotkey;
+mod input;
+pub mod launch;
+pub mod layout;
+mod menu;
+mod render;
+pub mod shapes;
+pub mod skin;
+mod stack;
+mod state;
+mod text;
+pub mod ticker;
+mod watch_web;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{OleInitialize, RegisterDragDrop, RevokeDragDrop};
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateMutexW, CreateWaitableTimerExW, INFINITE,
+    SetWaitableTimer, TIMER_ALL_ACCESS,
+};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetKeyState};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, w};
+
+pub(crate) use self::animation::ease;
+pub use self::diagnostics::{fs_check, render_test, stack_test};
+pub(crate) use self::frame_layout::{FrameLayout, ScrollDir};
+pub(crate) use self::gfx::Bmp;
+pub use self::input::{item_from_dropped, item_from_path};
+pub(crate) use self::state::{Action, Dock, DropAt, IconRes, SlotRef};
+
+use crate::config::{Config, Item, Layering};
+
+pub(crate) const TIMER_POLL: usize = 1;
+pub(crate) const TIMER_FULLSCREEN: usize = 2;
+pub(crate) const TIMER_FS_DEBOUNCE: usize = 3;
+pub(crate) const TIMER_RECYCLE: usize = 4;
+pub(crate) const TIMER_RELAYOUT: usize = 5;
+/// Checks that the settings window still exists while the dock is held open for it.
+pub(crate) const TIMER_SETTINGS: usize = 6;
+/// Debounces folder change notifications (skins, folder stacks).
+pub(crate) const TIMER_WATCH: usize = 7;
+pub(crate) const HOTKEY_TOGGLE: i32 = 1;
+pub(crate) const WM_APP_FS_EVENT: u32 = WM_APP + 1;
+/// A page title / site icon was fetched and queued in `WEB_DONE_QUEUE`.
+pub(crate) const WM_APP_WEB_DONE: u32 = WM_APP + 5;
+/// At most this many folder stacks are watched for changes.
+pub(crate) const MAX_FOLDER_WATCHES: usize = 48;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+pub(crate) static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
+pub(crate) static WEB_DONE_QUEUE: Mutex<Vec<crate::web::PageInfo>> = Mutex::new(Vec::new());
+
+/// Verifies that the sender HWND passed in `WM_COPYDATA`'s `WPARAM` belongs to a
+/// process running the same GoliDeck executable image.
+fn is_same_executable_sender(sender_wp: WPARAM) -> bool {
+    if sender_wp.0 == 0 {
+        return false;
+    }
+    let sender_hwnd = HWND(sender_wp.0 as *mut _);
+    let mut pid = 0u32;
+    unsafe {
+        if !IsWindow(Some(sender_hwnd)).as_bool() {
+            return false;
+        }
+        GetWindowThreadProcessId(sender_hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    let sender_path = fullscreen::process_path(pid);
+    if sender_path.is_empty() {
+        return false;
+    }
+    let own = crate::paths::exe_path();
+    let own_cmp = std::fs::canonicalize(&own).unwrap_or(own);
+    let sender_buf = PathBuf::from(&sender_path);
+    let sender_cmp = std::fs::canonicalize(&sender_buf).unwrap_or(sender_buf);
+    own_cmp
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&sender_cmp.to_string_lossy())
+}
+
+thread_local! {
+    static DOCK: RefCell<Option<Dock>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with the dock if it is not already borrowed (re-entrant calls are skipped).
+pub(crate) fn with_dock<R>(f: impl FnOnce(&mut Dock) -> R) -> Option<R> {
+    DOCK.with(|d| d.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+pub(crate) fn init_process() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = OleInitialize(None);
+    }
+}
+
+/// Loads the config; on first start imports RocketDock's settings if available.
+pub fn load_or_create_config() -> Config {
+    match crate::config::load_config() {
+        Ok(Some(c)) => {
+            crate::i18n::apply(c.settings.language);
+            c
+        }
+        Ok(None) => {
+            let cfg = if crate::rdimport::available() {
+                match crate::rdimport::import() {
+                    Ok((c, r)) => {
+                        crate::util::log(&format!(
+                            "imported RocketDock settings: {} items, {} skins, {} docklets skipped",
+                            r.items, r.skins, r.skipped_docklets
+                        ));
+                        c
+                    }
+                    Err(e) => {
+                        crate::util::log(&format!("RocketDock import failed: {e}"));
+                        Config::default()
+                    }
+                }
+            } else {
+                Config::default()
+            };
+            if let Err(e) = crate::config::save_config(&cfg) {
+                crate::util::log(&format!("saving config failed: {e}"));
+            }
+            crate::i18n::apply(cfg.settings.language);
+            cfg
+        }
+        Err(e) => {
+            crate::util::log(&format!("config error, using defaults: {e}"));
+            unsafe {
+                MessageBoxW(
+                    None,
+                    &HSTRING::from(format!(
+                        "{}\n\n{e}",
+                        crate::i18n::tr(
+                            "Could not load the configuration file. Starting with default settings.",
+                            "設定ファイルを読み込めませんでした。既定の設定で起動します。",
+                        )
+                    )),
+                    w!("GoliDeck"),
+                    MB_ICONWARNING,
+                );
+            }
+            Config::default()
+        }
+    }
+}
+
+pub(crate) fn register_class() -> windows::core::Result<()> {
+    unsafe {
+        let hinst = GetModuleHandleW(None)?;
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: crate::ipc::DOCK_CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+    }
+    Ok(())
+}
+
+pub(crate) fn create_window(topmost: bool) -> windows::core::Result<HWND> {
+    unsafe {
+        let hinst = GetModuleHandleW(None)?;
+        let mut ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        if topmost {
+            ex |= WS_EX_TOPMOST;
+        }
+        CreateWindowExW(
+            ex,
+            crate::ipc::DOCK_CLASS,
+            w!("GoliDeck"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+    }
+}
+
+pub fn run() {
+    init_process();
+    unsafe {
+        let _mutex = CreateMutexW(None, true, w!("GoliDeck.Dock.Instance"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            // Already running: show the settings instead.
+            crate::ipc::open_settings(None);
+            return;
+        }
+    }
+    let cfg = load_or_create_config();
+    if let Err(e) = register_class() {
+        crate::util::log(&format!("register class: {e}"));
+        return;
+    }
+    let hwnd = match create_window(cfg.position.layering == Layering::Topmost) {
+        Ok(h) => h,
+        Err(e) => {
+            crate::util::log(&format!("create window: {e}"));
+            return;
+        }
+    };
+    DOCK_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+    let mut dock = match Dock::new(hwnd, cfg, false) {
+        Ok(d) => d,
+        Err(e) => {
+            crate::util::log(&format!("init failed: {e}"));
+            unsafe {
+                MessageBoxW(
+                    None,
+                    &HSTRING::from(format!(
+                        "{}\n{e}",
+                        crate::i18n::tr("Failed to start GoliDeck.", "GoliDeck を起動できませんでした。")
+                    )),
+                    w!("GoliDeck"),
+                    MB_ICONERROR,
+                );
+            }
+            return;
+        }
+    };
+    match stack::create_window() {
+        Ok(h) => dock.stack_hwnd = h,
+        Err(e) => crate::util::log(&format!("stack window: {e}")),
+    }
+    DOCK.with(|d| *d.borrow_mut() = Some(dock));
+    with_dock(|d| d.start());
+
+    unsafe {
+        let target = dragdrop::new_target(drop_dispatch);
+        if let Err(e) = RegisterDragDrop(hwnd, &target) {
+            crate::util::log(&format!("RegisterDragDrop: {e}"));
+        }
+    }
+    let hooks = install_hooks();
+
+    message_loop();
+    with_dock(|d| d.close_stack());
+
+    unsafe {
+        for h in hooks {
+            let _ = UnhookWinEvent(h);
+        }
+        let _ = RevokeDragDrop(hwnd);
+    }
+    DOCK.with(|d| *d.borrow_mut() = None);
+}
+
+fn drop_dispatch(f: &mut dyn FnMut(&mut dyn dragdrop::DropHandler)) {
+    with_dock(|d| f(d));
+}
+
+unsafe extern "system" fn win_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    _hwnd: HWND,
+    _idobject: i32,
+    _idchild: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let h = DOCK_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(h as *mut _)),
+                WM_APP_FS_EVENT,
+                WPARAM(event as usize),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+fn install_hooks() -> Vec<HWINEVENTHOOK> {
+    let ranges = [
+        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+        (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+        (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+    ];
+    ranges
+        .iter()
+        .map(|&(a, b)| unsafe {
+            SetWinEventHook(
+                a,
+                b,
+                None,
+                Some(win_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        })
+        .filter(|h| !h.is_invalid())
+        .collect()
+}
+
+/// Message loop with frame pacing: while something animates, frames are rendered on a
+/// high resolution timer at the display refresh rate; otherwise the loop sleeps in GetMessage.
+fn message_loop() {
+    unsafe {
+        let timer = CreateWaitableTimerExW(
+            None,
+            PCWSTR::null(),
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS.0,
+        )
+        .or_else(|_| CreateWaitableTimerExW(None, PCWSTR::null(), 0, TIMER_ALL_ACCESS.0))
+        .unwrap_or_default();
+        let mut armed = false;
+        let mut msg = MSG::default();
+        let mut handles: Vec<HANDLE> = Vec::new();
+        loop {
+            let wants = with_dock(|d| d.wants_frame()).unwrap_or(false);
+            if wants && !armed && !timer.is_invalid() {
+                let interval =
+                    with_dock(|d| d.frame_interval).unwrap_or(Duration::from_millis(16));
+                let due = -(interval.as_nanos() as i64 / 100);
+                let _ = SetWaitableTimer(timer, &due, 0, None, None, false);
+                armed = true;
+            }
+            // Frame timer first, then the folder change notifications.
+            handles.clear();
+            if armed {
+                handles.push(timer);
+            }
+            let first_watch = handles.len();
+            with_dock(|d| handles.extend(d.watches.iter().map(|w| w.handle())));
+            let r = MsgWaitForMultipleObjectsEx(
+                Some(&handles),
+                INFINITE,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+            let k = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+            if armed && k == 0 {
+                armed = false;
+                with_dock(|d| d.frame());
+            } else if k >= first_watch && k < handles.len() {
+                with_dock(|d| d.on_watch(k - first_watch));
+            }
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    return;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if timer.is_invalid() {
+                with_dock(|d| {
+                    if d.wants_frame() {
+                        d.frame()
+                    }
+                });
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_RBUTTONUP => {
+            if let Some(Some(req)) = with_dock(|d| d.menu_request(lp)) {
+                let cmd = menu::show_menu(hwnd, &req);
+                let action = with_dock(|d| {
+                    d.modal_open = false;
+                    d.menu_command(cmd, &req)
+                })
+                .flatten();
+                run_action(hwnd, action);
+            }
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            let action = with_dock(|d| d.on_lbutton_up(lp)).flatten();
+            run_action(hwnd, action);
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    if let Some(Some(r)) = with_dock(|d| d.handle(msg, wp, lp)) {
+        return r;
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// Runs a modal loop (menu, file dialog) while a helper thread keeps the dock animating.
+pub(crate) fn modal<R>(hwnd: HWND, f: impl FnOnce() -> R) -> R {
+    let interval = with_dock(|d| {
+        d.modal_open = true;
+        d.frame_interval
+    })
+    .unwrap_or(Duration::from_millis(16));
+    ticker::enter(hwnd, interval);
+    let r = f();
+    ticker::leave();
+    with_dock(|d| d.modal_open = false);
+    r
+}
+
+pub(crate) fn run_action(hwnd: HWND, action: Option<Action>) {
+    let Some(action) = action else { return };
+    match action {
+        Action::OpenSettings(i) => crate::ipc::open_settings(i),
+        Action::NewItem(kind, pos) => crate::ipc::open_settings_new(kind, pos),
+        Action::Quit => unsafe {
+            let _ = DestroyWindow(hwnd);
+        },
+        Action::PickFiles(pos) => {
+            let files = modal(hwnd, || {
+                rfd::FileDialog::new()
+                    .set_title(crate::i18n::tr("Add files to dock", "ドックに追加するファイル"))
+                    .pick_files()
+            });
+            if let Some(files) = files {
+                let paths: Vec<String> = files
+                    .iter()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect();
+                with_dock(|d| d.add_paths(&paths, pos));
+            }
+        }
+        Action::PickFolder(pos) => {
+            let folder = modal(hwnd, || {
+                rfd::FileDialog::new()
+                    .set_title(crate::i18n::tr("Add folder to dock", "ドックに追加するフォルダ"))
+                    .pick_folder()
+            });
+            if let Some(f) = folder {
+                with_dock(|d| d.add_paths(&[f.to_string_lossy().to_string()], pos));
+            }
+        }
+        Action::PickStackFolder(pos) => {
+            let folder = modal(hwnd, || {
+                rfd::FileDialog::new()
+                    .set_title(crate::i18n::tr("Select folder for stack", "スタックに表示するフォルダ"))
+                    .pick_folder()
+            });
+            if let Some(f) = folder {
+                let path = f.to_string_lossy().to_string();
+                with_dock(|d| {
+                    d.modify_config(|c| {
+                        let pos = pos.min(c.items.len());
+                        c.items.insert(pos, Item::stack("", path));
+                    })
+                });
+            }
+        }
+    }
+}
+
+pub(crate) fn lparam_point(lp: LPARAM) -> (i32, i32) {
+    (
+        (lp.0 & 0xFFFF) as i16 as i32,
+        ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
+    )
+}
+
+pub(crate) fn key_down(vk: i32) -> bool {
+    unsafe { GetKeyState(vk) < 0 }
+}
+
+impl Dock {
+    fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp);
+                self.on_mouse_move(x, y);
+                return Some(LRESULT(0));
+            }
+            WM_MOUSELEAVE => {
+                self.tracking_leave = false;
+                self.needs_redraw = true;
+                return Some(LRESULT(0));
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = lparam_point(lp);
+                self.on_lbutton_down(x, y);
+                return Some(LRESULT(0));
+            }
+            WM_CAPTURECHANGED => {
+                if (self.drag.is_some() || self.press.is_some() || self.scroll_hold.is_some())
+                    && unsafe { GetCapture() } != self.hwnd {
+                        self.drag = None;
+                        self.press = None;
+                        self.scroll_hold = None;
+                        self.needs_redraw = true;
+                    }
+                return Some(LRESULT(0));
+            }
+            WM_TIMER => {
+                match wp.0 {
+                    TIMER_POLL => {
+                        if self.wants_poll() {
+                            self.frame();
+                        }
+                    }
+                    TIMER_FULLSCREEN => self.check_fullscreen(),
+                    TIMER_FS_DEBOUNCE => unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_FS_DEBOUNCE);
+                        self.check_fullscreen();
+                    },
+                    TIMER_RECYCLE => self.check_recycle(),
+                    TIMER_RELAYOUT => unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_RELAYOUT);
+                        self.relayout();
+                        self.check_fullscreen();
+                    },
+                    TIMER_SETTINGS => {
+                        if !crate::ipc::settings_window_open() {
+                            self.set_settings_open(false);
+                        }
+                    }
+                    TIMER_WATCH => unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_WATCH);
+                        self.apply_watch_hits();
+                    },
+                    _ => {}
+                }
+                return Some(LRESULT(0));
+            }
+            ticker::WM_APP_TICK => {
+                ticker::ack();
+                if self.wants_frame() || self.wants_poll() {
+                    self.frame();
+                }
+                ticker::set_wants_frames(self.wants_frame());
+                return Some(LRESULT(0));
+            }
+            WM_APP_WEB_DONE => {
+                let pending: Vec<crate::web::PageInfo> = WEB_DONE_QUEUE
+                    .lock()
+                    .map(|mut q| std::mem::take(&mut *q))
+                    .unwrap_or_default();
+                for info in pending {
+                    self.on_page_info(info);
+                }
+                return Some(LRESULT(0));
+            }
+            WM_APP_FS_EVENT => {
+                if wp.0 as u32 == EVENT_SYSTEM_FOREGROUND {
+                    let fg = unsafe { GetForegroundWindow() };
+                    if fg != self.stack_hwnd && fg != self.hwnd {
+                        self.close_stack();
+                    }
+                }
+                if self.cfg.behavior.hide_on_fullscreen {
+                    unsafe { SetTimer(Some(self.hwnd), TIMER_FS_DEBOUNCE, 150, None) };
+                }
+                return Some(LRESULT(0));
+            }
+            stack::WM_APP_STACK_CLOSE => {
+                self.close_stack();
+                return Some(LRESULT(0));
+            }
+            WM_COPYDATA => {
+                if lp.0 == 0 || !is_same_executable_sender(wp) {
+                    crate::util::log("preview rejected: untrusted sender");
+                    return Some(LRESULT(0));
+                }
+                let cds = unsafe { &*(lp.0 as *const COPYDATASTRUCT) };
+                if cds.dwData != crate::ipc::PREVIEW_MAGIC
+                    || cds.lpData.is_null()
+                    || cds.cbData > 4 << 20
+                {
+                    return Some(LRESULT(0));
+                }
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize)
+                };
+                match std::str::from_utf8(bytes)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| toml::from_str::<Config>(t).map_err(|e| e.to_string()))
+                {
+                    Ok(c) => {
+                        self.apply_config(c.sanitized());
+                        self.frame();
+                        return Some(LRESULT(1));
+                    }
+                    Err(e) => crate::util::log(&format!("preview rejected: {e}")),
+                }
+                return Some(LRESULT(0));
+            }
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                if !self.cfg.icons.scroll_wheel {
+                    return Some(LRESULT(0));
+                }
+                let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+                self.wheel_accum += if msg == WM_MOUSEWHEEL { -delta } else { delta };
+                let notches = self.wheel_accum / 120;
+                self.wheel_accum %= 120;
+                if notches != 0 {
+                    let step = self.geom.size + self.geom.spacing;
+                    self.scroll_by(notches as f32 * step);
+                    self.frame();
+                }
+                return Some(LRESULT(0));
+            }
+            WM_HOTKEY => {
+                if wp.0 as i32 == HOTKEY_TOGGLE {
+                    if self.fs_active {
+                        self.fs_override = !self.fs_override;
+                        if self.fs_override {
+                            self.reveal_state = true;
+                        }
+                    } else {
+                        self.user_hidden = !self.user_hidden;
+                        if !self.user_hidden {
+                            self.reveal_state = true;
+                            self.edge_since = None;
+                            self.leave_since = Some(Instant::now());
+                        }
+                    }
+                    self.needs_redraw = true;
+                    self.frame();
+                }
+                return Some(LRESULT(0));
+            }
+            WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                unsafe { SetTimer(Some(self.hwnd), TIMER_RELAYOUT, 300, None) };
+                return Some(LRESULT(0));
+            }
+            WM_SETTINGCHANGE => {
+                // SPI_SETWORKAREA = 0x2F
+                if wp.0 == 0x2F {
+                    unsafe { SetTimer(Some(self.hwnd), TIMER_RELAYOUT, 300, None) };
+                }
+                return None;
+            }
+            WM_WINDOWPOSCHANGING => {
+                if self.cfg.position.layering == Layering::Bottom && !self.settings_open {
+                    let wpos = unsafe { &mut *(lp.0 as *mut WINDOWPOS) };
+                    wpos.hwndInsertAfter = HWND_BOTTOM;
+                    wpos.flags &= !SWP_NOZORDER;
+                }
+                return None;
+            }
+            _ => {}
+        }
+        if msg == self.reload_msg && msg != 0 {
+            if wp.0 == crate::ipc::RELOAD_SKIN {
+                self.reload_skin();
+            }
+            match crate::config::load_config() {
+                Ok(Some(c)) => {
+                    self.apply_config(c);
+                    self.fetch_web_info();
+                }
+                Ok(None) => {}
+                Err(e) => crate::util::log(&format!("reload failed: {e}")),
+            }
+            self.frame();
+            return Some(LRESULT(0));
+        }
+        if msg == self.settings_msg && msg != 0 {
+            self.set_settings_open(wp.0 != 0);
+            return Some(LRESULT(0));
+        }
+        None
+    }
+}

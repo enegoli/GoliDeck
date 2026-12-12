@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- GoliDeck icon: a glossy plate with pointed corners (a nod to RocketDock) and a gorilla. -->
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFE680"/>
+      <stop offset="0.45" stop-color="#F9C928"/>
+      <stop offset="1" stop-color="#E29A00"/>
+    </linearGradient>
+    <radialGradient id="plateGlow" cx="0.5" cy="0.62" r="0.55">
+      <stop offset="0" stop-color="#FFF4B8" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#FFF4B8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <radialGradient id="shadow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#000" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4A4A52"/>
+      <stop offset="0.5" stop-color="#26262B"/>
+      <stop offset="1" stop-color="#121215"/>
+    </linearGradient>
+    <linearGradient id="skin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#55555F"/>
+      <stop offset="1" stop-color="#2C2C33"/>
+    </linearGradient>
+    <radialGradient id="shine" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="iris" cx="0.4" cy="0.35" r="0.7">
+      <stop offset="0" stop-color="#9A5A26"/>
+      <stop offset="1" stop-color="#4A2710"/>
+    </radialGradient>
+  </defs>
+
+  <!-- shadow -->
+  <ellipse cx="128" cy="240" rx="104" ry="10" fill="url(#shadow)"/>
+
+  <!-- plate -->
+  <path id="platePath" d="M14,14 C52,34 90,30 128,30 C166,30 206,34 243,12
+           C224,50 226,90 226,126 C226,164 224,200 241,229
+           C204,212 166,214 128,214 C90,214 52,212 16,230
+           C32,194 30,164 30,126 C30,90 32,50 14,14 Z"
+        fill="url(#plate)" stroke="#B87800" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M14,14 C52,34 90,30 128,30 C166,30 206,34 243,12
+           C224,50 226,90 226,126 C226,164 224,200 241,229
+           C204,212 166,214 128,214 C90,214 52,212 16,230
+           C32,194 30,164 30,126 C30,90 32,50 14,14 Z" fill="url(#plateGlow)"/>
+  <!-- gloss on the upper half -->
+  <path d="M22,20 C56,38 92,35 128,35 C164,35 200,38 235,18
+           C226,46 224,74 224,100 C182,118 74,118 32,100
+           C32,74 30,46 22,20 Z" fill="url(#gloss)"/>
+
+  <!-- gorilla: ears -->
+  <ellipse cx="57" cy="126" rx="13" ry="17" fill="#18181C"/>
+  <ellipse cx="59" cy="127" rx="7" ry="10" fill="#3A3A42"/>
+  <ellipse cx="199" cy="126" rx="13" ry="17" fill="#18181C"/>
+  <ellipse cx="197" cy="127" rx="7" ry="10" fill="#3A3A42"/>
+
+  <!-- head (fur): tall crest on top, shaggy cheeks -->
+  <path d="M128,32 C143,32 158,43 168,60 C184,70 196,90 198,112
+           C201,124 199,132 203,140 L195,146 C199,154 199,160 198,166 L190,170
+           C190,182 184,192 172,199 C158,208 144,212 128,212
+           C112,212 98,208 84,199 C72,192 66,182 66,170 L58,166
+           C57,160 57,154 61,146 L53,140 C57,132 55,124 58,112
+           C60,90 72,70 88,60 C98,43 113,32 128,32 Z"
+        fill="url(#fur)" stroke="#0A0A0C" stroke-width="2" stroke-linejoin="round"/>
+  <!-- fur strands and shine on the crest -->
+  <path d="M112,48 C118,58 120,66 119,76 M128,40 C131,52 131,62 129,74 M144,48 C140,58 139,66 140,76"
+        stroke="#6A6A74" stroke-width="2" fill="none" stroke-linecap="round" opacity="0.45"/>
+  <ellipse cx="108" cy="62" rx="26" ry="11" transform="rotate(-24 108 62)" fill="url(#shine)"/>
+
+  <!-- face: narrow around the eyes, broad muzzle -->
+  <path d="M128,94 C138,88 157,88 167,97 C174,105 172,117 168,125
+           C178,135 186,151 184,168 C182,191 157,203 128,203
+           C99,203 74,191 72,168 C70,151 78,135 88,125
+           C84,117 82,105 89,97 C99,88 118,88 128,94 Z"
+        fill="url(#skin)"/>
+  <!-- gloss on the muzzle -->
+  <ellipse cx="102" cy="168" rx="14" ry="9" transform="rotate(-30 102 168)" fill="url(#shine)" opacity="0.4"/>
+  <ellipse cx="154" cy="168" rx="14" ry="9" transform="rotate(30 154 168)" fill="url(#shine)" opacity="0.4"/>
+
+  <!-- heavy brow ridge -->
+  <path d="M74,108 C84,84 116,82 128,95 C140,82 172,84 182,108
+           C184,119 173,123 164,117 C152,110 140,111 128,118
+           C116,111 104,110 92,117 C83,123 72,119 74,108 Z"
+        fill="#141417"/>
+  <path d="M83,100 C95,88 113,88 123,95" stroke="#8A8A96" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.65"/>
+  <path d="M133,95 C143,88 161,88 173,100" stroke="#8A8A96" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.65"/>
+
+  <!-- eyes, deep under the brow -->
+  <ellipse cx="106" cy="127" rx="10.5" ry="7" fill="#0F0F12"/>
+  <ellipse cx="150" cy="127" rx="10.5" ry="7" fill="#0F0F12"/>
+  <circle cx="106" cy="127" r="5.4" fill="url(#iris)"/>
+  <circle cx="150" cy="127" r="5.4" fill="url(#iris)"/>
+  <circle cx="106" cy="127.5" r="2.7" fill="#070707"/>
+  <circle cx="150" cy="127.5" r="2.7" fill="#070707"/>
+  <circle cx="104" cy="125" r="1.7" fill="#FFFFFF"/>
+  <circle cx="148" cy="125" r="1.7" fill="#FFFFFF"/>
+
+  <!-- broad nose with a ridge between the eyes -->
+  <path d="M128,122 C122,122 120,131 117,139 C106,143 99,153 105,162
+           C111,169 121,167 128,164 C135,167 145,169 151,162
+           C157,153 150,143 139,139 C136,131 134,122 128,122 Z"
+        fill="#1C1C21"/>
+  <path d="M123,128 C126,125 130,125 133,128" stroke="#9090A0" stroke-width="1.8" fill="none" stroke-linecap="round" opacity="0.55"/>
+  <ellipse cx="117" cy="156" rx="7.5" ry="5" transform="rotate(28 117 156)" fill="#060608"/>
+  <ellipse cx="139" cy="156" rx="7.5" ry="5" transform="rotate(-28 139 156)" fill="#060608"/>
+
+  <!-- wide mouth -->
+  <path d="M99,183 C113,191 143,191 157,183" stroke="#09090B" stroke-width="4.2" fill="none" stroke-linecap="round"/>
+  <path d="M108,191 C119,196 137,196 148,191" stroke="#70707C" stroke-width="1.6" fill="none" stroke-linecap="round" opacity="0.45"/>
+
+  <!-- sparkle -->
+  <path d="M214,40 L217,52 L229,55 L217,58 L214,70 L211,58 L199,55 L211,52 Z" fill="#FFFFFF" opacity="0.95"/>
+</svg>

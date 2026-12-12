@@ -1,0 +1,828 @@
+//! Selected item editor: basic fields (shortcut/web/command/stack/group), group child editor,
+//! icon picker card, and per-item style override card.
+
+use eframe::egui;
+use egui::{Color32, RichText, Sense, Vec2};
+
+use super::style_editor::style_editor;
+use super::{Place, RowDrag, image, kind_hint};
+use crate::config::{
+    IconShape, Item, ItemKind, RunMode, StackPreview, StackView, is_web_url, parse_color,
+};
+use crate::i18n::tr;
+use crate::settings::ui::{self, card, combo, glyph, hint, icon_button, row, toggle};
+use crate::settings::{Page, SettingsApp, pick_icon_file};
+
+/// Commands that are often wanted, for the "command" item: (en_label, ja_label, command).
+const COMMAND_PRESETS: [(&str, &str, &str); 18] = [
+    ("Command Prompt", "コマンドプロンプト", "cmd"),
+    ("PowerShell", "PowerShell", "powershell"),
+    ("Windows Terminal", "Windows ターミナル", "wt"),
+    ("Registry Editor", "レジストリ エディター", "regedit"),
+    ("Services", "サービス", "services.msc"),
+    ("Computer Management", "コンピューターの管理", "compmgmt.msc"),
+    ("Device Manager", "デバイス マネージャー", "devmgmt.msc"),
+    ("Disk Management", "ディスクの管理", "diskmgmt.msc"),
+    ("Event Viewer", "イベント ビューアー", "eventvwr.msc"),
+    ("Network Connections", "ネットワーク接続", "ncpa.cpl"),
+    ("Programs and Features", "プログラムと機能", "appwiz.cpl"),
+    ("System Properties", "システムのプロパティ", "sysdm.cpl"),
+    ("Power Options", "電源オプション", "powercfg.cpl"),
+    ("Control Panel", "コントロール パネル", "control"),
+    ("Task Manager", "タスク マネージャー", "taskmgr"),
+    ("Windows Settings", "Windows の設定", "ms-settings:"),
+    ("Startup Folder", "スタートアップ フォルダー", "shell:startup"),
+    ("File Explorer", "エクスプローラー", "explorer"),
+];
+
+impl SettingsApp {
+    /// "Items" tab, lower part (scrolls): the editor of the selected item.
+    pub(crate) fn item_editor_area(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.selected_editor(ui, &ctx);
+    }
+
+    /// Editor of the selected item.
+    fn selected_editor(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(i) = self.selected.filter(|&i| i < self.cfg.items.len()) else {
+            card(ui, "", |ui| {
+                ui.label(tr(
+                    "Select an item from the strip above, or click \"+ Add\" to create one.",
+                    "一覧からアイテムを選ぶか、「＋ 追加」で追加してください。",
+                ));
+            });
+            return;
+        };
+        let mut item = self.cfg.items[i].clone();
+        self.item_editor(
+            ui,
+            ctx,
+            &mut item,
+            Place::Dock(i),
+            &ItemKind::ALL,
+            self.wide,
+        );
+        if std::mem::take(&mut self.structure_changed) {
+            // The list changed under the editor (an item moved into or out of a group).
+        } else if item != self.cfg.items[i] {
+            self.cfg.items[i] = item;
+        }
+    }
+
+    /// Editor of an item: what it is and opens on the left, its icon and look on the right
+    /// (`wide`), or all in one column.
+    pub(super) fn item_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        item: &mut Item,
+        place: Place,
+        kinds: &[ItemKind],
+        wide: bool,
+    ) {
+        let wide = wide && !item.kind.is_divider();
+        ui::columns(ui, wide, |ui, col| {
+            if col == 0 {
+                self.basic_card(ui, ctx, item, place, kinds);
+                if item.kind == ItemKind::Group
+                    && let Place::Dock(g) = place
+                {
+                    self.group_children(ui, ctx, item, g);
+                }
+            } else if !item.kind.is_divider() {
+                self.icon_card(ui, ctx, item, place);
+                self.look_card(ui, ctx, item, place);
+            }
+        });
+    }
+
+    fn basic_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        item: &mut Item,
+        place: Place,
+        kinds: &[ItemKind],
+    ) {
+        let salt = place.salt();
+        let boundaries = self
+            .cfg
+            .items
+            .iter()
+            .filter(|it| it.kind == ItemKind::ScrollBoundary)
+            .count();
+        let mut open_scroll_settings = false;
+        let summary = if item.kind == ItemKind::ScrollBoundary {
+            Some(self.scroll_range_summary())
+        } else {
+            None
+        };
+        card(ui, tr("Basic", "基本"), |ui| {
+            row(ui, tr("Type", "種類"), kind_hint(item.kind), |ui| {
+                egui::ComboBox::from_id_salt(("kind", &salt))
+                    .width(ui::fit(ui, 240.0, 0.0))
+                    .selected_text(item.kind.label())
+                    .show_ui(ui, |ui| {
+                        for &k in kinds {
+                            let enabled = k != ItemKind::ScrollBoundary
+                                || item.kind == ItemKind::ScrollBoundary
+                                || boundaries < 2;
+                            ui.add_enabled_ui(enabled, |ui| {
+                                ui.selectable_value(&mut item.kind, k, k.label());
+                            });
+                        }
+                    });
+            });
+            if !item.kind.is_divider() {
+                row(
+                    ui,
+                    tr("Name", "名前"),
+                    tr("Shown as a label when hovering over the icon.", "マウスを乗せたときに表示されます。"),
+                    |ui| {
+                        let hint_text = match item.kind {
+                            ItemKind::Web => tr("Blank = page title", "空欄 = ページのタイトル"),
+                            ItemKind::Settings => tr("Settings", "設定"),
+                            ItemKind::Quit => tr("Quit", "終了"),
+                            _ => "",
+                        };
+                        ui.add(
+                            egui::TextEdit::singleline(&mut item.title)
+                                .desired_width(ui::fit(ui, 340.0, 0.0))
+                                .hint_text(hint_text),
+                        );
+                    },
+                );
+            }
+            if let Some(summary) = &summary {
+                row(ui, tr("Current range", "現在の範囲"), "", |ui| {
+                    ui.label(summary);
+                    if self.cfg.icons.max_visible == 0 {
+                        ui.label(
+                            RichText::new(tr(
+                                "Note: Set \"When many items\" to \"Scroll\" on the Dock tab to use this boundary.",
+                                "※ 「ドック」タブの「アイテムが多いとき」を「スクロールする」にすると、この境界が使われます。",
+                            ))
+                            .small()
+                            .color(Color32::from_rgb(220, 140, 60)),
+                        );
+                    }
+                    if ui.button(tr("Open Scroll Settings", "スクロールの設定を開く")).clicked() {
+                        open_scroll_settings = true;
+                    }
+                });
+            }
+            match item.kind {
+                ItemKind::Shortcut => self.shortcut_fields(ui, item, &salt),
+                ItemKind::Web => self.web_fields(ui, ctx, item),
+                ItemKind::Command => self.command_fields(ui, item, &salt),
+                ItemKind::Stack => self.stack_fields(ui, item, &salt),
+                ItemKind::Group => self.group_fields(ui, item, &salt),
+                _ => {}
+            }
+        });
+        if open_scroll_settings {
+            self.page = Page::Dock;
+            ui::set_highlight(ui.ctx(), tr("When many items", "アイテムが多いとき"));
+        }
+    }
+
+    fn admin_and_run(&mut self, ui: &mut egui::Ui, item: &mut Item, salt: &str) {
+        row(ui, tr("Window state", "起動時の状態"), "", |ui| {
+            combo(
+                ui,
+                ("run", salt),
+                &mut item.run,
+                &RunMode::ALL,
+                RunMode::label,
+            );
+        });
+        row(
+            ui,
+            tr("Run as administrator", "管理者として実行"),
+            tr(
+                "Shows a UAC elevation prompt every time the item is launched.",
+                "起動のたびに確認画面（UAC）が表示されます。",
+            ),
+            |ui| {
+                toggle(ui, &mut item.admin);
+            },
+        );
+    }
+
+    fn shortcut_fields(&mut self, ui: &mut egui::Ui, item: &mut Item, salt: &str) {
+        row(
+            ui,
+            tr("Target", "リンク先"),
+            tr(
+                "Path to an app, file, folder, .lnk shortcut, or shell: location.",
+                "アプリ・ファイル・フォルダ、.lnk、shell: で始まる場所など。",
+            ),
+            |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut item.target)
+                        .desired_width(ui::fit(ui, 340.0, 0.0))
+                        .hint_text("C:\\Program Files\\..."),
+                );
+                ui.horizontal(|ui| {
+                    if ui.small_button(tr("Choose File...", "ファイルを選択...")).clicked()
+                        && let Some(f) = rfd::FileDialog::new().pick_file()
+                    {
+                        let picked = crate::dock::item_from_path(&f.to_string_lossy());
+                        item.target = picked.target;
+                        if item.title.trim().is_empty()
+                            || item.title == "新しいアイテム"
+                            || item.title == "New Item"
+                        {
+                            item.title = picked.title;
+                        }
+                    }
+                    if ui.small_button(tr("Choose Folder...", "フォルダを選択...")).clicked()
+                        && let Some(f) = rfd::FileDialog::new().pick_folder()
+                    {
+                        item.target = f.to_string_lossy().to_string();
+                    }
+                });
+            },
+        );
+        row(ui, tr("Arguments", "引数"), "", |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut item.args).desired_width(ui::fit(ui, 340.0, 0.0)),
+            );
+        });
+        row(ui, tr("Working folder", "作業フォルダ"), "", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut item.workdir)
+                        .desired_width(ui::fit(ui, 320.0, 40.0))
+                        .hint_text(tr("Blank = target's folder", "空欄 = リンク先のフォルダ")),
+                );
+                if ui.small_button("...").clicked()
+                    && let Some(f) = rfd::FileDialog::new().pick_folder()
+                {
+                    item.workdir = f.to_string_lossy().to_string();
+                }
+            });
+        });
+        self.admin_and_run(ui, item, salt);
+    }
+
+    fn web_fields(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, item: &mut Item) {
+        row(
+            ui,
+            "URL",
+            tr(
+                "You can also drag a link or URL from your browser's address bar directly onto the dock.",
+                "ブラウザのアドレスバーからドックへドラッグしても登録できます。",
+            ),
+            |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut item.target)
+                        .desired_width(ui::fit(ui, 340.0, 0.0))
+                        .hint_text("https://"),
+                );
+                ui.horizontal(|ui| {
+                    let url = item.target.trim().to_string();
+                    let valid = is_web_url(&url);
+                    if self.web.busy(&url) {
+                        ui.spinner();
+                        ui.label(RichText::new(tr("Fetching...", "取得しています...")).small());
+                    } else if ui
+                        .add_enabled(
+                            valid,
+                            egui::Button::new(tr("Fetch Title & Icon", "タイトルとアイコンを取得")).small(),
+                        )
+                        .on_hover_text(tr(
+                            "Loads the web page to fetch its title and favicon",
+                            "ページを開いてタイトルとサイトのアイコンを読み込みます",
+                        ))
+                        .clicked()
+                    {
+                        self.web.request(ctx, &url);
+                    }
+                    if !url.is_empty() && !valid {
+                        ui.label(
+                            RichText::new(tr(
+                                "Enter a URL starting with http:// or https://",
+                                "http:// か https:// で始まる URL を入力してください",
+                            ))
+                            .small()
+                            .color(Color32::from_rgb(220, 110, 90)),
+                        );
+                    }
+                });
+            },
+        );
+        row(
+            ui,
+            tr("Browser", "ブラウザ"),
+            tr(
+                "Optionally open this page in a specific browser.",
+                "このページだけ別のブラウザで開くこともできます。",
+            ),
+            |ui| {
+                let mut own = !item.browser.trim().is_empty();
+                let (default_path, default_name) = self.default_browser();
+                ui.horizontal(|ui| {
+                    if ui.radio(!own, tr("Default browser", "既定のブラウザ")).clicked() {
+                        own = false;
+                        item.browser.clear();
+                    }
+                    if let Some(p) = &default_path {
+                        if let Some(t) = self.thumbs.file(ctx, p, 32) {
+                            image(ui, &t, 16.0);
+                        }
+                        let name = default_name
+                            .clone()
+                            .unwrap_or_else(|| crate::util::file_name_lower(p));
+                        let tag = if crate::i18n::is_ja() {
+                            format!("（{name}）")
+                        } else {
+                            format!("({name})")
+                        };
+                        ui.label(RichText::new(tag).small().weak());
+                    }
+                    if ui.radio(own, tr("Custom", "指定する")).clicked()
+                        && !own
+                        && let Some(f) = rfd::FileDialog::new()
+                            .add_filter(tr("Applications", "アプリ"), &["exe"])
+                            .pick_file()
+                    {
+                        item.browser = f.to_string_lossy().to_string();
+                    }
+                });
+                if !item.browser.trim().is_empty() {
+                    ui.horizontal(|ui| {
+                        if let Some(t) = self.thumbs.file(ctx, item.browser.trim(), 32) {
+                            image(ui, &t, 20.0);
+                        }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut item.browser)
+                                .desired_width(ui::fit(ui, 300.0, 40.0)),
+                        );
+                        if ui.small_button("...").clicked()
+                            && let Some(f) = rfd::FileDialog::new()
+                                .add_filter(tr("Applications", "アプリ"), &["exe"])
+                                .pick_file()
+                        {
+                            item.browser = f.to_string_lossy().to_string();
+                        }
+                    });
+                }
+            },
+        );
+    }
+
+    /// Path and name of the default web browser (looked up once).
+    fn default_browser(&mut self) -> (Option<String>, Option<String>) {
+        const KEY: &str = "::default-browser";
+        if let Some(v) = self.programs.get(KEY) {
+            return v.clone();
+        }
+        let path = crate::resolve::default_browser();
+        let name = path
+            .as_deref()
+            .map(crate::apps::file_description)
+            .filter(|s| !s.is_empty());
+        self.programs
+            .insert(KEY.into(), (path.clone(), name.clone()));
+        (path, name)
+    }
+
+    fn command_fields(&mut self, ui: &mut egui::Ui, item: &mut Item, salt: &str) {
+        row(
+            ui,
+            tr("Command", "コマンド"),
+            tr(
+                "e.g. cmd, powershell, regedit, services.msc, ncpa.cpl, ms-settings:, shell:startup",
+                "例: cmd, powershell, regedit, services.msc, ncpa.cpl, ms-settings:, shell:startup",
+            ),
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut item.target)
+                            .desired_width(ui::fit(ui, 320.0, 150.0))
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    egui::ComboBox::from_id_salt(("presets", salt))
+                        .selected_text(tr("Presets", "よく使うもの"))
+                        .width(130.0_f32.min(ui.available_width()))
+                        .show_ui(ui, |ui| {
+                            for (en, ja, cmd) in COMMAND_PRESETS {
+                                let label = tr(en, ja);
+                                if ui
+                                    .selectable_label(item.target == cmd, format!("{label}  ({cmd})"))
+                                    .clicked()
+                                {
+                                    let was_preset = COMMAND_PRESETS
+                                        .iter()
+                                        .any(|(e, j, _)| *e == item.title || *j == item.title);
+                                    item.target = cmd.to_string();
+                                    if item.title.trim().is_empty() || was_preset {
+                                        item.title = label.to_string();
+                                    }
+                                }
+                            }
+                        });
+                });
+                let t = item.target.trim();
+                if !t.is_empty()
+                    && crate::resolve::command_icon(t).is_none()
+                    && crate::resolve::url_scheme(t).is_none()
+                    && !t.starts_with("shell:")
+                {
+                    ui.label(
+                        RichText::new(tr(
+                            "Command not found (it may still run via the shell)",
+                            "このコマンドは見つかりません（実行はできる場合があります）",
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                }
+            },
+        );
+        row(ui, tr("Arguments", "引数"), "", |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut item.args)
+                    .desired_width(ui::fit(ui, 340.0, 0.0))
+                    .hint_text(tr("e.g. /k echo hello", "例: /k echo hello")),
+            );
+        });
+        row(ui, tr("Working folder", "作業フォルダ"), "", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut item.workdir)
+                        .desired_width(ui::fit(ui, 320.0, 40.0))
+                        .hint_text(tr("Blank = user profile folder", "空欄 = ユーザーのフォルダ")),
+                );
+                if ui.small_button("...").clicked()
+                    && let Some(f) = rfd::FileDialog::new().pick_folder()
+                {
+                    item.workdir = f.to_string_lossy().to_string();
+                }
+            });
+        });
+        self.admin_and_run(ui, item, salt);
+    }
+
+    fn stack_fields(&mut self, ui: &mut egui::Ui, item: &mut Item, salt: &str) {
+        row(ui, tr("Folder", "フォルダ"), "", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut item.target)
+                        .desired_width(ui::fit(ui, 320.0, 40.0)),
+                );
+                if ui.small_button("...").clicked()
+                    && let Some(f) = rfd::FileDialog::new().pick_folder()
+                {
+                    item.target = f.to_string_lossy().to_string();
+                }
+            });
+        });
+        self.container_fields(ui, item, salt);
+    }
+
+    fn group_fields(&mut self, ui: &mut egui::Ui, item: &mut Item, salt: &str) {
+        self.container_fields(ui, item, salt);
+    }
+
+    fn container_fields(&mut self, ui: &mut egui::Ui, item: &mut Item, salt: &str) {
+        row(ui, tr("View style", "表示方法"), "", |ui| {
+            combo(
+                ui,
+                ("view", salt),
+                &mut item.view,
+                &StackView::ALL,
+                StackView::label,
+            );
+        });
+        row(
+            ui,
+            tr("Dock icon", "ドックのアイコン"),
+            tr("Updates automatically when contents change.", "中身が変わると自動で更新されます。"),
+            |ui| {
+                combo(
+                    ui,
+                    ("preview", salt),
+                    &mut item.preview,
+                    &StackPreview::ALL,
+                    StackPreview::label,
+                );
+            },
+        );
+    }
+
+    /// The items of a group: list (drag to reorder, or to the dock's list to take an
+    /// item out) and the editor of the selected one.
+    fn group_children(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        group: &mut Item,
+        g: usize,
+    ) {
+        let n = group.children.len();
+        if self.selected_child.map(|k| k >= n).unwrap_or(false) {
+            self.selected_child = n.checked_sub(1);
+        }
+        let heading = if crate::i18n::is_ja() {
+            format!("グループの中身（{n} 個）")
+        } else {
+            format!("Group Contents ({n})")
+        };
+        card(ui, &heading, |ui| {
+            let mut dropped: Option<(RowDrag, usize)> = None;
+            let frame = egui::Frame::new().corner_radius(8).inner_margin(4);
+            let (_, payload) = ui.dnd_drop_zone::<RowDrag, ()>(frame, |ui| {
+                ui.set_width(ui.available_width().min(420.0));
+                if n == 0 {
+                    ui.label(
+                        RichText::new(tr(
+                            "Empty. Add items via \"+ Add\", drag from the strip above, or drop files onto this group on the dock.",
+                            "まだ空です。「＋ 追加」や、上の一覧からのドラッグ、ドックのグループへのドロップで追加できます。",
+                        ))
+                        .weak(),
+                    );
+                }
+                let children = group.children.clone();
+                for (k, child) in children.iter().enumerate() {
+                    let resp = self.list_row(
+                        ui,
+                        child,
+                        self.selected_child == Some(k),
+                        RowDrag {
+                            group: Some(g),
+                            index: k,
+                        },
+                        400.0,
+                    );
+                    if resp.clicked() {
+                        self.selected_child = Some(k);
+                    }
+                    if resp.dnd_hover_payload::<RowDrag>().is_some()
+                        && let Some(after) = Self::drop_after(ui, &resp)
+                    {
+                        Self::draw_drop_line(ui, &resp, after);
+                    }
+                    if let Some(d) = resp.dnd_release_payload::<RowDrag>() {
+                        let after = Self::drop_after(ui, &resp).unwrap_or(false);
+                        dropped = Some((*d, if after { k + 1 } else { k }));
+                    }
+                }
+            });
+            if dropped.is_none()
+                && let Some(d) = payload
+            {
+                dropped = Some((*d, n));
+            }
+            ui.horizontal_wrapped(|ui| {
+                let pos = self.selected_child.map(|k| k + 1).unwrap_or(n);
+                ui.menu_button(tr("+ Add", "＋ 追加"), |ui| {
+                    self.cfg.items[g] = group.clone();
+                    self.add_menu(ui, Some(g), pos);
+                    *group = self.cfg.items[g].clone();
+                });
+                if let Some(k) = self.selected_child.filter(|&k| k < group.children.len()) {
+                    if icon_button(ui, glyph::UP, "")
+                        .on_hover_text(tr("Move up", "上へ"))
+                        .clicked()
+                        && k > 0
+                    {
+                        group.children.swap(k, k - 1);
+                        self.selected_child = Some(k - 1);
+                    }
+                    if icon_button(ui, glyph::DOWN, "")
+                        .on_hover_text(tr("Move down", "下へ"))
+                        .clicked()
+                        && k + 1 < group.children.len()
+                    {
+                        group.children.swap(k, k + 1);
+                        self.selected_child = Some(k + 1);
+                    }
+                    if icon_button(ui, glyph::DELETE, "")
+                        .on_hover_text(tr("Remove from group", "グループから削除"))
+                        .clicked()
+                    {
+                        group.children.remove(k);
+                        self.selected_child = if group.children.is_empty() {
+                            None
+                        } else {
+                            Some(k.min(group.children.len() - 1))
+                        };
+                    }
+                    if ui
+                        .button(tr("Move to Dock", "ドックへ出す"))
+                        .on_hover_text(tr(
+                            "Removes from the group and places it on the dock after the group",
+                            "グループから出して、グループの後ろに置きます",
+                        ))
+                        .clicked()
+                    {
+                        let it = group.children.remove(k);
+                        self.cfg.items[g] = group.clone();
+                        let pos = (g + 1).min(self.cfg.items.len());
+                        self.cfg.items.insert(pos, it);
+                        self.selected = Some(pos);
+                        self.structure_changed = true;
+                        self.selected_child = None;
+                    }
+                }
+            });
+            if let Some((d, to)) = dropped {
+                self.cfg.items[g] = group.clone();
+                self.move_row(d, Some(g), to);
+                self.structure_changed = true;
+            }
+        });
+        if let Some(k) = self.selected_child.filter(|&k| k < group.children.len()) {
+            let mut child = group.children[k].clone();
+            let sub_heading = if crate::i18n::is_ja() {
+                format!("「{}」の設定", child.display_title())
+            } else {
+                format!("Settings for \"{}\"", child.display_title())
+            };
+            ui.label(RichText::new(sub_heading).strong());
+            ui.add_space(4.0);
+            self.item_editor(
+                ui,
+                ctx,
+                &mut child,
+                Place::Child(g, k),
+                &ItemKind::IN_GROUP,
+                false,
+            );
+            if child != group.children[k] {
+                group.children[k] = child;
+            }
+        }
+    }
+
+    fn icon_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, item: &mut Item, place: Place) {
+        card(ui, tr("Icon", "アイコン"), |ui| {
+            ui.horizontal_top(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(76.0), Sense::hover());
+                let style = item.style_or(&self.cfg.icon_style);
+                let light_lib_icon = item.icon.trim().starts_with("lib:")
+                    && style.shape == IconShape::None
+                    && {
+                        let rgb = if style.color.trim().is_empty() {
+                            [255, 255, 255]
+                        } else {
+                            parse_color(&style.color)
+                        };
+                        (rgb[0] as u32 * 299 + rgb[1] as u32 * 587 + rgb[2] as u32 * 114) / 1000
+                            > 180
+                    };
+                let plate = if ui.visuals().dark_mode {
+                    Color32::from_rgb(50, 53, 60)
+                } else if light_lib_icon {
+                    Color32::from_rgb(58, 62, 74)
+                } else {
+                    Color32::from_rgb(232, 235, 241)
+                };
+                ui.painter().rect_filled(rect, 10.0, plate);
+                match self.thumbs.item(ctx, item, &self.cfg.icon_style, 128) {
+                    Some(t) => {
+                        let r = rect.shrink(6.0);
+                        ui.painter().image(
+                            t.id(),
+                            r,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                    None => {
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "?",
+                            egui::FontId::proportional(24.0),
+                            ui.visuals().weak_text_color(),
+                        );
+                    }
+                }
+                ui.vertical(|ui| {
+                    let auto = match item.kind {
+                        ItemKind::Web => tr("Blank = site favicon", "空欄 = サイトのアイコン"),
+                        ItemKind::Command => tr("Blank = command icon", "空欄 = コマンドのアイコン"),
+                        ItemKind::Group | ItemKind::Stack => {
+                            tr("Blank = folder icon", "空欄 = フォルダのアイコン")
+                        }
+                        _ => tr("Blank = target's icon", "空欄 = リンク先のアイコン"),
+                    };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut item.icon)
+                            .desired_width(ui::fit(ui, 320.0, 0.0))
+                            .hint_text(auto),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        if icon_button(
+                            ui,
+                            glyph::PHOTO,
+                            tr("Image / Icon File...", "画像・アイコンファイル..."),
+                        )
+                        .clicked()
+                            && let Some(f) = pick_icon_file()
+                        {
+                            item.icon = f;
+                        }
+                        if icon_button(
+                            ui,
+                            glyph::APPS,
+                            tr("Icon Library...", "アイコンライブラリ..."),
+                        )
+                        .clicked()
+                        {
+                            self.store_place(place, item);
+                            self.open_icon_picker(place.icon_target(), &item.icon);
+                        }
+                        if ui.button(tr("Auto", "自動")).clicked() {
+                            item.icon.clear();
+                        }
+                    });
+                    if item.kind.is_container() && item.preview == StackPreview::Mini {
+                        hint(
+                            ui,
+                            tr(
+                                "This custom image is not used while \"Dock icon\" is set to \"Mini grid of contained icons\".",
+                                "ドックのアイコンが「中のアイコンを縮小して並べる」のときは、この画像は使われません。",
+                            ),
+                        );
+                    }
+                    if item.kind == ItemKind::RecycleBin {
+                        ui.add_space(4.0);
+                        ui.label(tr(
+                            "Icon when Recycle Bin is full",
+                            "ごみ箱にファイルがあるときのアイコン",
+                        ));
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut item.icon2)
+                                    .desired_width(ui::fit(ui, 280.0, 40.0))
+                                    .hint_text(tr("Blank = Auto", "空欄 = 自動")),
+                            );
+                            if ui.small_button("...").clicked()
+                                && let Some(f) = pick_icon_file()
+                            {
+                                item.icon2 = f;
+                            }
+                        });
+                    }
+                    hint(
+                        ui,
+                        tr(
+                            "To use an icon inside an exe or dll, specify \"path?index\" (e.g. C:\\Windows\\System32\\imageres.dll?-3).",
+                            "exe や dll の中のアイコンは「パス?番号」で指定できます（例: C:\\Windows\\System32\\imageres.dll?-3）。",
+                        ),
+                    );
+                });
+            });
+        });
+    }
+
+    fn look_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        item: &mut Item,
+        place: Place,
+    ) {
+        let mut open_common = false;
+        card(ui, tr("Appearance", "見た目"), |ui| {
+            let mut own = item.style.is_some();
+            let changed = row(
+                ui,
+                tr("Customize look for this icon", "このアイコンだけ見た目を変える"),
+                tr(
+                    "When off, uses the shared look from the \"Icons\" tab.",
+                    "オフのときは「アイコン」タブの共通の見た目になります。",
+                ),
+                |ui| {
+                    let changed = toggle(ui, &mut own).changed();
+                    if place != Place::Draft
+                        && ui.link(tr("Open Shared Look", "共通の見た目を開く")).clicked()
+                    {
+                        open_common = true;
+                    }
+                    changed
+                },
+            );
+            if changed {
+                item.style = if own {
+                    Some(self.cfg.icon_style.clone())
+                } else {
+                    None
+                };
+            }
+            if let Some(style) = &mut item.style {
+                ui.add_space(4.0);
+                style_editor(ui, style, &place.salt());
+            }
+        });
+        if open_common {
+            self.page = Page::Icons;
+            ui::set_highlight(ui.ctx(), tr("Background shape", "背景の形"));
+        }
+        let _ = ctx;
+    }
+}

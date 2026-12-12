@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- GoliDeck icon, simplified for 16-32 px: no shadow, larger shapes, stronger contrast. -->
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFE680"/>
+      <stop offset="0.45" stop-color="#F9C928"/>
+      <stop offset="1" stop-color="#E29A00"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.1"/>
+    </linearGradient>
+    <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4A4A52"/>
+      <stop offset="1" stop-color="#151518"/>
+    </linearGradient>
+    <linearGradient id="skin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6E6E7A"/>
+      <stop offset="1" stop-color="#3A3A43"/>
+    </linearGradient>
+  </defs>
+
+  <path d="M4,4 C46,24 88,20 128,20 C168,20 210,24 252,4 C234,46 236,88 236,128
+           C236,168 234,210 252,252 C210,234 168,236 128,236 C88,236 46,234 4,252
+           C22,210 20,168 20,128 C20,88 22,46 4,4 Z"
+        fill="url(#plate)" stroke="#A86E00" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M14,14 C50,32 90,28 128,28 C166,28 206,32 242,14 C232,46 230,74 230,100
+           C182,120 74,120 26,100 C26,74 24,46 14,14 Z" fill="url(#gloss)"/>
+
+  <g transform="translate(128 126) scale(1.1) translate(-128 -124)">
+    <ellipse cx="57" cy="126" rx="14" ry="18" fill="#18181C"/>
+    <ellipse cx="199" cy="126" rx="14" ry="18" fill="#18181C"/>
+    <path d="M128,32 C143,32 158,43 168,60 C184,70 196,90 198,112
+             C201,130 200,150 194,168 C190,182 184,192 172,199 C158,208 144,212 128,212
+             C112,212 98,208 84,199 C72,192 66,182 62,168
+             C56,150 55,130 58,112 C60,90 72,70 88,60 C98,43 113,32 128,32 Z"
+          fill="url(#fur)" stroke="#08080A" stroke-width="7" stroke-linejoin="round"/>
+    <path d="M128,94 C138,88 157,88 167,97 C174,105 172,117 168,125
+             C178,135 186,151 184,168 C182,191 157,203 128,203
+             C99,203 74,191 72,168 C70,151 78,135 88,125
+             C84,117 82,105 89,97 C99,88 118,88 128,94 Z" fill="url(#skin)"/>
+    <path d="M72,108 C82,82 116,80 128,94 C140,80 174,82 184,108
+             C186,121 172,125 162,118 C150,111 140,112 128,119
+             C116,112 106,111 94,118 C84,125 70,121 72,108 Z" fill="#111114"/>
+    <ellipse cx="105" cy="130" rx="11" ry="8" fill="#0C0C0E"/>
+    <ellipse cx="151" cy="130" rx="11" ry="8" fill="#0C0C0E"/>
+    <circle cx="105" cy="130" r="6" fill="#C07A30"/>
+    <circle cx="151" cy="130" r="6" fill="#C07A30"/>
+    <path d="M128,124 C121,124 119,133 116,140 C104,144 97,154 104,164
+             C111,171 121,169 128,166 C135,169 145,171 152,164
+             C159,154 152,144 140,140 C137,133 135,124 128,124 Z" fill="#141418"/>
+    <path d="M98,185 C113,195 143,195 158,185" stroke="#08080A" stroke-width="9" fill="none" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -1,0 +1,11 @@
+[package]
+name = "golideck-core"
+version = "0.1.0"
+edition = "2024"
+authors = ["enegolin"]
+description = "Platform-independent pure logic and security validators for GoliDeck"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"

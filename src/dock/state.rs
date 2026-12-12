@@ -1,0 +1,795 @@
+//! Core state structures of [`Dock`], initialization, config application, and icon building.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteTextFormat,
+};
+use windows::Win32::Graphics::Imaging::IWICBitmapSource;
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, KillTimer, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetTimer, SetWindowPos,
+};
+use windows::core::{HSTRING, w};
+
+use super::animation::display_frame_interval;
+use super::frame_layout::{FrameLayout, ScrollHold, matching_ids};
+use super::gfx::{Bitmap, Bmp, Gfx, Mask, Surface};
+use super::skin::Skin;
+use super::watch_web::query_recycle_full;
+use super::{
+    HOTKEY_TOGGLE, TIMER_FULLSCREEN, TIMER_POLL, TIMER_RECYCLE, dragdrop, glass, hotkey, shapes,
+    stack,
+};
+use crate::config::{Config, Edge, Item, ItemKind, Layering, StackPreview, ZoomEffect};
+use crate::images::ImageLoader;
+use crate::monitors::{self, Monitor};
+
+pub(crate) struct IconRes {
+    pub(crate) key: String,
+    pub(crate) small: Option<Bmp>,
+    pub(crate) large: Option<Bmp>,
+    pub(crate) alt_small: Option<Bmp>,
+    pub(crate) alt_large: Option<Bmp>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum SlotRef {
+    Item(usize),
+    Gap,
+    /// A removed item shrinking away (index into `Dock::ghosts`).
+    Ghost(usize),
+}
+
+/// A removed item that is still drawn while it shrinks away.
+pub(crate) struct Ghost {
+    pub(crate) icon: Option<IconRes>,
+    pub(crate) separator: bool,
+    /// Position in the slot order.
+    pub(crate) at: usize,
+    pub(crate) started: Instant,
+}
+
+/// Geometry derived from config + monitor.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Geom {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub edge: Edge,
+    pub scale: f32,
+    pub along_len: f32,
+    pub thick: f32,
+    pub size: f32,
+    pub zoom_size: f32,
+    pub spacing: f32,
+    /// outside margins in px: left, far, right, near(edge side)
+    pub out: [f32; 4],
+    pub bg_thick: f32,
+    pub edge_offset: f32,
+    pub label_h: f32,
+    pub label_max_w: f32,
+}
+
+pub(crate) struct Press {
+    pub(crate) item: usize,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+}
+
+pub(crate) struct Drag {
+    pub(crate) item: usize,
+    pub(crate) insert: usize,
+    pub(crate) off: bool,
+    /// Stack the item would be put into when released.
+    pub(crate) onto: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum DropAt {
+    None,
+    Onto(usize),
+    Insert(usize),
+}
+
+pub(crate) struct ExtDrag {
+    pub(crate) data: Vec<dragdrop::Dropped>,
+    pub(crate) at: DropAt,
+    pub(crate) keys: u32,
+}
+
+impl ExtDrag {
+    /// Paths of the dropped files and folders (not links or apps).
+    pub(crate) fn files(&self) -> Vec<String> {
+        self.data
+            .iter()
+            .filter(|d| d.is_file())
+            .map(|d| d.target.clone())
+            .collect()
+    }
+}
+
+pub(crate) enum Action {
+    OpenSettings(Option<usize>),
+    /// Opens the settings window with a new item of this kind, inserted at the position.
+    NewItem(ItemKind, usize),
+    PickFiles(usize),
+    PickFolder(usize),
+    /// Picks the folder of a new folder stack.
+    PickStackFolder(usize),
+    Quit,
+}
+
+pub(crate) struct MenuReq {
+    pub(crate) item: Option<usize>,
+    pub(crate) insert_at: usize,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) monitors: Vec<Monitor>,
+}
+
+pub struct Dock {
+    pub(crate) hwnd: HWND,
+    pub(crate) cfg: Config,
+    pub(crate) gfx: Gfx,
+    pub(crate) loader: ImageLoader,
+    pub(crate) skin: Skin,
+    pub(crate) skin_bmps: Option<(Option<Bmp>, Option<Bmp>)>,
+    pub(crate) icons: Vec<Option<IconRes>>,
+    pub(crate) text_format: Option<IDWriteTextFormat>,
+    /// Rasterized labels: (text mask, width, height).
+    pub(crate) label_cache: HashMap<usize, (Rc<Mask>, f32, f32)>,
+    pub(crate) monitor: Option<Monitor>,
+    pub(crate) geom: Geom,
+    pub(crate) layout: FrameLayout,
+
+    // dynamic state
+    pub(crate) mouse_along: f32,
+    pub(crate) hovering: bool,
+    pub(crate) tracking_leave: bool,
+    pub(crate) zoom: f32,
+    pub(crate) reveal: f32,
+    pub(crate) reveal_state: bool,
+    pub(crate) edge_since: Option<Instant>,
+    pub(crate) leave_since: Option<Instant>,
+    pub(crate) popped: bool,
+    pub(crate) last_update: Instant,
+    pub(crate) window_visible: bool,
+    pub(crate) needs_redraw: bool,
+    pub(crate) full_present: bool,
+    pub(crate) last_dirty: Option<RECT>,
+    pub(crate) press: Option<Press>,
+    pub(crate) drag: Option<Drag>,
+    pub(crate) ext_drag: Option<ExtDrag>,
+    pub(crate) effects: HashMap<usize, Instant>,
+    pub(crate) modal_open: bool,
+    pub(crate) user_hidden: bool,
+    pub(crate) fs_active: bool,
+    pub(crate) fs_override: bool,
+    pub(crate) recycle_full: bool,
+    pub(crate) hotkey_registered: bool,
+    pub(crate) reload_msg: u32,
+    pub(crate) settings_msg: u32,
+    /// The settings window is open: the dock stays shown (and on top) while it is edited.
+    pub(crate) settings_open: bool,
+    /// Change notifications of the skin folders and of folder stacks.
+    pub(crate) watches: Vec<crate::watch::DirWatch>,
+    /// Watches signaled since the last debounce timer.
+    pub(crate) watch_hits: Vec<crate::watch::WatchKind>,
+    /// Sites whose title / icon is being fetched.
+    pub(crate) web_pending: HashSet<String>,
+    /// Stable identity of every item (follows it when items are added, removed, moved).
+    pub(crate) ids: Vec<u64>,
+    pub(crate) next_id: u64,
+    /// Items growing in: id -> start.
+    pub(crate) appear: HashMap<u64, Instant>,
+    pub(crate) ghosts: Vec<Ghost>,
+    /// Displayed position of every item from the start of the contents (glides to the target).
+    pub(crate) content_pos: HashMap<u64, f32>,
+    /// Some item is still gliding to its place.
+    pub(crate) gliding: bool,
+    /// The next config change adds items without the grow-in animation (they are dropped
+    /// into a gap that is already open) / removes the item without a shrinking ghost.
+    pub(crate) instant_change: bool,
+    /// Scroll offset (px) along the dock and where it is heading.
+    pub(crate) scroll: f32,
+    pub(crate) scroll_target: f32,
+    pub(crate) wheel_accum: i32,
+    /// Active scroll button press (for click-and-hold repeat scrolling).
+    pub(crate) scroll_hold: Option<ScrollHold>,
+    /// Blur behind the glass background.
+    pub(crate) backdrop: glass::Backdrop,
+    /// Glass plates of icons drawn in the last frame that want the desktop blurred
+    /// behind them (window coordinates).
+    pub(crate) icon_blur: Vec<glass::BlurRegion>,
+    /// Dark glass (from the theme setting or Windows).
+    pub(crate) dark: bool,
+    /// Pre-built glass background: (key, bitmap, padding).
+    pub(crate) glass_bmp: Option<(String, Bmp, f32)>,
+    /// Pre-built glow: (key, bitmap).
+    pub(crate) glow_bmp: Option<(String, Bmp)>,
+    /// Window opacity of the last presented frame (fade transitions).
+    pub(crate) last_alpha: u8,
+    pub(crate) frame_interval: Duration,
+    /// test mode: render without a visible window
+    pub(crate) offscreen: bool,
+
+    // stack popup
+    pub(crate) stack_hwnd: HWND,
+    pub(crate) stack_surf: Surface,
+    pub(crate) stack: Option<stack::Popup>,
+    /// A popup playing its closing animation (no longer interactive).
+    pub(crate) stack_closing: Option<stack::Popup>,
+    pub(crate) stack_icons: HashMap<String, Option<Bmp>>,
+}
+
+impl Dock {
+    pub(crate) fn new(hwnd: HWND, cfg: Config, offscreen: bool) -> windows::core::Result<Self> {
+        let gfx = Gfx::new()?;
+        let loader = ImageLoader::with_factory(gfx.wic.clone());
+        let skin = Skin::load_for(&loader, &cfg.style);
+        let mut d = Dock {
+            hwnd,
+            cfg,
+            gfx,
+            loader,
+            skin,
+            skin_bmps: None,
+            icons: Vec::new(),
+            text_format: None,
+            label_cache: HashMap::new(),
+            monitor: None,
+            geom: Geom::default(),
+            layout: FrameLayout::default(),
+            mouse_along: 0.0,
+            hovering: false,
+            tracking_leave: false,
+            zoom: 0.0,
+            reveal: 0.0,
+            reveal_state: false,
+            edge_since: None,
+            leave_since: None,
+            popped: false,
+            last_update: Instant::now(),
+            window_visible: false,
+            needs_redraw: true,
+            full_present: true,
+            last_dirty: None,
+            press: None,
+            drag: None,
+            ext_drag: None,
+            effects: HashMap::new(),
+            modal_open: false,
+            user_hidden: false,
+            fs_active: false,
+            fs_override: false,
+            recycle_full: false,
+            hotkey_registered: false,
+            reload_msg: crate::ipc::reload_message(),
+            settings_msg: crate::ipc::settings_message(),
+            settings_open: false,
+            watches: Vec::new(),
+            watch_hits: Vec::new(),
+            web_pending: HashSet::new(),
+            ids: Vec::new(),
+            next_id: 1,
+            appear: HashMap::new(),
+            ghosts: Vec::new(),
+            content_pos: HashMap::new(),
+            gliding: false,
+            instant_change: false,
+            scroll: 0.0,
+            scroll_target: 0.0,
+            wheel_accum: 0,
+            scroll_hold: None,
+            backdrop: glass::Backdrop::new(),
+            icon_blur: Vec::new(),
+            dark: false,
+            glass_bmp: None,
+            glow_bmp: None,
+            last_alpha: 255,
+            frame_interval: display_frame_interval(),
+            offscreen,
+            stack_hwnd: HWND::default(),
+            stack_surf: Surface::new(),
+            stack: None,
+            stack_closing: None,
+            stack_icons: HashMap::new(),
+        };
+        d.ids = (1..=d.cfg.items.len() as u64).collect();
+        d.next_id = d.ids.len() as u64 + 1;
+        d.dark = glass::is_dark(d.cfg.glass.theme);
+        d.relayout();
+        d.recycle_full = query_recycle_full();
+        d.reload_icons();
+        Ok(d)
+    }
+
+    pub(crate) fn start(&mut self) {
+        self.apply_runtime_settings();
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_RECYCLE, 2000, None);
+        }
+        self.reveal_state = !self.cfg.behavior.auto_hide;
+        self.reveal = if self.cfg.behavior.auto_hide { 0.0 } else { 1.0 };
+        self.refresh_watches();
+        self.fetch_web_info();
+        // The settings window may already be open (dock restarted from it).
+        if crate::ipc::settings_window_open() {
+            self.set_settings_open(true);
+        }
+        self.check_fullscreen();
+        self.needs_redraw = true;
+        self.frame();
+    }
+
+    /// Hotkey, timers and layering, which depend on the config.
+    pub(crate) fn apply_runtime_settings(&mut self) {
+        unsafe {
+            if self.hotkey_registered {
+                let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_TOGGLE);
+                self.hotkey_registered = false;
+            }
+            if let Some((mods, vk)) = hotkey::parse(&self.cfg.behavior.toggle_hotkey) {
+                match RegisterHotKey(Some(self.hwnd), HOTKEY_TOGGLE, mods, vk) {
+                    Ok(()) => self.hotkey_registered = true,
+                    Err(e) => crate::util::log(&format!(
+                        "hotkey '{}' unavailable: {e}",
+                        self.cfg.behavior.toggle_hotkey
+                    )),
+                }
+            }
+            SetTimer(Some(self.hwnd), TIMER_POLL, 50, None);
+            if self.cfg.behavior.hide_on_fullscreen {
+                SetTimer(Some(self.hwnd), TIMER_FULLSCREEN, 1000, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_FULLSCREEN);
+                self.fs_active = false;
+            }
+        }
+        self.apply_layering();
+    }
+
+    pub(crate) fn apply_layering(&self) {
+        if self.offscreen {
+            return;
+        }
+        let after = match self.cfg.position.layering {
+            // While it is being edited the dock stays above the settings window.
+            _ if self.settings_open => HWND_TOPMOST,
+            Layering::Topmost => HWND_TOPMOST,
+            Layering::Normal => {
+                if self.popped {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                }
+            }
+            Layering::Bottom => HWND_BOTTOM,
+        };
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    /// Recomputes window geometry from the config and the monitor.
+    pub(crate) fn relayout(&mut self) {
+        let mons = monitors::enumerate();
+        let mon = monitors::pick(
+            &mons,
+            &self.cfg.position.monitor_name,
+            self.cfg.position.monitor_index,
+        );
+        let Some(mon) = mon else { return };
+        let scale = mon.scale();
+        let p = &self.cfg.position;
+        let area = if p.avoid_taskbar {
+            mon.work
+        } else {
+            mon.bounds
+        };
+        let ic = &self.cfg.icons;
+        let size = (ic.size as f32 * scale).round();
+        let zoom_size = if ic.zoom_effect == ZoomEffect::None {
+            size
+        } else {
+            (ic.zoom_size as f32 * scale).round().max(size)
+        };
+        let o = self.skin.outside;
+        // outside: left, top(far), right, bottom(near)
+        let out = [
+            (o[0] * scale).round(),
+            (o[1] * scale).round(),
+            (o[2] * scale).round(),
+            (o[3] * scale).round(),
+        ];
+        let bg_thick = out[3] + size + out[1];
+        let edge_offset = (p.edge_offset as f32 * scale).round();
+        let label_h = (self.cfg.style.font_size * scale * 1.6).ceil() + 8.0;
+        let label_max_w = (320.0 * scale).round();
+        let eo_pos = edge_offset.max(0.0);
+        let bounce = size * 0.6;
+        let thick = if p.edge.is_horizontal() {
+            eo_pos + out[3] + zoom_size + (label_h + 8.0).max(bounce) + 6.0
+        } else {
+            eo_pos + out[3] + zoom_size + (label_max_w + 16.0).max(bounce) + 6.0
+        };
+        let thick = thick.max(eo_pos + bg_thick + 2.0).ceil();
+        let aw = (area.right - area.left) as f32;
+        let ah = (area.bottom - area.top) as f32;
+        let t = thick as i32;
+        let (x, y, w, h, along_len) = match p.edge {
+            Edge::Bottom => (area.left, area.bottom - t, area.right - area.left, t, aw),
+            Edge::Top => (area.left, area.top, area.right - area.left, t, aw),
+            Edge::Left => (area.left, area.top, t, area.bottom - area.top, ah),
+            Edge::Right => (area.right - t, area.top, t, area.bottom - area.top, ah),
+        };
+        let old_scale = self.geom.scale;
+        let old_size = self.geom.size;
+        let old_zoom = self.geom.zoom_size;
+        self.geom = Geom {
+            x,
+            y,
+            w,
+            h,
+            edge: p.edge,
+            scale,
+            along_len,
+            thick,
+            size,
+            zoom_size,
+            spacing: (ic.spacing as f32 * scale).round(),
+            out,
+            bg_thick,
+            edge_offset,
+            label_h,
+            label_max_w,
+        };
+        self.monitor = Some(mon);
+        if let Err(e) = self.gfx.ensure_size(w, h) {
+            crate::util::log(&format!("resize failed: {e}"));
+        }
+        if old_scale != scale || old_size != size || old_zoom != zoom_size {
+            self.reload_icons();
+        }
+        self.reload_text();
+        self.full_present = true;
+        self.needs_redraw = true;
+        self.last_dirty = None;
+    }
+
+    pub(crate) fn reload_text(&mut self) {
+        let s = &self.cfg.style;
+        let px = (s.font_size * self.geom.scale.max(0.5)).max(6.0);
+        let weight = if s.font_bold {
+            DWRITE_FONT_WEIGHT_BOLD
+        } else {
+            DWRITE_FONT_WEIGHT_NORMAL
+        };
+        let style = if s.font_italic {
+            DWRITE_FONT_STYLE_ITALIC
+        } else {
+            DWRITE_FONT_STYLE_NORMAL
+        };
+        let family = if s.font_family.trim().is_empty() {
+            "Yu Gothic UI"
+        } else {
+            s.font_family.trim()
+        };
+        self.text_format = unsafe {
+            self.gfx
+                .dwrite
+                .CreateTextFormat(
+                    &HSTRING::from(family),
+                    None,
+                    weight,
+                    style,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    px,
+                    w!("ja-jp"),
+                )
+                .ok()
+        };
+        if let Some(f) = &self.text_format {
+            unsafe {
+                let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                if let Ok(sign) = self.gfx.dwrite.CreateEllipsisTrimmingSign(f) {
+                    let trimming = DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    };
+                    let _ = f.SetTrimming(&trimming, &sign);
+                }
+            }
+        }
+        self.label_cache.clear();
+    }
+
+    pub(crate) fn icon_key(&self, item: &Item) -> String {
+        let alt = item.kind == ItemKind::RecycleBin && self.recycle_full;
+        let style = item.style_or(&self.cfg.icon_style);
+        let preview = if item.kind.is_container() && item.preview == StackPreview::Mini {
+            // The preview shows the contents.
+            format!("{:?}{}", item.children, self.dark)
+        } else {
+            String::new()
+        };
+        format!(
+            "{:?}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}",
+            item.kind,
+            item.icon,
+            item.icon2,
+            item.target,
+            self.geom.size,
+            self.geom.zoom_size,
+            alt,
+            style,
+            item.preview,
+            preview
+        )
+    }
+
+    pub(crate) fn make_bitmap(&self, src: &IWICBitmapSource, px: f32) -> Option<Bmp> {
+        self.make_plain_bitmap(src, px).map(Rc::new)
+    }
+
+    pub(crate) fn make_plain_bitmap(&self, src: &IWICBitmapSource, px: f32) -> Option<Bitmap> {
+        let wic = self.loader.scaled(src, px.round().max(1.0) as u32).ok()?;
+        Bitmap::from_wic(&wic)
+    }
+
+    /// The picture of an item before its style is applied (library icons get the style's color).
+    pub(crate) fn load_picture(&self, item: &Item, alt: bool, px: u32) -> Option<IWICBitmapSource> {
+        if item.kind.is_divider() {
+            return None;
+        }
+        let color = item.style_or(&self.cfg.icon_style).color.clone();
+        self.loader
+            .load_first(&ImageLoader::item_specs(item, alt), px, &color)
+    }
+
+    /// Pictures shown by the dock icon of a group or folder stack (its first items).
+    fn preview_pictures(&self, item: &Item, px: f32) -> Vec<Bitmap> {
+        let (contents, _) = stack::contents(item);
+        contents
+            .iter()
+            .take(9)
+            .filter_map(|(child, _)| {
+                let src = self.load_picture(child, false, px.max(32.0) as u32)?;
+                self.make_plain_bitmap(&src, px)
+            })
+            .collect()
+    }
+
+    /// Builds the bitmaps of one item at the base and the magnified size.
+    fn build_icon(&self, item: &Item, key: String) -> IconRes {
+        let size = self.geom.size.max(16.0);
+        let zoom = self.geom.zoom_size.max(size);
+        let scale = self.geom.scale.max(0.5);
+        let style = item.style_or(&self.cfg.icon_style).clone();
+        let plain = style.is_plain();
+        let load_px = zoom.max(64.0) as u32;
+        let mini = item.kind.is_container() && item.preview == StackPreview::Mini;
+        let make = |pic: Option<Bitmap>, px: f32| -> Option<Bmp> {
+            if plain {
+                return pic.map(Rc::new);
+            }
+            let n = px.round().max(1.0) as u32;
+            Some(Rc::new(shapes::compose_icon(
+                pic.as_ref(),
+                &style,
+                n,
+                scale,
+            )))
+        };
+        if mini {
+            // Small versions of the contents on a plate, like a folder on a phone.
+            let mk = |px: f32| {
+                let pics = self.preview_pictures(item, (px * 0.34).round().max(8.0));
+                let preview = shapes::mini_preview(&pics, px.round().max(8.0) as u32, self.dark);
+                make(Some(preview), px)
+            };
+            return IconRes {
+                small: mk(size),
+                large: if zoom > size { mk(zoom) } else { None },
+                alt_small: None,
+                alt_large: None,
+                key,
+            };
+        }
+        let mut picture = item.clone();
+        if item.kind.is_container() && item.preview == StackPreview::Folder {
+            picture.icon = crate::images::STACK_ICON.into();
+        }
+        let main = self.load_picture(&picture, false, load_px);
+        let alt = if item.kind == ItemKind::RecycleBin && self.recycle_full {
+            self.load_picture(&picture, true, load_px)
+        } else {
+            None
+        };
+        let mk = |s: &Option<IWICBitmapSource>, px: f32| {
+            let pic = s.as_ref().and_then(|s| self.make_plain_bitmap(s, px));
+            if pic.is_none() && plain {
+                return None;
+            }
+            make(pic, px)
+        };
+        IconRes {
+            small: mk(&main, size),
+            large: if zoom > size { mk(&main, zoom) } else { None },
+            alt_small: mk(&alt, size),
+            alt_large: if zoom > size { mk(&alt, zoom) } else { None },
+            key,
+        }
+    }
+
+    /// (Re)loads item images, reusing ones whose source did not change.
+    pub(crate) fn reload_icons(&mut self) {
+        let mut old: HashMap<String, IconRes> = HashMap::new();
+        for r in std::mem::take(&mut self.icons).into_iter().flatten() {
+            old.insert(r.key.clone(), r);
+        }
+        let items = self.cfg.items.clone();
+        let mut icons = Vec::with_capacity(items.len());
+        for item in &items {
+            if item.kind.is_divider() {
+                icons.push(None);
+                continue;
+            }
+            let key = self.icon_key(item);
+            if let Some(r) = old.remove(&key) {
+                icons.push(Some(r));
+                continue;
+            }
+            icons.push(Some(self.build_icon(item, key)));
+        }
+        self.icons = icons;
+        crate::util::compact_heap();
+        self.needs_redraw = true;
+    }
+
+    /// Applies a new configuration (from the settings window or a menu command).
+    /// Only the parts that changed are redone, so live previews from the settings
+    /// window (sent on every slider step) stay cheap.
+    pub(crate) fn apply_config(&mut self, cfg: Config) {
+        crate::i18n::apply(cfg.settings.language);
+        if cfg == self.cfg {
+            return;
+        }
+        self.close_stack();
+        if cfg.items != self.cfg.items {
+            self.track_item_changes(&cfg.items);
+        }
+        let old = std::mem::replace(&mut self.cfg, cfg);
+        let new = &self.cfg;
+        let skin_changed =
+            old.style.skin != new.style.skin || old.style.background != new.style.background;
+        let geometry_changed =
+            old.position != new.position || old.icons != new.icons || old.style != new.style;
+        let look_changed = old.icon_style != new.icon_style || old.glass != new.glass;
+        let items_changed = old.items != new.items || look_changed;
+        let behavior_changed =
+            old.behavior != new.behavior || old.position.layering != new.position.layering;
+        let fullscreen_changed = old.position != new.position
+            || old.behavior.hide_on_fullscreen != new.behavior.hide_on_fullscreen
+            || old.behavior.fullscreen_ignore != new.behavior.fullscreen_ignore;
+        if skin_changed {
+            self.skin = Skin::load_for(&self.loader, &self.cfg.style);
+            self.skin_bmps = None;
+        }
+        if old.glass != new.glass || skin_changed {
+            self.dark = glass::is_dark(self.cfg.glass.theme);
+            self.glass_bmp = None;
+        }
+        if old.effects != new.effects {
+            self.glow_bmp = None;
+            if !self.cfg.effects.add_remove_on() {
+                self.appear.clear();
+                self.ghosts.clear();
+            }
+        }
+        self.label_cache.clear();
+        if old.behavior.auto_hide != self.cfg.behavior.auto_hide {
+            self.reveal_state = !self.cfg.behavior.auto_hide;
+        }
+        if old.position.layering != self.cfg.position.layering {
+            self.popped = false;
+        }
+        if geometry_changed {
+            self.relayout();
+        }
+        if items_changed {
+            self.reload_icons();
+            self.refresh_watches();
+        }
+        if behavior_changed {
+            self.apply_runtime_settings();
+        }
+        if fullscreen_changed {
+            self.check_fullscreen();
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Follows the items from the current list to `new`: they keep their identity (so
+    /// moved items glide to their new place), new ones grow in, removed ones shrink away.
+    fn track_item_changes(&mut self, new: &[Item]) {
+        let old = &self.cfg.items;
+        let ids = matching_ids(old, new);
+        let animate =
+            self.cfg.effects.add_remove_on() && self.window_visible && !self.instant_change;
+        let mut new_ids = Vec::with_capacity(new.len());
+        let mut kept = vec![false; old.len()];
+        for m in &ids {
+            match *m {
+                Some(j) => {
+                    kept[j] = true;
+                    new_ids.push(self.ids.get(j).copied().unwrap_or(0));
+                }
+                None => {
+                    let id = self.next_id;
+                    self.next_id += 1;
+                    if animate {
+                        self.appear.insert(id, Instant::now());
+                    }
+                    new_ids.push(id);
+                }
+            }
+        }
+        // Removed items: a ghost at the place where they were.
+        let mut survivors_before = 0;
+        for (j, was_kept) in kept.iter().enumerate() {
+            if *was_kept {
+                survivors_before += 1;
+                continue;
+            }
+            if let Some(id) = self.ids.get(j) {
+                self.content_pos.remove(id);
+                self.appear.remove(id);
+            }
+            if animate && self.ghosts.len() < 32 {
+                let icon = self.icons.get_mut(j).and_then(|s| s.take());
+                self.ghosts.push(Ghost {
+                    icon,
+                    separator: old[j].kind.is_divider(),
+                    at: survivors_before,
+                    started: Instant::now(),
+                });
+            }
+        }
+        self.ids = new_ids;
+        self.instant_change = false;
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn save_config(&self) {
+        if let Err(e) = crate::config::save_config(&self.cfg) {
+            crate::util::log(&format!("saving config failed: {e}"));
+        }
+    }
+
+    pub(crate) fn modify_config(&mut self, f: impl FnOnce(&mut Config)) {
+        let mut c = self.cfg.clone();
+        f(&mut c);
+        let c = c.sanitized();
+        self.apply_config(c);
+        self.save_config();
+        self.fetch_web_info();
+    }
+}

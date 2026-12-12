@@ -1,0 +1,511 @@
+//! Mouse interaction, internal reordering drag, OLE external drag & drop, and item creation.
+
+use std::path::Path;
+use std::time::Instant;
+
+use windows::Win32::Foundation::LPARAM;
+use windows::Win32::System::Ole::{
+    DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_CONTROL};
+
+use super::frame_layout::{ScrollDir, ScrollHold};
+use super::state::{Action, Dock, Drag, DropAt, ExtDrag, Ghost, Press, SlotRef};
+use super::{dragdrop, key_down, launch, lparam_point};
+use crate::config::{ClickEffect, Item, ItemKind};
+
+impl Dock {
+    fn can_edit(&self) -> bool {
+        !self.cfg.behavior.lock_items || key_down(VK_CONTROL.0 as i32)
+    }
+
+    pub(crate) fn on_mouse_move(&mut self, x: i32, y: i32) {
+        let (along, cross) = self.local_to_axes(x, y);
+        if self.hovering || self.hover_contains(along, cross) {
+            self.mouse_along = along;
+            self.needs_redraw = true;
+        }
+        if let Some(p) = &self.press
+            && self.drag.is_none()
+                && ((x - p.x).abs() > 6 || (y - p.y).abs() > 6)
+                && self.can_edit()
+            {
+                let item = p.item;
+                self.close_stack();
+                self.drag = Some(Drag {
+                    item,
+                    insert: item,
+                    off: false,
+                    onto: None,
+                });
+            }
+        if self.drag.is_some() {
+            self.update_drag(along, cross);
+        }
+    }
+
+    fn update_drag(&mut self, along: f32, cross: f32) {
+        let g = self.geom;
+        let off_limit = g.edge_offset.max(0.0) + g.bg_thick + g.size * 0.75;
+        let (a0, a1) = (self.layout.bg_a0 - g.size, self.layout.bg_a1 + g.size);
+        let off = cross > off_limit.max(self.layout.hover_top + 8.0) || along < a0 || along > a1;
+        // Over the middle of a stack: put the item into it instead of reordering.
+        let dragged_kind = self
+            .drag
+            .as_ref()
+            .and_then(|d| self.cfg.items.get(d.item))
+            .map(|i| i.kind);
+        let mut onto = None;
+        if !off
+            && dragged_kind
+                .map(|k| ItemKind::IN_GROUP.contains(&k))
+                .unwrap_or(false)
+            && let Some(si) = self.layout.hit(along)
+                && let SlotRef::Item(j) = self.layout.order[si] {
+                    let target = &self.cfg.items[j];
+                    let slot = self.layout.slots[si];
+                    let t = (along - slot.start) / slot.len.max(1.0);
+                    if target.kind == ItemKind::Group && (0.2..=0.8).contains(&t) {
+                        onto = Some(j);
+                    }
+                }
+        // Insertion index among the other items, with hysteresis given by the gap position.
+        let mut insert = 0;
+        for (si, r) in self.layout.order.iter().enumerate() {
+            if let SlotRef::Item(_) = r
+                && self.layout.slot_is_before(si, along) {
+                    insert += 1;
+                }
+        }
+        if let Some(d) = &mut self.drag {
+            d.off = off;
+            d.onto = onto;
+            if onto.is_none() {
+                // While over a stack the gap stays where it was, so the layout does not jump.
+                d.insert = insert;
+            }
+        }
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn on_lbutton_down(&mut self, x: i32, y: i32) {
+        let (along, _) = self.local_to_axes(x, y);
+        if let Some(dir) = self.layout.hit_scroll_btn(along) {
+            self.close_stack();
+            let can = match dir {
+                ScrollDir::Prev => self.layout.more.0,
+                ScrollDir::Next => self.layout.more.1,
+            };
+            if can {
+                let step = self.geom.size + self.geom.spacing;
+                let delta = match dir {
+                    ScrollDir::Prev => -step,
+                    ScrollDir::Next => step,
+                };
+                self.scroll_by(delta);
+                let now = Instant::now();
+                self.scroll_hold = Some(ScrollHold {
+                    dir,
+                    started: now,
+                    last_step: now,
+                });
+                unsafe { SetCapture(self.hwnd) };
+                self.needs_redraw = true;
+            }
+            return;
+        }
+        let hit = self.item_at(along);
+        if self.stack.is_some() && hit != self.stack_owner() {
+            self.close_stack();
+        }
+        if let Some(item) = hit {
+            self.press = Some(Press { item, x, y });
+            unsafe { SetCapture(self.hwnd) };
+        }
+    }
+
+    pub(crate) fn on_lbutton_up(&mut self, lp: LPARAM) -> Option<Action> {
+        let (x, y) = lparam_point(lp);
+        let press = self.press.take();
+        let drag = self.drag.take();
+        let was_scroll_hold = self.scroll_hold.take().is_some();
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        self.needs_redraw = true;
+        if was_scroll_hold {
+            return None;
+        }
+        if let Some(d) = drag {
+            let (along, cross) = self.local_to_axes(x, y);
+            let _ = (along, cross);
+            if d.item < self.cfg.items.len() {
+                if let Some(j) = d.onto.filter(|&j| j != d.item && j < self.cfg.items.len()) {
+                    // The dragged item leaves no ghost; the gap it had closes smoothly.
+                    self.instant_change = true;
+                    self.modify_config(|c| {
+                        let it = c.items.remove(d.item);
+                        let j = if d.item < j { j - 1 } else { j };
+                        c.items[j].children.push(it);
+                    });
+                    self.close_gap(d.insert);
+                    let j = if d.item < j { j - 1 } else { j };
+                    self.start_effect(j);
+                } else if d.off {
+                    self.instant_change = true;
+                    // Off the dock there was no gap any more: nothing to close.
+                    self.modify_config(|c| {
+                        c.items.remove(d.item);
+                    });
+                } else if d.insert != d.item {
+                    self.modify_config(|c| {
+                        let it = c.items.remove(d.item);
+                        let pos = d.insert.min(c.items.len());
+                        c.items.insert(pos, it);
+                    });
+                }
+            }
+            return None;
+        }
+        let press = press?;
+        let (along, _) = self.local_to_axes(x, y);
+        if self.item_at(along) != Some(press.item) {
+            return None;
+        }
+        self.activate(press.item)
+    }
+
+    fn activate(&mut self, idx: usize) -> Option<Action> {
+        let item = self.cfg.items.get(idx)?.clone();
+        if !item.kind.is_container() {
+            self.close_stack();
+        }
+        match item.kind {
+            ItemKind::Separator | ItemKind::ScrollBoundary => None,
+            ItemKind::Stack | ItemKind::Group => {
+                self.toggle_stack(idx);
+                None
+            }
+            ItemKind::Settings => {
+                self.start_effect(idx);
+                Some(Action::OpenSettings(None))
+            }
+            ItemKind::Quit => Some(Action::Quit),
+            ItemKind::Shortcut | ItemKind::RecycleBin | ItemKind::Web | ItemKind::Command => {
+                self.start_effect(idx);
+                launch::launch(&item, Vec::new());
+                None
+            }
+        }
+    }
+
+    /// An empty slot at `at` (the gap of a finished drag) that shrinks away.
+    fn close_gap(&mut self, at: usize) {
+        self.instant_change = false;
+        if self.cfg.effects.add_remove_on() && self.ghosts.len() < 32 {
+            self.ghosts.push(Ghost {
+                icon: None,
+                separator: false,
+                at,
+                started: Instant::now(),
+            });
+            self.needs_redraw = true;
+        }
+    }
+
+    fn start_effect(&mut self, idx: usize) {
+        if self.cfg.behavior.click_effect != ClickEffect::None {
+            self.effects.insert(idx, Instant::now());
+            self.needs_redraw = true;
+        }
+    }
+
+    /// Length of the whole click / launch animation (all bounces).
+    pub(crate) fn launch_total_ms(&self) -> u64 {
+        let e = &self.cfg.effects;
+        let repeat = if self.cfg.behavior.click_effect == ClickEffect::Bounce {
+            e.launch_repeat.max(1)
+        } else {
+            1
+        };
+        e.launch_ms.max(100) as u64 * repeat as u64
+    }
+
+    pub(crate) fn add_paths(&mut self, paths: &[String], pos: usize) {
+        let data: Vec<dragdrop::Dropped> =
+            paths.iter().map(|p| dragdrop::Dropped::file(p)).collect();
+        self.add_dropped(&data, pos);
+    }
+
+    fn add_dropped(&mut self, data: &[dragdrop::Dropped], pos: usize) {
+        let items: Vec<Item> = data.iter().map(item_from_dropped).collect();
+        if items.is_empty() {
+            return;
+        }
+        self.modify_config(|c| {
+            let pos = pos.min(c.items.len());
+            for (k, it) in items.into_iter().enumerate() {
+                c.items.insert(pos + k, it);
+            }
+        });
+    }
+
+    fn drop_location(&self, along: f32, cross: f32) -> DropAt {
+        let l = &self.layout;
+        let in_dock = along >= l.bg_a0 - self.geom.size * 0.5
+            && along <= l.bg_a1 + self.geom.size * 0.5
+            && cross <= l.hover_top + 4.0;
+        if !in_dock {
+            return DropAt::None;
+        }
+        let locked = self.cfg.behavior.lock_items;
+        let Some(si) = l.hit(along) else {
+            if locked {
+                return DropAt::None;
+            }
+            let n = l
+                .order
+                .iter()
+                .enumerate()
+                .filter(|(si, r)| matches!(r, SlotRef::Item(_)) && l.slot_is_before(*si, along))
+                .count();
+            return DropAt::Insert(n);
+        };
+        let items_before = l.order[..si]
+            .iter()
+            .filter(|r| matches!(r, SlotRef::Item(_)))
+            .count();
+        let (any, all_files, all_files_or_urls) = match &self.ext_drag {
+            Some(e) => (
+                !e.data.is_empty(),
+                e.data.iter().all(|d| d.is_file()),
+                e.data.iter().all(|d| d.is_file() || d.is_url()),
+            ),
+            None => (false, false, false),
+        };
+        match l.order[si] {
+            SlotRef::Gap | SlotRef::Ghost(_) => {
+                if locked {
+                    DropAt::None
+                } else {
+                    DropAt::Insert(items_before)
+                }
+            }
+            SlotRef::Item(idx) => {
+                let item = &self.cfg.items[idx];
+                let accepts = any
+                    && (item.kind == ItemKind::Group
+                        || (all_files
+                            && (item.kind == ItemKind::RecycleBin
+                                || item.is_folder_stack()
+                                || launch::folder_target(item).is_some()))
+                        || (all_files_or_urls && launch::accepts_files(item)));
+                let slot = &l.slots[si];
+                let t = (along - slot.start) / slot.len.max(1.0);
+                let middle = (0.25..=0.75).contains(&t) || !item.kind.is_divider() && locked;
+                if accepts && (middle || locked) {
+                    DropAt::Onto(idx)
+                } else if locked {
+                    DropAt::None
+                } else if t < 0.5 {
+                    DropAt::Insert(items_before)
+                } else {
+                    DropAt::Insert(items_before + 1)
+                }
+            }
+        }
+    }
+
+    fn drop_effect(&self, at: DropAt, keys: u32) -> DROPEFFECT {
+        match at {
+            DropAt::None => DROPEFFECT_NONE,
+            DropAt::Insert(_) => DROPEFFECT_LINK,
+            DropAt::Onto(i) => {
+                let item = &self.cfg.items[i];
+                if item.kind == ItemKind::RecycleBin {
+                    DROPEFFECT_MOVE
+                } else if item.kind == ItemKind::Group {
+                    DROPEFFECT_LINK
+                } else if (launch::folder_target(item).is_some() || item.is_folder_stack())
+                    && keys & 0x4 != 0
+                {
+                    DROPEFFECT_MOVE
+                } else {
+                    DROPEFFECT_COPY
+                }
+            }
+        }
+    }
+
+    fn update_ext_drag(&mut self, x: i32, y: i32, keys: u32) -> DROPEFFECT {
+        let (along, cross) = self.to_axes(x, y);
+        let at = self.drop_location(along, cross);
+        self.mouse_along = along;
+        if let Some(e) = &mut self.ext_drag {
+            e.keys = keys;
+            if e.at != at {
+                e.at = at;
+                self.needs_redraw = true;
+            }
+        }
+        self.needs_redraw = true;
+        if self
+            .ext_drag
+            .as_ref()
+            .map(|e| e.data.is_empty())
+            .unwrap_or(true)
+        {
+            return DROPEFFECT_NONE;
+        }
+        self.drop_effect(at, keys)
+    }
+}
+
+impl dragdrop::DropHandler for Dock {
+    fn drag_enter(
+        &mut self,
+        data: Vec<dragdrop::Dropped>,
+        x: i32,
+        y: i32,
+        keys: u32,
+    ) -> DROPEFFECT {
+        self.ext_drag = Some(ExtDrag {
+            data,
+            at: DropAt::None,
+            keys,
+        });
+        self.update_ext_drag(x, y, keys)
+    }
+
+    fn drag_over(&mut self, x: i32, y: i32, keys: u32) -> DROPEFFECT {
+        self.update_ext_drag(x, y, keys)
+    }
+
+    fn drag_leave(&mut self) {
+        self.ext_drag = None;
+        self.needs_redraw = true;
+    }
+
+    fn drop_files(&mut self, x: i32, y: i32, keys: u32) -> DROPEFFECT {
+        let effect = self.update_ext_drag(x, y, keys);
+        let Some(e) = self.ext_drag.take() else {
+            return DROPEFFECT_NONE;
+        };
+        self.needs_redraw = true;
+        match e.at {
+            DropAt::None => DROPEFFECT_NONE,
+            DropAt::Insert(pos) => {
+                // Dropped into the open gap: no grow-in animation.
+                self.instant_change = true;
+                self.add_dropped(&e.data, pos);
+                self.instant_change = false;
+                effect
+            }
+            DropAt::Onto(i) => {
+                let item = self.cfg.items[i].clone();
+                self.start_effect(i);
+                let files = e.files();
+                if item.kind == ItemKind::Group {
+                    self.drop_into_group(i, &e.data);
+                } else if item.is_folder_stack() {
+                    self.drop_into_stack(i, files, keys);
+                } else if item.kind == ItemKind::RecycleBin {
+                    launch::recycle(files);
+                } else if let Some(folder) = launch::folder_target(&item) {
+                    if keys & 0x4 != 0 {
+                        launch::move_into(files, folder);
+                    } else {
+                        launch::copy_into(files, folder);
+                    }
+                } else {
+                    let args: Vec<String> = e.data.iter().map(|d| d.target.clone()).collect();
+                    launch::launch(&item, args);
+                }
+                effect
+            }
+        }
+    }
+}
+
+/// Creates an item for something dropped: a file, a Start menu app or a web link.
+pub fn item_from_dropped(d: &dragdrop::Dropped) -> Item {
+    let title = d.title.clone().filter(|t| !t.trim().is_empty());
+    if d.is_url() {
+        let title = title
+            .or_else(|| crate::web::host_of(&d.target))
+            .unwrap_or_default();
+        return Item::web(title, d.target.trim());
+    }
+    let mut item = item_from_path(&d.target);
+    if let Some(t) = title {
+        // The Start menu's name ("Calculator") beats the file name of the shortcut.
+        if item.kind == ItemKind::Shortcut {
+            item.title = t;
+        }
+    }
+    item
+}
+
+/// The URL of an Internet shortcut file (`.url`).
+fn internet_shortcut_url(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    if ext != "url" {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > 64 * 1024 {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).to_string();
+    let mut in_section = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            in_section = l.eq_ignore_ascii_case("[InternetShortcut]");
+        } else if in_section
+            && let Some((k, v)) = l.split_once('=')
+                && k.trim().eq_ignore_ascii_case("URL") {
+                    let url = v.trim().to_string();
+                    return crate::config::is_web_url(&url).then_some(url);
+                }
+    }
+    None
+}
+
+/// Creates an item for a dropped / picked file or folder.
+pub fn item_from_path(p: &str) -> Item {
+    if crate::resolve::is_apps_folder(p) {
+        let id = p.rsplit('\\').next().unwrap_or(p);
+        let title = id.split('!').next_back().unwrap_or(id).to_string();
+        return Item {
+            kind: ItemKind::Shortcut,
+            title,
+            target: p.to_string(),
+            ..Default::default()
+        };
+    }
+    let path = Path::new(p);
+    if let Some(url) = internet_shortcut_url(path) {
+        let title = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        return Item::web(title, url);
+    }
+    let title = if path.is_dir() {
+        match path.file_name() {
+            Some(n) => n.to_string_lossy().to_string(),
+            None => p.trim_end_matches('\\').to_string(),
+        }
+    } else {
+        path.file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| p.to_string())
+    };
+    Item {
+        kind: ItemKind::Shortcut,
+        title,
+        target: p.to_string(),
+        ..Default::default()
+    }
+}

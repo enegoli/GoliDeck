@@ -1,0 +1,159 @@
+//! Debug builds only: drives the settings window from a script and saves screenshots,
+//! so the UI can be checked without anyone at the mouse:
+//! `GoliDeck.exe --settings --ui-script steps.txt`.
+//!
+//! The window opens in the background, paints while hidden, and talks to no dock.
+//! One step per line (coordinates in points of the window):
+//! `wait 500`, `move x y`, `click x y`, `dclick x y`, `scroll dy`, `type text`,
+//! `key Enter`, `size w h` (window size), `shot C:\out.png`, `quit`; `#` starts a comment.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use egui::{Event, Modifiers, Pos2, PointerButton};
+
+enum Step {
+    Wait(u64),
+    Move(f32, f32),
+    Press,
+    Release,
+    Scroll(f32),
+    Text(String),
+    Key(egui::Key),
+    Shot(String),
+    Size(f32, f32),
+    Quit,
+}
+
+pub struct Script {
+    steps: Vec<Step>,
+    at: usize,
+    resume: Instant,
+    pos: Pos2,
+    /// A screenshot asked for in the next pass.
+    shot: Option<String>,
+    /// True until the screenshot that was asked for has been saved.
+    saving: Arc<AtomicBool>,
+}
+
+impl Script {
+    pub fn load(path: &str) -> Option<Script> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let mut steps = Vec::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let n: Vec<f32> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+            let xy = || (n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0));
+            match cmd {
+                "wait" => steps.push(Step::Wait(n.first().copied().unwrap_or(500.0) as u64)),
+                "move" => {
+                    let (x, y) = xy();
+                    steps.extend([Step::Move(x, y), Step::Wait(120)]);
+                }
+                "click" | "dclick" => {
+                    let (x, y) = xy();
+                    steps.extend([Step::Move(x, y), Step::Wait(80), Step::Press, Step::Wait(40), Step::Release]);
+                    if cmd == "dclick" {
+                        steps.extend([Step::Wait(40), Step::Press, Step::Wait(40), Step::Release]);
+                    }
+                    steps.push(Step::Wait(350));
+                }
+                "scroll" => steps.extend([Step::Scroll(n.first().copied().unwrap_or(-100.0)), Step::Wait(300)]),
+                "type" => steps.extend([Step::Text(rest.to_string()), Step::Wait(200)]),
+                "key" => {
+                    if let Some(k) = egui::Key::from_name(rest.trim()) {
+                        steps.extend([Step::Key(k), Step::Wait(200)]);
+                    }
+                }
+                "shot" => steps.push(Step::Shot(rest.trim().to_string())),
+                "size" => {
+                    let (w, h) = xy();
+                    steps.extend([Step::Size(w, h), Step::Wait(600)]);
+                }
+                "quit" => steps.push(Step::Quit),
+                _ => {}
+            }
+        }
+        Some(Script {
+            steps,
+            at: 0,
+            resume: Instant::now() + Duration::from_millis(800),
+            pos: Pos2::ZERO,
+            shot: None,
+            saving: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    /// Keeps the hidden window painting (from `App::logic`, which runs even then).
+    pub fn keep_alive(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    /// Adds the input of the steps that are due (from `App::raw_input_hook`).
+    pub fn feed(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.saving.load(Ordering::SeqCst) || self.shot.is_some() {
+            return;
+        }
+        while self.at < self.steps.len() && Instant::now() >= self.resume {
+            let step = &self.steps[self.at];
+            self.at += 1;
+            let m = Modifiers::default();
+            match step {
+                Step::Wait(ms) => self.resume = Instant::now() + Duration::from_millis(*ms),
+                Step::Move(x, y) => {
+                    self.pos = Pos2::new(*x, *y);
+                    input.events.push(Event::PointerMoved(self.pos));
+                }
+                Step::Press | Step::Release => {
+                    let pressed = matches!(step, Step::Press);
+                    input.events.push(Event::PointerButton { pos: self.pos, button: PointerButton::Primary, pressed, modifiers: m });
+                    break; // one button change per pass
+                }
+                Step::Scroll(dy) => input.events.push(Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, *dy),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: m,
+                }),
+                Step::Text(t) => input.events.push(Event::Text(t.clone())),
+                Step::Key(k) => {
+                    for pressed in [true, false] {
+                        input.events.push(Event::Key { key: *k, physical_key: None, pressed, repeat: false, modifiers: m });
+                    }
+                }
+                Step::Shot(path) => {
+                    self.shot = Some(path.clone());
+                    break;
+                }
+                Step::Size(w, h) => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(*w, *h))),
+                Step::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+    }
+
+    /// Asks for a pending screenshot (at the end of a pass, so it shows that pass).
+    pub fn after_pass(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.shot.take() else { return };
+        self.saving.store(true, Ordering::SeqCst);
+        let saving = self.saving.clone();
+        ctx.request_screenshot(move |img| {
+            let [w, h] = img.resolution();
+            let mut bgra = Vec::with_capacity(w * h * 4);
+            for c in img.pixels() {
+                bgra.extend_from_slice(&[c.b(), c.g(), c.r(), c.a()]);
+            }
+            if let Ok(loader) = crate::images::ImageLoader::new() {
+                let _ = loader.save_png(&path, w as u32, h as u32, &bgra);
+            }
+            saving.store(false, Ordering::SeqCst);
+        });
+    }
+}
