@@ -6,11 +6,34 @@ use std::rc::Rc;
 
 use windows::Win32::System::Com::{COINIT, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::core::HSTRING;
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows::core::{HSTRING, w};
 
 pub use golideck_core::security::cmd::{
     file_name_lower, image_bytes, quote_arg, safe_file_name, split_command,
 };
+
+/// Windows build number (0 if unknown). Shared by both backdrop implementations.
+pub fn windows_build() -> u32 {
+    let mut buf = [0u16; 32];
+    let mut size = (buf.len() * 2) as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+            w!("CurrentBuildNumber"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+        .is_ok()
+    };
+    if !ok {
+        return 0;
+    }
+    from_wide(&buf).trim().parse().unwrap_or(0)
+}
 
 /// Balance each successful COM initialization (including S_FALSE) on its
 /// originating thread. Never release an apartment owned by another caller.

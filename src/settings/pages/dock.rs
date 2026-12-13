@@ -577,6 +577,36 @@ impl SettingsApp {
                             });
                         },
                     );
+                    let can_refract = !light && g.blur != BlurMode::None;
+                    row(
+                        ui,
+                        tr("Live refraction", "リアルタイム屈折"),
+                        if !can_refract {
+                            tr(
+                                "Turn off Lightweight Mode and select Blur or Acrylic.",
+                                "軽量モードをオフにして、背景のぼかしを「ぼかし」か「アクリル」にしてください。",
+                            )
+                        } else if g.tint_opacity == 100 || self.cfg.style.skin_opacity == 0 {
+                            tr(
+                                "Choose a visible background with a glass tint below 100%.",
+                                "背景の不透明度を 0% より大きく、ガラスの濃さを 100% 未満にしてください。",
+                            )
+                        } else {
+                            tr(
+                                "Bends the live background along the rim. Uses more CPU and works independently of Windows transparency.",
+                                "縁で背後の映像を屈折させます。CPU 負荷が増えます。Windows の透明効果がオフでも動作します。",
+                            )
+                        },
+                        |ui| {
+                            ui.add_enabled_ui(can_refract, |ui| {
+                                toggle(ui, &mut g.live_refraction);
+                            });
+                        },
+                    );
+                    hint(ui, tr(
+                        "Reads only the dock area into memory. No recording or upload. The dock is omitted from supported screenshots and screen sharing while active.",
+                        "ドックの範囲だけをメモリに読み込みます。保存・送信はしません。動作中は対応するスクリーンショットや画面共有にドックが写りません。",
+                    ));
                     slider_row(ui, tr("Corner radius", "角の丸み"), "", &mut g.corner_radius, 0..=64, " px");
                     slider_row(ui, tr("Rim brightness", "縁の明るさ"), "", &mut g.border_opacity, 0..=100, " %");
                     slider_row(

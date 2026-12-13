@@ -1,6 +1,14 @@
 # GoliDeck
 
-## v0.1.4
+## v0.1.5
+
+- ドックとアイコンのガラスを、透け感のある中央、細い縁、マウスに追従する反射で統一しました。
+- 「ドック → 背景」と「アイコン → 共通の見た目」にリアルタイム屈折を追加しました。どちらも既定はオフで、ドック上のアイコンには個別設定も使えます。Windows 10 バージョン 2004 以降に対応し、軽量モードでは停止します。
+- 屈折中は対象範囲をメモリ上で処理し、保存・送信はしません。CPU 負荷が増え、対応するスクリーンショットや画面共有にはドックが写りません。
+
+GoliDeck 0.1.5 unifies the dock and icon glass effects. Live refraction is optional, off by default and configurable separately for the dock and individual dock icons. It processes the dock area in memory without saving or transmitting it. While active, it uses more CPU and omits the dock from supported screenshots and screen sharing.
+
+## [v0.1.4](https://github.com/enegoli/GoliDeck/releases/tag/v0.1.4)
 
 [v0.1.3](https://github.com/enegoli/GoliDeck/releases/tag/v0.1.3) からの主な変更です。
 

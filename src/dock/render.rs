@@ -1,8 +1,8 @@
 //! Drawing of one dock frame.
 //!
-//! Everything that is expensive to compute (icon plates, the glass background, the
-//! glow) is built once into bitmaps (see `shapes`); a frame only copies bitmaps, so
-//! even with all effects on, a frame costs about as much as before.
+//! Static highlights and glyphs are cached; live glass samples the scene beneath them.
+
+mod lens;
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -13,6 +13,7 @@ use windows_numerics::Matrix3x2;
 
 use super::gfx::{Bitmap, Canvas, Mask, Ramp, RectF, rectf};
 use super::glass::{BlurRegion, BlurShape};
+use lens::IconPose;
 use super::{Bmp, Dock, DropAt, ScrollDir, SlotRef, ease, shapes};
 use crate::config::{BlurMode, ClickEffect, DockBackground, Edge, IconShape, IconStyle, ItemKind, LabelMode, ShowEffect, ZoomEffect, parse_color, try_parse_color};
 
@@ -305,6 +306,11 @@ impl Dock {
         let show_scale = if fx.show_effect == ShowEffect::Zoom { 0.5 + 0.5 * reveal } else { 1.0 };
 
         let hovered_slot = if self.hovering { lay.hit(self.mouse_along) } else { None };
+        let hover_amount = if self.cfg.icons.zoom_effect == ZoomEffect::None || peak <= 0.0 {
+            if self.hovering { 1.0 } else { 0.0 }
+        } else {
+            self.zoom
+        };
         let mode = self.cfg.style.label_mode;
         let hover_label = hovered_slot.filter(|&si| {
             mode == LabelMode::Hover
@@ -363,6 +369,9 @@ impl Dock {
         cv.clear(dirty);
         let mut icon_blur = Vec::new();
 
+        if !self.offscreen && self.reveal <= 0.0 {
+            self.live_glass.stop(self.hwnd);
+        }
         if self.reveal > 0.0 {
             // Invisible (alpha 1/255) fill so the whole dock area receives the mouse.
             let hit = self.local_rectf(lay.bg_a0, lay.bg_a1, 0.0, lay.hover_top);
@@ -371,6 +380,13 @@ impl Dock {
             // Background.
             let bg_mode = self.effective_background();
             let bg_opacity = self.cfg.style.skin_opacity as f32 / 100.0;
+            if !self.offscreen {
+                let dst = self.local_rectf(lay.bg_a0.round(), lay.bg_a1.round(), lay.c0.round(), (lay.c0 + g.bg_thick).round());
+                let capture = self.live_capture(dst, &lay, now);
+                if let Some(image) = self.live_glass.prepare(self.hwnd, capture) {
+                    cv.draw_bitmap(image, &dst, bg_opacity, None);
+                }
+            }
             cv.set_transform(self.skin_transform());
             let bg = self.bottom_space(lay.bg_a0, lay.bg_a1, lay.c0, lay.c0 + g.bg_thick);
             match bg_mode {
@@ -385,6 +401,10 @@ impl Dock {
                         let side = (pad + self.glass_radius().ceil() + 2.0).min((bmp.width as f32 - 2.0) * 0.5);
                         let d = rectf(bg.left - pad, bg.top - pad, bg.right + pad, bg.bottom + pad);
                         Self::draw_nine(&mut cv, bmp, [side, 0.0, side, 0.0], d, 1.0, bg_opacity);
+                        if !fx.lightweight && hover_amount > 0.0 {
+                            let light = self.cfg.glass.highlight as f32 / 100.0;
+                            shapes::glass_glint(&mut cv, bg, self.glass_radius(), self.mouse_along, g.scale, light * bg_opacity * hover_amount);
+                        }
                     } else {
                         let r = 10.0 * g.scale;
                         cv.fill_round_rect(&bg, r, [22, 24, 30], 0.62 * bg_opacity);
@@ -446,7 +466,6 @@ impl Dock {
             cv.set_transform(Matrix3x2::identity());
 
             // Icons (fixed section unclipped, scrollable section clipped with edge fade).
-            let base_op = self.cfg.icons.opacity as f32 / 100.0;
             let onto = match &self.ext_drag {
                 Some(e) => match e.at {
                     DropAt::Onto(i) => Some(i),
@@ -457,11 +476,6 @@ impl Dock {
             let open_stack = self.stack_owner();
             let glow = if fx.glow_on() { self.glow_bmp.as_ref().map(|g| g.1.clone()) } else { None };
             let flash_glow = self.glow_bmp.as_ref().map(|g| g.1.clone());
-            let hover_amount = if self.cfg.icons.zoom_effect == ZoomEffect::None || peak <= 0.0 {
-                if self.hovering { 1.0 } else { 0.0 }
-            } else {
-                self.zoom
-            };
             let glow_strength = fx.glow_strength as f32 / 100.0;
             let mirror = if fx.reflection_on() { Some(self.mirror(lay.base)) } else { None };
             for clipped_pass in [false, true] {
@@ -489,19 +503,9 @@ impl Dock {
                             && (slot.end() < c0 - 1.0 || slot.start > c1 + 1.0) {
                                 continue;
                             }
-                    let presence = lay.presence.get(si).copied().unwrap_or(1.0);
-                    let mut px = g.size * slot.scale * presence * show_scale;
+                    let pose = self.icon_pose(&lay, si, now, show_scale);
+                    let IconPose { dst, px, opacity: op, flash, pulse } = pose;
                     let c = slot.center();
-                    let (mut lift, mut kscale, mut flash, mut pulse) = (0.0, 1.0, 0.0, None);
-                    if let Pic::Item(i) = pic
-                        && let Some(t0) = self.effects.get(&i) {
-                            (lift, kscale, flash, pulse) = self.launch_effect(*t0, now);
-                        }
-                    px *= kscale;
-                    let weight = if peak > 0.0 { ((slot.scale - 1.0) / peak).clamp(0.0, 1.0) } else { 0.0 };
-                    let op = if self.cfg.icons.zoom_opaque { base_op + (1.0 - base_op) * weight } else { base_op };
-                    let op = op * presence.clamp(0.0, 1.0).sqrt();
-                    let dst = self.local_rectf(c - px * 0.5, c + px * 0.5, lay.base + lift, lay.base + lift + px);
                     let (dcx, dcy) = ((dst.left + dst.right) * 0.5, (dst.top + dst.bottom) * 0.5);
                     if let Pic::Item(i) = pic {
                         if onto == Some(i) || open_stack == Some(i) {
@@ -530,18 +534,17 @@ impl Dock {
                             self.draw_pic(&mut cv, &pic, &pd, px * k, (1.0 - t) * 0.6, None);
                         }
                     }
+                    let fade = if clipped_pass { self.edge_fade(&lay, slot) } else { None };
                     if let (Pic::Item(i), false) = (&pic, fx.lightweight) {
                         let style = self.cfg.items[*i].style_or(&self.cfg.icon_style);
-                        if style.wants_blur() && op > 0.5 {
-                            let size = dst.width().abs();
-                            let (left, top) = (dst.left.min(dst.right), dst.top.min(dst.bottom));
-                            // What the dock drew under the plate (a skin, say) is frosted...
-                            let radius = (size * 0.08).round().clamp(2.0, 14.0) as usize;
-                            cv.blur_under(&dst, radius, |x, y| shapes::plate_coverage(style, left, top, size, x, y));
-                            // ...and the desktop behind it is blurred by the backdrop window.
-                            if let Some(region) = plate_blur_region(style, left, top, size) {
-                                icon_blur.push(region);
-                            }
+                        if style.wants_blur() && op > 0.0 {
+                            let hover = if hovered_slot == Some(si) { hover_amount } else { 0.0 };
+                            let region = self.draw_plate_lens(&mut cv, style, &pose, fade, hover);
+                            // The native blur window has no scroll clip. A partial
+                            // plate must not blur a fixed neighbor or scroll button.
+                            icon_blur.extend(region.filter(|r| !clipped_pass || clip.is_some_and(|v| {
+                                r.left >= v.left && r.top >= v.top && r.right <= v.right && r.bottom <= v.bottom
+                            })));
                         }
                     }
                     if let Some((m, ramp, _)) = mirror {
@@ -550,7 +553,6 @@ impl Dock {
                         self.draw_pic(&mut cv, &pic, &dst, px, op, Some(ramp));
                         cv.set_transform(Matrix3x2::identity());
                     }
-                    let fade = if clipped_pass { self.edge_fade(&lay, slot) } else { None };
                     self.draw_pic(&mut cv, &pic, &dst, px, op, fade);
                 }
             }
@@ -609,6 +611,14 @@ impl Dock {
             let dirty = if full { None } else { Some(dirty) };
             if let Err(e) = self.gfx.present(self.hwnd, pos, dirty, alpha) {
                 crate::util::log(&format!("present failed: {e}"));
+                self.full_present = true;
+                if self.live_glass.active() {
+                    // Retry once without the sampled layer; don't spin on a lost window.
+                    self.live_glass.fail(self.hwnd);
+                    self.needs_redraw = true;
+                    self.update_backdrop(&lay);
+                }
+                return;
             }
             self.update_backdrop(&lay);
         }
@@ -653,7 +663,10 @@ impl Dock {
     /// Keeps the blur window under the glass (only while the dock is fully shown).
     fn update_backdrop(&mut self, lay: &super::FrameLayout) {
         let dock_mode = self.cfg.glass.blur;
-        let want_dock_blur = self.uses_glass() && dock_mode != BlurMode::None;
+        // The sampled dock replaces only its own blur. Zoomed glass icons can
+        // extend beyond it and still need the separate Windows blur underneath.
+        let live = self.live_glass.dock_active();
+        let want_dock_blur = !live && self.uses_glass() && dock_mode != BlurMode::None;
         let want_icon_blur = !self.icon_blur.is_empty();
         let on = !self.cfg.effects.lightweight && self.window_visible && self.reveal > 0.99 && (want_dock_blur || want_icon_blur);
         if !on {
@@ -663,18 +676,20 @@ impl Dock {
         let g = self.geom;
         let (ox, oy) = (g.x as f32, g.y as f32);
         let mut regions = Vec::with_capacity(1 + self.icon_blur.len());
+        let bar = self.local_rectf(lay.bg_a0, lay.bg_a1, lay.c0, lay.c0 + g.bg_thick);
         if want_dock_blur {
-            let r = self.local_rectf(lay.bg_a0, lay.bg_a1, lay.c0, lay.c0 + g.bg_thick);
             let inset = 1.0;
             regions.push(BlurRegion {
-                left: ox + r.left + inset,
-                top: oy + r.top + inset,
-                right: ox + r.right - inset,
-                bottom: oy + r.bottom - inset,
+                left: ox + bar.left + inset,
+                top: oy + bar.top + inset,
+                right: ox + bar.right - inset,
+                bottom: oy + bar.bottom - inset,
                 shape: BlurShape::Rounded((self.glass_radius() - inset).max(0.0)),
             });
         }
-        regions.extend(self.icon_blur.iter().map(|r| BlurRegion {
+        regions.extend(self.icon_blur.iter().filter(|r| {
+            !live || r.left < bar.left || r.top < bar.top || r.right > bar.right || r.bottom > bar.bottom
+        }).map(|r| BlurRegion {
             left: ox + r.left,
             top: oy + r.top,
             right: ox + r.right,

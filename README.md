@@ -31,7 +31,7 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 > - To run the downloaded installer or executable, click **"More info"** → **"Run anyway"**.
 > - You can verify file integrity against `SHA256SUMS.txt` attached to each release:
 >   ```powershell
->   Get-FileHash .\GoliDeck-Setup-0.1.4.exe -Algorithm SHA256
+>   Get-FileHash .\GoliDeck-Setup-0.1.5.exe -Algorithm SHA256
 >   ```
 > - If you prefer not to run prebuilt binaries, you can build from source yourself (see [Building & Verification](#building--verification)) and run `scripts\security-harness.ps1` to audit the compiled binary's Win32 PE import table against `security\allowed-imports.txt`.
 
@@ -93,6 +93,12 @@ The settings window is organized into four tabs (switching to a two-column layou
 | Icons | Size, spacing, opacity, hover zoom and glow, labels, shared icon styling, click and stack/group animations, add/remove/reorder animations |
 | Dock | Monitor and screen edge, visible item count and scrolling, background (glass / skin / none), theme and reflection, z-order / auto-hide / hotkey, fullscreen suppression |
 | General | Language (Match Windows / English / Japanese), settings theme (light/dark/system, optional translucent backdrop on Windows 11 22H2+), start with Windows, lightweight mode, RocketDock import, config folder, licenses |
+
+**Dock → Background → Live refraction** (off by default, Windows 10 version 2004 or later) bends moving windows and video along the glass rim. Select **Glass (default)** with **Blur** or **Acrylic** and turn off Lightweight mode. It works independently of Windows transparency effects.
+
+**Icons → Shared Icon Look → Live icon refraction** (off by default) bends the scene at each icon's rim and adds a moving reflection on hover. Select a background shape, set its opacity below 100%, and enable **Glass finish** and **Background blur**. Override it per item under **Items → Appearance**. It works even with no dock background.
+
+Both options require Windows 10 version 2004 or later and pause in Lightweight mode. While fully visible, the dock samples the rectangle enclosing the enabled background and icon plates into memory, normally checking for changes every 50 ms. Nothing is saved or transmitted. Moving backgrounds use more CPU. To prevent visual feedback, the dock is omitted from supported screenshots and screen sharing while either effect is active. If sampling fails, normal rendering is used.
 
 ### Configuration & Portable Mode
 

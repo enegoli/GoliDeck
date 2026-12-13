@@ -7,7 +7,7 @@ use crate::i18n::tr;
 use crate::settings::ui::{self, color_field, row, segments, toggle, toggle_row};
 
 /// Editor of an icon's look: shape, background, border, shadow, glass, the picture.
-pub fn style_editor(ui: &mut egui::Ui, s: &mut IconStyle, salt: &str) {
+pub fn style_editor(ui: &mut egui::Ui, s: &mut IconStyle, lightweight: bool, dock_icon: bool) {
     let had_plate = s.shape != IconShape::None;
     row(ui, tr("Background shape", "背景の形"), "", |ui| {
         segments(ui, &mut s.shape, &IconShape::ALL, IconShape::label);
@@ -71,6 +71,11 @@ pub fn style_editor(ui: &mut egui::Ui, s: &mut IconStyle, salt: &str) {
                 &mut s.blur,
             );
         }
+    }
+    if dock_icon {
+        live_option(ui, s, lightweight);
+    }
+    if plate {
         ui::slider_row(
             ui,
             tr("Padding", "余白"),
@@ -150,5 +155,36 @@ pub fn style_editor(ui: &mut egui::Ui, s: &mut IconStyle, salt: &str) {
             });
         },
     );
-    let _ = salt;
+}
+
+fn live_option(ui: &mut egui::Ui, s: &mut IconStyle, lightweight: bool) {
+    let available = !lightweight && s.glass && s.wants_blur();
+    row(
+        ui,
+        tr("Live icon refraction", "アイコンのリアルタイム屈折"),
+        if lightweight {
+            tr("Disabled in Lightweight Mode.", "軽量モードでは停止します。")
+        } else if !available {
+            tr(
+                "Select a shape, use opacity below 100%, and enable Glass finish and Background blur.",
+                "背景の形を選び、不透明度を100%未満にして「ガラスの質感」と「背景のぼかし」をオンにしてください。",
+            )
+        } else {
+            tr(
+                "Bends the desktop along the icon rim, even without a dock background. Uses more CPU.",
+                "ドックの背景がなくても、アイコンの縁で背後の映像を屈折させます。CPU負荷が増えます。",
+            )
+        },
+        |ui| {
+            ui.add_enabled_ui(available || s.live_refraction, |ui| {
+                toggle(ui, &mut s.live_refraction);
+            });
+        },
+    );
+    if available || s.live_refraction {
+        ui::hint(ui, tr(
+            "Reads the dock area into memory only. No saving or uploading. The dock is omitted from supported screenshots and screen sharing while active.",
+            "ドックの範囲だけをメモリに読み込み、保存・送信はしません。動作中は対応するスクリーンショットや画面共有にドックが写りません。",
+        ));
+    }
 }
