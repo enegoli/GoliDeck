@@ -183,27 +183,22 @@ impl Dock {
         if let Some(title) = &info.title {
             let untitled =
                 |it: &Item| same(it) && crate::web::placeholder_title(&it.title, &info.url);
-            let needs = self
-                .cfg
-                .items
-                .iter()
-                .any(|it| untitled(it) || it.children.iter().any(untitled));
-            if needs {
-                self.modify_config(|c| {
-                    for it in c.items.iter_mut() {
-                        if untitled(it) {
-                            it.title = title.clone();
-                        }
-                        for ch in it.children.iter_mut() {
-                            if untitled(ch) {
-                                ch.title = title.clone();
-                            }
+            if self.cfg.items.iter().any(|it| untitled(it) || it.children.iter().any(untitled)) {
+                let mut edit = self.cfg.clone();
+                for item in &mut edit.items {
+                    if untitled(item) {
+                        item.title = title.clone();
+                    }
+                    for child in &mut item.children {
+                        if untitled(child) {
+                            child.title = title.clone();
                         }
                     }
-                });
+                }
+                self.commit_config(edit.sanitized(), None);
             }
         }
-        // modify_config above calls fetch_web_info again; keep this URL pending until now.
+        // commit_config above calls fetch_web_info again; keep this URL pending until now.
         self.web_pending.remove(&info.url);
         if info.icon.is_some() {
             for (i, item) in self.cfg.items.iter().enumerate() {

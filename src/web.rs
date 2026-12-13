@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use windows::Win32::Globalization::{MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
 use crate::config::Item;
 use crate::images::ImageLoader;
 use crate::net::Response;
+use crate::util::ComGuard;
 use golideck_core::fs_util::write_atomic;
 pub use golideck_core::html::host_of;
 use golideck_core::html::{
@@ -299,14 +301,10 @@ pub fn spawn_fetch(requests: Vec<FetchRequest>, done: impl Fn(PageInfo) + Send +
     let r = std::thread::Builder::new()
         .name("golideck-web".into())
         .spawn(move || {
-            unsafe {
-                let _ = windows::Win32::System::Com::CoInitializeEx(
-                    None,
-                    windows::Win32::System::Com::COINIT_MULTITHREADED,
-                );
-            }
+            // Declare the guard before WIC so the loader is released first.
+            let com = ComGuard::new(COINIT_MULTITHREADED);
             let dir = cache_dir();
-            let loader = ImageLoader::new().ok();
+            let loader = com.as_ref().and_then(|_| ImageLoader::new().ok());
             for request in requests {
                 done(fetch(request, &dir, get_page, |url, path, deadline| {
                     download_icon(url, path, loader.as_ref()?, deadline)

@@ -1,7 +1,7 @@
 //! Safe atomic file writes shared across config, caches, and icon storage.
 
 use std::fs::File;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -90,31 +90,77 @@ fn backup_config(path: &Path, mut source: File, extension: &str) -> io::Result<P
 /// Writes `bytes` to `path` atomically by writing to a unique sibling temporary file
 /// and renaming it into place. Creates parent directories if needed.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_temp(path, bytes, false, || Ok(()))
+}
+
+/// Flush critical data before publishing it. A late conflict or a failed
+/// precondition leaves the destination in place, just like a failed rename.
+pub fn write_atomic_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    write_temp(path, bytes, true, check)
+}
+
+fn write_temp(
+    path: &Path,
+    bytes: &[u8],
+    sync: bool,
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
     let pid = std::process::id();
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
-    let tmp = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
-
-    if let Err(e) = std::fs::write(&tmp, bytes) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
+    for _ in 0..16 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
+        let mut file = match File::create_new(&tmp) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let result = (|| {
+            file.write_all(bytes)?;
+            if sync {
+                file.sync_all()?;
+            }
+            drop(file);
+            check()?;
+            std::fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return result;
     }
-
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_publish_keeps_external_edit_and_cleans_up() {
+        let dir = std::env::temp_dir().join(format!("golideck-publish-{}", std::process::id()));
+        let file = dir.join("config.toml");
+        write_atomic(&file, b"before").unwrap();
+        assert!(
+            write_atomic_checked(&file, b"pending", || {
+                std::fs::write(&file, b"external")?;
+                Err(io::ErrorKind::WouldBlock.into())
+            })
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"external");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn unchanged_damage_reuses_the_latest_backup_only() {

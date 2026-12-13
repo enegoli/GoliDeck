@@ -71,6 +71,18 @@ try {
             'workspace_forbids_high_av_risk_and_dangerous_apis'
             'core_test_binary_iat_has_no_high_risk_win32_apis'
             'huge_finite_coordinates_do_not_panic'
+            'fs_util::tests::interrupted_publish_keeps_external_edit_and_cleans_up'
+            'config::tests::no_op_keeps_original_bytes_and_real_edits_preserve_history'
+            'config::tests::history_failure_prevents_overwrite'
+            'config::tests::failed_second_save_keeps_previous_history'
+            'config::tests::another_writers_deletion_does_not_create_an_undo'
+            'config::history::tests::interrupted_rotation_recovers_pending_and_keeps_manual_backup'
+            'config::history::tests::daily_rotation_skips_duplicates_and_recovers_after_restart'
+            'config::history::tests::restore_rechecks_both_files_and_preserves_invalid_bytes'
+            'dock::undo::tests::undo_and_redo_preserve_order_groups_and_duplicate_items'
+            'dock::stack::tests::bounded_folder_selection_preserves_order_and_avoids_placeholder_reads'
+            'dock::stack::tests::only_visible_local_entries_reach_the_file_loader'
+            'settings::items::editor::tests::path_check_does_not_resolve_programs_or_virtual_targets'
             'config::tests::failed_atomic_replace_preserves_bytes_and_allows_retry'
             'config::tests::disjoint_edits_commute_and_repeated_saves_are_idempotent'
             'config::tests::pending_defaults_cannot_replace_a_repair_until_explicitly_resolved'
@@ -79,6 +91,8 @@ try {
             'config::tests::dock_does_not_commit_a_preview_and_settings_keep_a_fetched_title'
             'config::tests::late_web_title_cannot_overwrite_a_manual_rename_from_settings'
             'config::tests::import_preserves_existing_bytes_and_aborts_if_unreadable'
+            'config::tests::import_restores_the_immediate_predecessor_after_restart'
+            'config::tests::import_keeps_history_on_failure_and_excludes_invalid_originals'
             'web::resource_tests::favicon_success_after_timeout_retries_only_the_title_after_a_day'
             'web::resource_tests::legacy_icon_cache_does_not_block_titles_or_share_title_failures'
             'web::resource_tests::slow_metadata_leaves_time_for_icons_within_the_original_deadline'
@@ -88,6 +102,7 @@ try {
             'dock::launch::tests::arguments_only_reach_checked_executables'
             'security::cmd::tests::command_hosts_cannot_receive_dropped_arguments'
             'dock::input::tests::drag_over_does_not_probe_links_or_stacks'
+            'dock::input::tests::only_committed_registrations_acknowledge_the_drop_and_animate'
             'dock::launch::tests::missing_stack_folder_is_not_a_drop_target'
             'dock::launch::tests::rejected_drops_warn_but_ordinary_clicks_do_not'
             'dock::launch::tests::extracts_apps_folder_aumid_for_activation'
@@ -106,12 +121,17 @@ try {
     }
 
     if ($Deep) {
+        Invoke-Step "Soak sampling continuity (synthetic clock)" {
+            & "$PSScriptRoot/dock-soak.ps1" -TestTiming
+        }
         Invoke-Step "Selected offline Windows integration tests" {
             # Exact names only: no live desktop enumeration, shell launch or network traffic.
             $windowsTests = @(
+                'dock::launch::apartment_tests::failed_apartment_switch_does_not_release_the_callers_com'
                 'images::tests::checks_source_dimensions_before_downscaling'
                 'ipc::tests::preview_requires_the_pending_bytes_and_another_process'
                 'net::winhttp_tests::accepts_pinned_endpoint_before_send'
+                'watch::tests::folder_retry_restores_notifications_without_duplicates'
                 'web::tests::charsets_win32_decode'
             )
             $testArgs = @('-p', 'golideck', '--bin', 'GoliDeck', '--features', 'live-os-tests',

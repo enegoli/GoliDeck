@@ -10,7 +10,7 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         Page::Items,
         "Items",
         "アイテム",
-        "add remove reorder app shortcut web url command group stack separator recycle bin scroll boundary 追加 削除 並べ替え アプリ ショートカット コマンド グループ スタック 区切り線 ごみ箱 スクロール境界",
+        "add remove reorder app shortcut check path web url command group stack separator recycle bin scroll boundary 追加 削除 並べ替え アプリ ショートカット リンク先 パスを確認 コマンド グループ スタック 区切り線 ごみ箱 スクロール境界",
     ),
     (
         Page::Items,
@@ -215,13 +215,13 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         "performance cpu gpu animations パフォーマンス 重い 負荷 アニメーション",
     ),
     (Page::General, "Import from RocketDock", "RocketDock から移行", "import migrate 取り込み インポート"),
-    (Page::General, "Config file", "設定ファイル", "folder backup フォルダ バックアップ"),
+    (Page::General, "Config file", "設定ファイル", "folder backup back up restore history フォルダ バックアップ 退避 復元 履歴"),
     (Page::General, "Reset All to Defaults", "すべて初期設定に戻す", "reset リセット"),
     (
         Page::General,
         "Licenses",
         "ライセンス",
-        "mit third-party icon library copyright アイコンライブラリ サードパーティ 著作権",
+        "mit third-party icon library copyright version releases update アイコンライブラリ サードパーティ 著作権 バージョン リリース 更新",
     ),
 ];
 
@@ -239,4 +239,19 @@ pub fn search(query: &str) -> Vec<(Page, &'static str)> {
         })
         .map(|(p, en, ja, _)| (*p, tr(en, ja)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_labels_are_bilingual_and_recovery_is_discoverable() {
+        for (_, en, ja, _) in INDEX {
+            assert!(!en.trim().is_empty() && !ja.trim().is_empty(), "{en} / {ja}");
+        }
+        for word in ["backup", "restore", "復元", "退避", "リリース", "releases"] {
+            assert!(search(word).iter().any(|(page, _)| *page == Page::General));
+        }
+    }
 }

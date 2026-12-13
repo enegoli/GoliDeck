@@ -275,6 +275,7 @@ impl Dock {
 
     /// Updates state based on time and the cursor position.
     fn update(&mut self) {
+        self.check_drag_escape();
         let now = Instant::now();
         let dt = now.duration_since(self.last_update).as_secs_f32().min(0.1);
         self.last_update = now;

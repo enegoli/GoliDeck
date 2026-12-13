@@ -83,17 +83,17 @@ fn main() {
         match rdimport::import() {
             Ok((cfg, _)) => {
                 match config::save_imported_config(&cfg) {
-                    Ok(Some(path)) => util::log(&format!("configuration backed up to {}", path.display())),
+                    Ok(Some(_)) => util::log("configuration backed up before import"),
                     Ok(None) => {}
                     Err(e) => {
-                        util::log(&format!("RocketDock import: backup or save failed: {e}"));
+                        util::log(&format!("RocketDock import: backup or save failed: {:?}", e.kind()));
                         std::process::exit(1);
                     }
                 }
                 ipc::notify_dock_reload();
             }
-            Err(e) => {
-                util::log(&e);
+            Err(_) => {
+                util::log("RocketDock import failed");
                 std::process::exit(1);
             }
         }

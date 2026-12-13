@@ -7,6 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = Split-Path $PSScriptRoot -Parent
+. "$root/installer/package-common.ps1"
 $version = (Select-String -LiteralPath "$root/Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
 $file = Get-Item -LiteralPath $Zip
@@ -57,7 +58,8 @@ try {
             throw "SHA-256 mismatch: $name"
         }
     }
-    Write-Host "Verified $($file.Name): exact file set, marker, notices, executable and license."
+    Assert-GoliDeckX64 -Path $Exe
+    Write-Host "Verified $($file.Name): exact file set, marker, notices, x64 executable and license."
 } finally {
     $archive.Dispose()
 }

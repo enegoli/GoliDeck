@@ -24,6 +24,7 @@ use super::animation::display_frame_interval;
 use super::frame_layout::{FrameLayout, ScrollHold, matching_ids};
 use super::gfx::{Bitmap, Bmp, Gfx, Mask, Surface};
 use super::skin::Skin;
+use super::undo::ItemEdit;
 use super::watch_web::query_recycle_full;
 use super::{
     HOTKEY_TOGGLE, TIMER_FULLSCREEN, TIMER_POLL, TIMER_RECYCLE, TIMER_WEB_RETRY, dragdrop, glass, hotkey, shapes,
@@ -59,7 +60,7 @@ pub(crate) struct Ghost {
 }
 
 /// Geometry derived from config + monitor.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Geom {
     pub x: i32,
     pub y: i32,
@@ -131,6 +132,8 @@ pub(crate) enum Action {
 }
 
 pub(crate) struct MenuReq {
+    pub(crate) revision: u64,
+    pub(super) edits: super::menu::MenuEdits,
     pub(crate) item: Option<usize>,
     pub(crate) insert_at: usize,
     pub(crate) x: i32,
@@ -142,6 +145,8 @@ pub struct Dock {
     pub(crate) hwnd: HWND,
     pub(crate) cfg: Config,
     pub(crate) config_file: ConfigFile,
+    pub(crate) item_revision: u64,
+    pub(crate) item_edit: Option<ItemEdit>,
     pub(crate) gfx: Gfx,
     pub(crate) loader: ImageLoader,
     pub(crate) skin: Skin,
@@ -181,6 +186,7 @@ pub struct Dock {
     pub(crate) hotkey_registered: bool,
     pub(crate) reload_msg: u32,
     pub(crate) settings_msg: u32,
+    pub(crate) taskbar_msg: u32,
     /// The settings window is open: the dock stays shown (and on top) while it is edited.
     pub(crate) settings_open: bool,
     /// Change notifications of the skin folders and of folder stacks.
@@ -243,6 +249,8 @@ impl Dock {
             hwnd,
             cfg,
             config_file,
+            item_revision: 0,
+            item_edit: None,
             gfx,
             loader,
             skin,
@@ -279,6 +287,7 @@ impl Dock {
             hotkey_registered: false,
             reload_msg: crate::ipc::reload_message(),
             settings_msg: crate::ipc::settings_message(),
+            taskbar_msg: unsafe { windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(w!("TaskbarCreated")) },
             settings_open: false,
             watches: Vec::new(),
             watch_hits: Vec::new(),
@@ -401,7 +410,10 @@ impl Dock {
             &self.cfg.position.monitor_name,
             self.cfg.position.monitor_index,
         );
-        let Some(mon) = mon else { return };
+        let Some(mon) = mon else {
+            self.cancel_layout_input();
+            return;
+        };
         let scale = mon.scale();
         let p = &self.cfg.position;
         let area = if p.avoid_taskbar {
@@ -448,7 +460,7 @@ impl Dock {
         let old_scale = self.geom.scale;
         let old_size = self.geom.size;
         let old_zoom = self.geom.zoom_size;
-        self.geom = Geom {
+        let geometry = Geom {
             x,
             y,
             w,
@@ -466,6 +478,12 @@ impl Dock {
             label_h,
             label_max_w,
         };
+        // Color-only style previews and skin reloads can leave every hit
+        // target unchanged. Don't interrupt a drag just for those redraws.
+        if self.geom != geometry {
+            self.cancel_layout_input();
+            self.geom = geometry;
+        }
         self.monitor = Some(mon);
         if let Err(e) = self.gfx.ensure_size(w, h) {
             crate::util::log(&format!("resize failed: {e}"));
@@ -571,13 +589,11 @@ impl Dock {
     }
 
     /// Pictures shown by the dock icon of a group or folder stack (its first items).
-    fn preview_pictures(&self, item: &Item, px: f32) -> Vec<Bitmap> {
-        let (contents, _) = stack::contents(item);
+    fn preview_pictures(&self, contents: &[stack::Entry], px: f32) -> Vec<Bitmap> {
         contents
             .iter()
-            .take(9)
-            .filter_map(|(child, _)| {
-                let src = self.load_picture(child, false, px.max(32.0) as u32)?;
+            .filter_map(|entry| {
+                let src = self.load_picture(&entry.picture(), false, px.max(32.0) as u32)?;
                 self.make_plain_bitmap(&src, px)
             })
             .collect()
@@ -606,8 +622,9 @@ impl Dock {
         };
         if mini {
             // Small versions of the contents on a plate, like a folder on a phone.
+            let (contents, _) = stack::contents(item, 9);
             let mk = |px: f32| {
-                let pics = self.preview_pictures(item, (px * 0.34).round().max(8.0));
+                let pics = self.preview_pictures(&contents, (px * 0.34).round().max(8.0));
                 let preview = shapes::mini_preview(&pics, px.round().max(8.0) as u32, self.dark);
                 make(Some(preview), px)
             };
@@ -670,6 +687,20 @@ impl Dock {
         self.needs_redraw = true;
     }
 
+    /// A miniature preview includes the theme in its cache key. Other icon
+    /// sources need no refresh on a system color change.
+    pub(crate) fn sync_theme(&mut self) {
+        let dark = glass::is_dark(self.cfg.glass.theme);
+        if self.dark != dark {
+            self.dark = dark;
+            self.glass_bmp = None;
+            self.needs_redraw = true;
+            if self.cfg.items.iter().any(|i| i.kind.is_container() && i.preview == StackPreview::Mini) {
+                self.reload_icons();
+            }
+        }
+    }
+
     /// Applies a new configuration (from the settings window or a menu command).
     /// Only the parts that changed are redone, so live previews from the settings
     /// window (sent on every slider step) stay cheap.
@@ -680,14 +711,17 @@ impl Dock {
         }
         self.close_stack();
         if cfg.items != self.cfg.items {
+            self.item_revision = self.item_revision.wrapping_add(1);
+            self.item_edit = None;
+            self.cancel_layout_input();
             self.track_item_changes(&cfg.items);
         }
         let old = std::mem::replace(&mut self.cfg, cfg);
         let new = &self.cfg;
         let skin_changed =
             old.style.skin != new.style.skin || old.style.background != new.style.background;
-        let geometry_changed =
-            old.position != new.position || old.icons != new.icons || old.style != new.style;
+        let layout_changed = old.position != new.position || old.icons != new.icons;
+        let geometry_changed = layout_changed || old.style != new.style;
         let look_changed = old.icon_style != new.icon_style || old.glass != new.glass;
         let items_changed = old.items != new.items || look_changed;
         let behavior_changed =
@@ -716,6 +750,10 @@ impl Dock {
         }
         if old.position.layering != self.cfg.position.layering {
             self.popped = false;
+        }
+        // Centering, scrolling and zoom also move slots within a fixed window.
+        if layout_changed || (!old.behavior.lock_items && self.cfg.behavior.lock_items) {
+            self.cancel_layout_input();
         }
         if geometry_changed {
             self.relayout();
@@ -784,15 +822,35 @@ impl Dock {
         self.needs_redraw = true;
     }
 
-    pub(crate) fn modify_config(&mut self, f: impl FnOnce(&mut Config)) {
-        static WARNING_OPEN: AtomicBool = AtomicBool::new(false);
+    /// Returns true only when this operation actually wrote the item list.
+    pub(crate) fn modify_config(&mut self, f: impl FnOnce(&mut Config)) -> bool {
         let mut edit = self.cfg.clone();
         f(&mut edit);
-        let message = match self.config_file.save(&self.cfg, &edit.sanitized()) {
-            Ok(saved) => {
+        self.commit_config(edit.sanitized(), Some(false))
+    }
+
+    pub(crate) fn toggle_item_edit(&mut self) {
+        let Some(change) = &self.item_edit else { return };
+        let mut edit = self.cfg.clone();
+        change.apply(&mut edit.items);
+        self.commit_config(edit, Some(!change.redo));
+    }
+
+    /// Only a successful, user-initiated list change creates an Undo or Redo.
+    /// A preview, reload or automatic title update invalidates obsolete indices.
+    pub(crate) fn commit_config(&mut self, edit: Config, redo: Option<bool>) -> bool {
+        static WARNING_OPEN: AtomicBool = AtomicBool::new(false);
+        let message = match self.config_file.save_with_item_status(&self.cfg, &edit) {
+            Ok((saved, wrote_items)) => {
+                let change = redo
+                    .filter(|_| wrote_items)
+                    .and_then(|redo| ItemEdit::between(&self.cfg.items, &saved.items, redo));
                 self.apply_config(saved);
+                if change.is_some() {
+                    self.item_edit = change;
+                }
                 self.fetch_web_info();
-                return;
+                return wrote_items;
             }
             Err(SaveError::Conflict) => {
                 crate::util::log("dock edit cancelled: config changed");
@@ -805,17 +863,17 @@ impl Dock {
                 )
             }
             Err(SaveError::Io(e)) => {
-                crate::util::log(&format!("saving config failed: {e}"));
+                crate::util::log(&format!("saving config failed: {:?}", e.kind()));
                 crate::i18n::tr(
-                    "Dock changes were not saved. Check config.toml and its permissions, then try again.",
-                    "ドックの変更を保存できませんでした。config.toml の内容とアクセス権を確認してからもう一度操作してください。",
+                    "Dock changes were not saved. Check config.toml, backup files, free space and permissions.",
+                    "ドックの変更を保存できませんでした。config.toml、履歴ファイル、空き容量とアクセス権を確認してください。",
                 )
             }
         };
         self.instant_change = false;
         // Background updates can also save. Avoid a nested message loop in the window procedure.
         if WARNING_OPEN.swap(true, Ordering::Relaxed) {
-            return;
+            return false;
         }
         let warning = std::thread::Builder::new().spawn(move || {
             rfd::MessageDialog::new()
@@ -828,5 +886,6 @@ impl Dock {
         if warning.is_err() {
             WARNING_OPEN.store(false, Ordering::Relaxed);
         }
+        false
     }
 }

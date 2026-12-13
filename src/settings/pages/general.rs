@@ -194,6 +194,29 @@ impl SettingsApp {
                     }
                 });
             });
+            ui.add_enabled_ui(self.cfg == self.saved, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tr("Back up saved settings", "保存済みの設定を退避")).clicked() {
+                        match self.config_file.backup() {
+                            Ok(path) => self.set_status(format!("{} {}", tr("Backup:", "退避先:"), path.display())),
+                            Err(e) => self.set_status(format!("{}: {e}", tr("Backup failed", "退避できませんでした"))),
+                        }
+                    }
+                    if ui.button(tr("Restore previous settings...", "直前の設定を復元...")).clicked() {
+                        match crate::dock::offer_restore(&mut self.config_file) {
+                            Ok(Some(cfg)) => {
+                                self.accept_file(cfg);
+                                self.set_status(tr("Settings restored.", "設定を復元しました。"));
+                            }
+                            Ok(None) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.set_status(tr(
+                                "No usable automatic backup found.", "復元できる自動履歴がありません。",
+                            )),
+                            Err(e) => self.set_status(format!("{}: {e}", tr("Restore cancelled", "復元を中止しました"))),
+                        }
+                    }
+                });
+            });
         });
     }
 
@@ -203,6 +226,9 @@ impl SettingsApp {
                 "GoliDeck {} — MIT License",
                 env!("CARGO_PKG_VERSION")
             ));
+            if ui.button(tr("View official releases", "公式のリリース一覧を開く")).clicked() {
+                crate::dock::launch::open_path("https://github.com/enegoli/GoliDeck/releases");
+            }
             hint(ui, "Copyright (c) 2026 enegolin");
             let (license_file, third_party_file) = bundled_license_files();
             if license_file.is_some() || third_party_file.is_some() {

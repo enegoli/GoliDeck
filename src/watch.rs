@@ -28,6 +28,25 @@ pub struct DirWatch {
 }
 
 impl DirWatch {
+    /// Retry just the stack being opened. Never poll disconnected folders
+    /// or count skin watches against the stack budget.
+    pub fn ensure_folder(watches: &mut Vec<Self>, path: PathBuf, limit: usize) {
+        let mut count = 0;
+        for watch in watches.iter() {
+            if let WatchKind::Folder(folder) = &watch.kind {
+                if folder == &path {
+                    return;
+                }
+                count += 1;
+            }
+        }
+        if count < limit
+            && let Some(watch) = Self::new(&path, false, WatchKind::Folder(path.clone()))
+        {
+            watches.push(watch);
+        }
+    }
+
     /// Watches a folder for added, removed, renamed and changed files.
     pub fn new(path: &Path, subtree: bool, kind: WatchKind) -> Option<DirWatch> {
         if !path.is_dir() {
@@ -59,5 +78,37 @@ impl Drop for DirWatch {
         unsafe {
             let _ = FindCloseChangeNotification(self.handle);
         }
+    }
+}
+
+#[cfg(all(test, feature = "live-os-tests"))]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::WaitForSingleObject;
+
+    #[test]
+    #[ignore = "creates a Windows change notification for a temporary folder"]
+    fn folder_retry_restores_notifications_without_duplicates() {
+        let path = std::env::temp_dir().join(format!("golideck-watch-{}", std::process::id()));
+        let mut watches = Vec::new();
+        DirWatch::ensure_folder(&mut watches, path.clone(), 1);
+        assert!(watches.is_empty());
+        std::fs::create_dir(&path).unwrap();
+        for _ in 0..2 {
+            DirWatch::ensure_folder(&mut watches, path.clone(), 2);
+        }
+        let child = path.join("test");
+        std::fs::create_dir(&child).unwrap();
+        assert_eq!(unsafe { WaitForSingleObject(watches[0].handle(), 2000) }, WAIT_OBJECT_0);
+        assert!(watches[0].rearm());
+        DirWatch::ensure_folder(&mut watches, child.clone(), 1);
+        assert_eq!(watches.len(), 1);
+        watches.clear();
+        DirWatch::ensure_folder(&mut watches, path.clone(), 1);
+        std::fs::remove_dir(child).unwrap();
+        assert_eq!(unsafe { WaitForSingleObject(watches[0].handle(), 2000) }, WAIT_OBJECT_0);
+        drop(watches);
+        std::fs::remove_dir(path).unwrap();
     }
 }

@@ -122,8 +122,8 @@ impl Dock {
             work.bottom as f32,
         );
 
-        let (items, message) = contents(&stack);
-        let n = items.len();
+        let (mut entries, message) = contents(&stack, usize::MAX);
+        let n = entries.len();
         let ip = g.size.max(32.0 * s).round();
         let gap = (10.0 * s).round();
         let step = ip + (14.0 * s).round();
@@ -158,15 +158,6 @@ impl Dock {
             }
         };
 
-        let mut entries: Vec<Entry> = items
-            .into_iter()
-            .map(|(item, child)| Entry {
-                item,
-                child,
-                icon: None,
-                label: None,
-            })
-            .collect();
         let mut cells = Vec::with_capacity(n);
         let mut panel = rectf(0.0, 0.0, 0.0, 0.0);
         let mut title = None;
@@ -359,8 +350,7 @@ impl Dock {
             }
         }
         for e in &mut entries {
-            let item = e.item.clone();
-            e.icon = self.stack_bitmap(&item, (icon_px * 1.15).round());
+            e.icon = self.stack_bitmap(&e.picture(), (icon_px * 1.15).round());
         }
 
         // Window bounds: everything that is drawn, plus the stack icon the items fly out of.

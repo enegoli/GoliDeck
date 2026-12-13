@@ -10,7 +10,10 @@
 mod layout;
 mod render;
 
+use std::borrow::Cow;
+use std::collections::BinaryHeap;
 use std::os::windows::fs::MetadataExt;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -25,8 +28,10 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use super::Bmp;
 use super::gfx::{Mask, RectF};
-use super::{Action, DOCK_HWND, Dock, launch, lparam_point, run_action, with_dock};
+use super::menu::MenuEdits;
+use super::{Action, DOCK_HWND, Dock, MAX_FOLDER_WATCHES, launch, lparam_point, run_action, with_dock};
 use crate::config::{Item, ItemKind, StackEffect};
+use crate::watch::DirWatch;
 
 pub(crate) const STACK_CLASS: PCWSTR = w!("GoliDeck.Stack");
 pub(crate) const WM_APP_STACK_CLOSE: u32 = WM_APP + 3;
@@ -41,10 +46,27 @@ static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct Entry {
     pub item: Item,
+    placeholder: bool,
     /// Index in the stack's `children` (None for the contents of a folder).
     pub child: Option<usize>,
     pub(super) icon: Option<Bmp>,
     pub(super) label: Option<(Rc<Mask>, f32, f32)>,
+}
+
+impl Entry {
+    fn new(item: Item, child: Option<usize>, placeholder: bool) -> Self {
+        Self { item, child, placeholder, icon: None, label: None }
+    }
+
+    /// An empty target uses only the built-in fallback, even if the first
+    /// icon load fails. Keep the real path for an explicit click.
+    pub(crate) fn picture(&self) -> Cow<'_, Item> {
+        if self.placeholder {
+            Cow::Owned(Item::default())
+        } else {
+            Cow::Borrowed(&self.item)
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -103,6 +125,8 @@ impl Popup {
 }
 
 pub(crate) struct MenuReq {
+    revision: u64,
+    edits: MenuEdits,
     owner: usize,
     child: Option<usize>,
     item: Item,
@@ -222,12 +246,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
+fn stack_command_enabled(cmd: u32, edits_allowed: bool) -> bool {
+    edits_allowed || !matches!(cmd, SCMD_REMOVE | SCMD_TO_DOCK)
+}
+
+#[test]
+fn locked_group_allows_navigation_but_not_removal_or_moving() {
+    for cmd in [SCMD_REMOVE, SCMD_TO_DOCK] {
+        assert!(!stack_command_enabled(cmd, false));
+        assert!(stack_command_enabled(cmd, true));
+    }
+    for cmd in [SCMD_LOCATE, SCMD_OPEN_FOLDER, SCMD_STACK_SETTINGS] {
+        assert!(stack_command_enabled(cmd, false));
+    }
+}
+
 fn show_menu(req: &MenuReq) -> u32 {
     let owner = dock_hwnd();
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return 0 };
         let add = |id: u32, text: &str| {
-            let _ = AppendMenuW(menu, MF_STRING, id as usize, &HSTRING::from(text));
+            let flags = if stack_command_enabled(id, req.edits.enabled()) {
+                MF_STRING
+            } else {
+                MF_STRING | MF_GRAYED
+            };
+            let _ = AppendMenuW(menu, flags, id as usize, &HSTRING::from(text));
         };
         if launch::locatable(&req.item) {
             add(SCMD_LOCATE, crate::i18n::tr("Open File Location", "ファイルの場所を開く"));
@@ -270,15 +314,59 @@ fn show_menu(req: &MenuReq) -> u32 {
 // Contents
 // ---------------------------------------------------------------------------
 
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct FolderEntry {
+    file: bool,
+    key: String,
+    order: usize,
+    path: PathBuf,
+    attributes: u32,
+}
+
+impl FolderEntry {
+    fn into_entry(self, load_local: impl FnOnce(&str) -> Item) -> Entry {
+        // OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS. In particular don't
+        // parse .url contents or ask Shell to resolve a cloud-only .lnk.
+        let placeholder = self.attributes & (0x1000 | 0x40000 | 0x400000) != 0;
+        let path = self.path.to_string_lossy();
+        let item = if placeholder {
+            let name = if self.file { self.path.file_stem() } else { self.path.file_name() };
+            Item::shortcut(name.unwrap_or_default().to_string_lossy(), path)
+        } else {
+            load_local(&path)
+        };
+        Entry::new(item, None, placeholder)
+    }
+}
+
+/// Keep the same stable, folder-first order without sorting or retaining
+/// thousands of paths that cannot be displayed.
+fn first_entries(
+    entries: impl Iterator<Item = FolderEntry>,
+    limit: usize,
+    mut load_local: impl FnMut(&str) -> Item,
+) -> Vec<Entry> {
+    let mut first = BinaryHeap::new();
+    for entry in entries {
+        if first.len() < limit {
+            first.push(entry);
+        } else if let Some(mut last) = first.peek_mut() && entry < *last {
+            *last = entry;
+        }
+    }
+    first.into_sorted_vec().into_iter().map(|e| e.into_entry(&mut load_local)).collect()
+}
+
 /// Items shown by a stack, or a message when there is nothing to show.
-pub(crate) fn contents(stack: &Item) -> (Vec<(Item, Option<usize>)>, Option<String>) {
+pub(crate) fn contents(stack: &Item, limit: usize) -> (Vec<Entry>, Option<String>) {
     if !stack.is_folder_stack() {
         let items: Vec<_> = stack
             .children
             .iter()
+            .take(limit)
             .cloned()
             .enumerate()
-            .map(|(i, it)| (it, Some(i)))
+            .map(|(i, it)| Entry::new(it, Some(i), false))
             .collect();
         let msg = if items.is_empty() {
             Some(
@@ -297,32 +385,26 @@ pub(crate) fn contents(stack: &Item) -> (Vec<(Item, Option<usize>)>, Option<Stri
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return (
             Vec::new(),
-            Some(crate::i18n::tr("Folder not found", "フォルダが見つかりません").into()),
+            Some(crate::i18n::tr("Folder unavailable", "フォルダにアクセスできません").into()),
         );
     };
-    let mut list: Vec<(bool, String, String)> = Vec::new(); // (is_dir, sort key, path)
-    for e in rd.flatten() {
-        let Ok(meta) = e.metadata() else { continue };
+    let entries = rd.flatten().enumerate().filter_map(|(order, e)| {
+        let meta = e.metadata().ok()?;
         // FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
         if meta.file_attributes() & 0x6 != 0 {
-            continue;
+            return None;
         }
-        let name = e.file_name().to_string_lossy().to_string();
+        let name = e.file_name();
+        let name = name.to_string_lossy();
         if name.eq_ignore_ascii_case("desktop.ini") {
-            continue;
+            return None;
         }
-        list.push((
-            meta.is_dir(),
-            name.to_lowercase(),
-            e.path().to_string_lossy().to_string(),
-        ));
-    }
-    list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let items: Vec<_> = list
-        .into_iter()
-        .take(MAX_FOLDER_ENTRIES)
-        .map(|(_, _, p)| (super::item_from_path(&p), None))
-        .collect();
+        Some(FolderEntry {
+            file: !meta.is_dir(), key: name.to_lowercase(), order,
+            path: e.path(), attributes: meta.file_attributes(),
+        })
+    });
+    let items = first_entries(entries, limit.min(MAX_FOLDER_ENTRIES), super::item_from_path);
     let msg = if items.is_empty() {
         Some(crate::i18n::tr("Folder is empty", "フォルダは空です").to_string())
     } else {
@@ -352,6 +434,10 @@ impl Dock {
         if self.stack_owner() == Some(idx) {
             self.close_stack();
         } else {
+            if !self.offscreen && let Some(item) = self.cfg.items.get(idx).filter(|i| i.is_folder_stack()) {
+                let path = PathBuf::from(crate::util::expand_env(item.target.trim()));
+                DirWatch::ensure_folder(&mut self.watches, path, MAX_FOLDER_WATCHES);
+            }
             self.open_stack(idx);
         }
     }
@@ -494,6 +580,8 @@ impl Dock {
         };
         self.modal_open = true;
         Some(MenuReq {
+            revision: self.item_revision,
+            edits: MenuEdits::capture(self.cfg.behavior.lock_items),
             owner: p.owner,
             child: e.child,
             item: e.item.clone(),
@@ -504,6 +592,11 @@ impl Dock {
     }
 
     pub(crate) fn stack_menu_command(&mut self, cmd: u32, req: &MenuReq) -> Option<Action> {
+        if req.revision != self.item_revision
+            || !stack_command_enabled(cmd, req.edits.allowed(self.cfg.behavior.lock_items))
+        {
+            return None;
+        }
         let owner = req.owner;
         let valid = |c: &crate::config::Config| {
             c.items
@@ -554,15 +647,59 @@ impl Dock {
     }
 
     /// Adds dropped files, apps and links to a group.
-    pub(crate) fn drop_into_group(&mut self, idx: usize, data: &[super::dragdrop::Dropped]) {
+    pub(crate) fn drop_into_group(&mut self, idx: usize, data: &[super::dragdrop::Dropped]) -> bool {
         let items: Vec<Item> = data.iter().map(super::item_from_dropped).collect();
         if items.is_empty() {
-            return;
+            return false;
         }
         self.modify_config(|c| {
             if let Some(s) = c.items.get_mut(idx).filter(|s| s.kind == ItemKind::Group) {
                 s.children.extend(items);
             }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_folder_selection_preserves_order_and_avoids_placeholder_reads() {
+        let entries = (0..5000).rev().map(|i| FolderEntry {
+            file: i < 4998,
+            key: format!("{i:04}"),
+            order: i,
+            path: PathBuf::from(format!("{i:04}.url")),
+            attributes: [0x1000, 0x40000, 0x400000][i % 3],
         });
+        let first = first_entries(entries, 9, |_| panic!("must not load a cloud placeholder"));
+        assert_eq!(first.len(), 9);
+        assert_eq!(first[0].item.target, "4998.url");
+        assert_eq!(first[1].item.target, "4999.url");
+        assert_eq!(first[2].item.target, "0000.url");
+        assert_eq!(first[8].item.target, "0006.url");
+        assert!(first.iter().all(|entry| entry.picture().target.is_empty()));
+    }
+
+    #[test]
+    fn only_visible_local_entries_reach_the_file_loader() {
+        let entries = (0..200).rev().map(|i| FolderEntry {
+            file: true,
+            key: format!("{i:04}"),
+            order: i,
+            path: PathBuf::from(format!("{i:04}.lnk")),
+            attributes: if i == 0 { 0x400000 } else { 0 },
+        });
+        let mut calls = 0;
+        let first = first_entries(entries, MAX_FOLDER_ENTRIES, |path| {
+            calls += 1;
+            assert_eq!(path, format!("{calls:04}.lnk"));
+            Item::shortcut("Local", path)
+        });
+        assert_eq!(first.len(), 150);
+        assert_eq!(calls, 149);
+        assert!(first[0].picture().target.is_empty());
+        assert_eq!(first[149].picture().target, "0149.lnk");
     }
 }

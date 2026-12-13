@@ -1,6 +1,7 @@
 //! Context menu construction and command handling for the dock window.
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, HMENU, MF_CHECKED, MF_GRAYED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
@@ -9,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR};
 
 use super::state::{Action, Dock, MenuReq, SlotRef};
-use super::{launch, lparam_point, modal, with_dock};
+use super::{key_down, launch, lparam_point, modal, with_dock};
 use crate::config::{Edge, Item, ItemKind};
 use crate::i18n::tr;
 use crate::monitors;
@@ -18,6 +19,7 @@ const CMD_ITEM_SETTINGS: u32 = 1;
 const CMD_ITEM_DELETE: u32 = 2;
 const CMD_ITEM_LOCATE: u32 = 3;
 const CMD_ITEM_OPEN_FOLDER: u32 = 4;
+const CMD_ITEM_UNDO: u32 = 5;
 const CMD_ADD_SCROLL_BOUNDARY: u32 = 9;
 const CMD_ADD_FILE: u32 = 10;
 const CMD_ADD_FOLDER: u32 = 11;
@@ -37,6 +39,31 @@ const CMD_FULLSCREEN: u32 = 62;
 const CMD_SETTINGS: u32 = 70;
 const CMD_QUIT: u32 = 71;
 
+/// Ctrl applies to the right-click, not to the later menu selection.
+/// Without Ctrl, require an unlocked dock both before and after TrackPopupMenu.
+pub(super) struct MenuEdits {
+    locked: bool,
+    ctrl: bool,
+}
+
+impl MenuEdits {
+    pub(super) fn capture(locked: bool) -> Self {
+        Self { locked, ctrl: key_down(VK_CONTROL.0 as i32) }
+    }
+
+    pub(super) fn allowed(&self, locked_now: bool) -> bool {
+        self.ctrl || !(self.locked || locked_now)
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.allowed(self.locked)
+    }
+
+    fn dock_command(&self, cmd: u32, locked_now: bool) -> bool {
+        !matches!(cmd, CMD_ITEM_DELETE | CMD_ITEM_UNDO) || self.allowed(locked_now)
+    }
+}
+
 pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
     let cfg = with_dock(|d| d.cfg.clone()).unwrap_or_default();
     unsafe {
@@ -46,7 +73,7 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
             if checked {
                 flags |= MF_CHECKED;
             }
-            if !enabled {
+            if !enabled || !req.edits.dock_command(id, cfg.behavior.lock_items) {
                 flags |= MF_GRAYED;
             }
             let _ = AppendMenuW(m, flags, id as usize, &HSTRING::from(text));
@@ -55,8 +82,7 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         };
 
-        if let Some(i) = req.item {
-            let item = &cfg.items[i];
+        if let Some(item) = req.item.and_then(|i| cfg.items.get(i)) {
             add(menu, CMD_ITEM_SETTINGS, tr("Icon Settings...", "アイコンの設定..."), false, true);
             if launch::locatable(item) {
                 add(menu, CMD_ITEM_LOCATE, tr("Open File Location", "ファイルの場所を開く"), false, true);
@@ -64,8 +90,17 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
             if item.is_folder_stack() {
                 add(menu, CMD_ITEM_OPEN_FOLDER, tr("Open Folder", "フォルダを開く"), false, true);
             }
-            add(menu, CMD_ITEM_DELETE, tr("Remove Item", "アイテムを削除"), false, true);
+            add(menu, CMD_ITEM_DELETE, tr("Remove from Dock", "ドックから削除"), false, true);
             sep(menu);
+        }
+
+        if let Some(redo) = with_dock(|d| d.item_edit.as_ref().map(|change| change.redo)).flatten() {
+            let label = if redo {
+                tr("Redo Dock Item Change", "ドックの登録変更をやり直す")
+            } else {
+                tr("Undo Dock Item Change", "ドックの登録変更を元に戻す")
+            };
+            add(menu, CMD_ITEM_UNDO, label, false, true);
         }
 
         if let Ok(sub) = CreatePopupMenu() {
@@ -169,6 +204,8 @@ impl Dock {
         };
         self.modal_open = true;
         Some(MenuReq {
+            revision: self.item_revision,
+            edits: MenuEdits::capture(self.cfg.behavior.lock_items),
             item,
             insert_at,
             x: x + self.geom.x,
@@ -178,9 +215,16 @@ impl Dock {
     }
 
     pub(crate) fn menu_command(&mut self, cmd: u32, req: &MenuReq) -> Option<Action> {
+        if req.revision != self.item_revision || !req.edits.dock_command(cmd, self.cfg.behavior.lock_items) {
+            return None;
+        }
         let pos = req.insert_at.min(self.cfg.items.len());
         match cmd {
             0 => None,
+            CMD_ITEM_UNDO => {
+                self.toggle_item_edit();
+                None
+            }
             CMD_ITEM_SETTINGS => Some(Action::OpenSettings(req.item)),
             CMD_ITEM_DELETE => {
                 if let Some(i) = req.item {
@@ -280,6 +324,28 @@ impl Dock {
             CMD_SETTINGS => Some(Action::OpenSettings(None)),
             CMD_QUIT => Some(Action::Quit),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_lock_covers_removal_and_history_but_not_settings() {
+        for cmd in [CMD_ITEM_DELETE, CMD_ITEM_UNDO] {
+            let open = MenuEdits { locked: false, ctrl: false };
+            assert!(open.dock_command(cmd, false));
+            assert!(!open.dock_command(cmd, true));
+            let locked = MenuEdits { locked: true, ctrl: false };
+            assert!(!locked.dock_command(cmd, true));
+            assert!(!locked.dock_command(cmd, false));
+            assert!(MenuEdits { locked: true, ctrl: true }.dock_command(cmd, true));
+        }
+        let locked = MenuEdits { locked: true, ctrl: false };
+        for cmd in [CMD_ITEM_SETTINGS, CMD_ITEM_LOCATE, CMD_ITEM_OPEN_FOLDER, CMD_LOCK, CMD_ADD_FILE] {
+            assert!(locked.dock_command(cmd, true));
         }
     }
 }

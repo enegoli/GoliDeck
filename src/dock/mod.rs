@@ -19,6 +19,7 @@ mod stack;
 mod state;
 mod text;
 pub mod ticker;
+mod undo;
 mod watch_web;
 
 use std::cell::RefCell;
@@ -27,7 +28,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -90,9 +91,55 @@ pub(crate) fn init_process() {
     }
 }
 
+/// History may contain commands and URLs. Detection is automatic, activation
+/// is not. Never hold a writer lock across the native confirmation dialog.
+pub fn offer_restore(file: &mut ConfigFile) -> std::io::Result<Option<Config>> {
+    let Some(candidate) = file.recovery()? else {
+        return Err(std::io::ErrorKind::NotFound.into());
+    };
+    let question = crate::i18n::tr(
+        "Restore config.toml from this local backup? Any current file will be kept as .bak. Only restore trusted settings: they can contain commands and web addresses.",
+        "このローカル履歴から config.toml を復元しますか？ 現在のファイルがあれば .bak に退避します。コマンドや URL を含む場合があるので、信頼できる設定だけを復元してください。",
+    );
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(format!("{question}\n\n{}", candidate.source().display())),
+            w!("GoliDeck"),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+        )
+    };
+    if answer != IDYES {
+        return Ok(None);
+    }
+    file.restore(candidate).map(Some)
+}
+
 /// Loads the config; on first start imports RocketDock's settings if available.
 pub fn load_or_create_config(file: &mut ConfigFile) -> Config {
-    match file.load(false) {
+    let mut loaded = file.load(false);
+    if matches!(loaded, Ok(None)) || matches!(&loaded, Err(e) if e.kind() == std::io::ErrorKind::InvalidData) {
+        loaded = match offer_restore(file) {
+            Ok(Some(c)) => Ok(Some(c)),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                unsafe {
+                    MessageBoxW(
+                        None,
+                        &HSTRING::from(format!("{}: {e}", crate::i18n::tr(
+                            "Could not restore settings. Check the configuration folder",
+                            "設定を復元できませんでした。設定フォルダを確認してください",
+                        ))),
+                        w!("GoliDeck"),
+                        MB_ICONWARNING,
+                    );
+                }
+                file.load(false)
+            }
+            // A repair can arrive while the user is deciding.
+            _ => file.load(false),
+        };
+    }
+    match loaded {
         Ok(Some(c)) => {
             crate::i18n::apply(c.settings.language);
             c
@@ -107,8 +154,8 @@ pub fn load_or_create_config(file: &mut ConfigFile) -> Config {
                         ));
                         c
                     }
-                    Err(e) => {
-                        crate::util::log(&format!("RocketDock import failed: {e}"));
+                    Err(_) => {
+                        crate::util::log("RocketDock import failed");
                         Config::default()
                     }
                 }
@@ -120,7 +167,7 @@ pub fn load_or_create_config(file: &mut ConfigFile) -> Config {
                 // The other process created the file during first-run import.
                 Err(SaveError::Conflict) => file.load(false).ok().flatten().unwrap_or(cfg),
                 Err(SaveError::Io(e)) => {
-                    crate::util::log(&format!("saving config failed: {e}"));
+                    crate::util::log(&format!("saving config failed: {:?}", e.kind()));
                     cfg
                 }
             };
@@ -341,8 +388,7 @@ fn message_loop() {
                 let interval =
                     with_dock(|d| d.frame_interval).unwrap_or(Duration::from_millis(16));
                 let due = -(interval.as_nanos() as i64 / 100);
-                let _ = SetWaitableTimer(timer, &due, 0, None, None, false);
-                armed = true;
+                armed = SetWaitableTimer(timer, &due, 0, None, None, false).is_ok();
             }
             // Frame timer first, then the folder change notifications.
             handles.clear();
@@ -351,9 +397,12 @@ fn message_loop() {
             }
             let first_watch = handles.len();
             with_dock(|d| handles.extend(d.watches.iter().map(|w| w.handle())));
+            // If the frame timer could not be armed, keep animations moving
+            // without changing the idle wait or registering a second timer.
+            let fallback = wants && !armed;
             let r = MsgWaitForMultipleObjectsEx(
                 Some(&handles),
-                INFINITE,
+                if fallback { 16 } else { INFINITE },
                 QS_ALLINPUT,
                 MWMO_INPUTAVAILABLE,
             );
@@ -366,12 +415,15 @@ fn message_loop() {
             }
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
+                    if !timer.is_invalid() {
+                        let _ = CloseHandle(timer);
+                    }
                     return;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            if timer.is_invalid() {
+            if fallback {
                 with_dock(|d| {
                     if d.wants_frame() {
                         d.frame()
@@ -490,6 +542,12 @@ pub(crate) fn key_down(vk: i32) -> bool {
 }
 
 impl Dock {
+    fn schedule_relayout(&mut self) {
+        // Mouse-up can arrive before the debounce timer fires.
+        self.cancel_layout_input();
+        unsafe { SetTimer(Some(self.hwnd), TIMER_RELAYOUT, 300, None) };
+    }
+
     fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         match msg {
             WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
@@ -543,8 +601,13 @@ impl Dock {
                     TIMER_WEB_RETRY => self.fetch_web_info(),
                     TIMER_RELAYOUT => unsafe {
                         let _ = KillTimer(Some(self.hwnd), TIMER_RELAYOUT);
+                        self.close_stack();
+                        self.frame_interval = animation::display_frame_interval();
+                        self.sync_theme();
                         self.relayout();
+                        self.apply_layering();
                         self.check_fullscreen();
+                        self.frame();
                     },
                     TIMER_SETTINGS => {
                         if !crate::ipc::settings_window_open() {
@@ -659,13 +722,20 @@ impl Dock {
                 return Some(LRESULT(0));
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
-                unsafe { SetTimer(Some(self.hwnd), TIMER_RELAYOUT, 300, None) };
+                self.schedule_relayout();
                 return Some(LRESULT(0));
             }
-            WM_SETTINGCHANGE => {
-                // SPI_SETWORKAREA = 0x2F
-                if wp.0 == 0x2F {
-                    unsafe { SetTimer(Some(self.hwnd), TIMER_RELAYOUT, 300, None) };
+            WM_POWERBROADCAST if matches!(wp.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => {
+                self.schedule_relayout();
+                return Some(LRESULT(1));
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                // SPI_SETWORKAREA = 0x2F. Do not dereference the optional
+                // WM_SETTINGCHANGE string; compare the effective theme instead.
+                if (msg == WM_SETTINGCHANGE && wp.0 == 0x2F)
+                    || self.dark != glass::is_dark(self.cfg.glass.theme)
+                {
+                    self.schedule_relayout();
                 }
                 return None;
             }
@@ -678,6 +748,10 @@ impl Dock {
                 return None;
             }
             _ => {}
+        }
+        if msg == self.taskbar_msg && msg != 0 {
+            self.schedule_relayout();
+            return Some(LRESULT(0));
         }
         if msg == self.reload_msg && msg != 0 {
             if wp.0 == crate::ipc::RELOAD_SKIN {
