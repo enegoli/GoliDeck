@@ -19,7 +19,9 @@ param(
     [switch]$IncludeSkins,
     [switch]$IncludeSettings,
     [switch]$SkipBuild,
-    [string]$DataDir = (Join-Path $env:APPDATA 'GoliDeck')
+    [string]$DataDir = (Join-Path $env:APPDATA 'GoliDeck'),
+    [string]$VerifiedExe,
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,13 +38,17 @@ if (-not $iscc) { throw 'Inno Setup 6 が見つかりません（winget install 
 $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
 
-$exePath = Get-GoliDeckPackageExe -Root $root -SkipBuild:$SkipBuild
+$exePath = Get-GoliDeckPackageExe -Root $root -SkipBuild:$SkipBuild -VerifiedExe $VerifiedExe
 
 # Files that go into the installer.
 $out = Join-Path $root 'target\installer'
-$stage = Join-Path $out 'stage'
-if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+if ($OutputDirectory) {
+    # A verification build must never replace an existing distribution.
+    $out = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
+}
+$stage = Join-Path $out ("stage-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $stage | Out-Null
+try {
 $stagedExe = Join-Path $stage 'GoliDeck.exe'
 Copy-Item -LiteralPath $exePath -Destination $stagedExe
 Assert-GoliDeckX64 -Path $stagedExe
@@ -97,6 +103,17 @@ Save-Picture 164 314 128 $true 'wizard-164.bmp'
 Save-Picture 328 628 256 $true 'wizard-328.bmp'
 $icon.Dispose()
 
+if (!$withSkins -and !$withSettings) {
+    $expected = @('GoliDeck.exe','LICENSE.txt','THIRD-PARTY-LICENSES.txt',
+        'wizard-small-55.bmp','wizard-small-110.bmp','wizard-164.bmp','wizard-328.bmp')
+    $entries = @(Get-ChildItem -LiteralPath $stage -Force)
+    if ((Compare-Object $expected $entries.Name -CaseSensitive) -or
+        ($entries | Where-Object { $_.PSIsContainer -or !$_.Length }) -or
+        (Get-FileHash -LiteralPath $stagedExe).Hash -cne (Get-FileHash -LiteralPath $exePath).Hash) {
+        throw 'Unexpected installer staging contents or changed executable.'
+    }
+}
+
 # Installers carrying this PC's skins or settings get their own name, so they are not
 # handed out by mistake.
 $suffix = if ($defines -match 'WithSkins|WithSettings') { '-personal' } else { '' }
@@ -115,3 +132,6 @@ for ($try = 1; $try -le 3; $try++) {
 }
 Write-GoliDeckChecksums -Package $setup -StagedExe $stagedExe
 "できました: $setup（$('{0:N1}' -f ((Get-Item $setup).Length / 1MB)) MB）"
+} finally {
+    Remove-Item -LiteralPath $stage -Recurse -Force
+}

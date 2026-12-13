@@ -57,6 +57,7 @@ en.GroupSettings=Settings:
 en.TaskMySettings=Use settings (items and icons) from the source PC
 en.ShortcutSettings=GoliDeck Settings
 en.RunGoliDeck=Launch GoliDeck
+en.StillRunning=GoliDeck is still open. Resolve any unsaved changes and close the dock and Settings before trying again.
 en.AskDeleteSettings=Do you also want to delete your GoliDeck settings?%n%n%1%n%nYour items, imported icons, and skins will be removed. If you keep them, they will be reused when you reinstall GoliDeck.
 ja.GroupStartup=起動:
 ja.TaskAutoStart=Windows の起動時に GoliDeck を起動する
@@ -64,6 +65,7 @@ ja.GroupSettings=設定:
 ja.TaskMySettings=作成元の PC の設定（アイテムとアイコン）を使う
 ja.ShortcutSettings=GoliDeck の設定
 ja.RunGoliDeck=GoliDeck を起動する
+ja.StillRunning=GoliDeck がまだ開いています。未保存の設定を確認し、ドックと設定画面を閉じてからやり直してください。
 ja.AskDeleteSettings=GoliDeck の設定も削除しますか？%n%n%1%n%nアイテムの並び、取り込んだアイコンとスキンが消えます。残しておけば、再インストールしたときにそのまま使えます。
 
 [Tasks]
@@ -176,14 +178,20 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  DockWasRunning := CloseGoliDeck;
+  if CloseGoliDeck then
+    DockWasRunning := True;
   Result := '';
+  { 保存の競合やエラーでは設定画面が WM_CLOSE を取り消すことがある。 }
+  if (FindWindowByClassName(DockClass) <> 0) or (FindSettingsWindow <> 0) then
+    Result := CustomMessage('StillRunning');
 end;
 
 function InitializeUninstall: Boolean;
 begin
   CloseGoliDeck;
-  Result := True;
+  Result := (FindWindowByClassName(DockClass) = 0) and (FindSettingsWindow = 0);
+  if (not Result) and (not UninstallSilent) then
+    MsgBox(CustomMessage('StillRunning'), mbError, MB_OK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

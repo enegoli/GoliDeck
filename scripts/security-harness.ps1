@@ -72,14 +72,37 @@ try {
             'core_test_binary_iat_has_no_high_risk_win32_apis'
             'huge_finite_coordinates_do_not_panic'
             'fs_util::tests::interrupted_publish_keeps_external_edit_and_cleans_up'
+            'fs_util::tests::staged_backup_handles_full_disk_and_concurrent_creation'
+            'config::tests::confirmed_overwrite_rejects_later_edits_or_deletion'
+            'config::tests::readonly_save_and_restore_leave_original_and_retryable_history'
             'config::tests::no_op_keeps_original_bytes_and_real_edits_preserve_history'
             'config::tests::history_failure_prevents_overwrite'
+            'config::tests::writer_timeout_keeps_history_and_allows_retry'
             'config::tests::failed_second_save_keeps_previous_history'
             'config::tests::another_writers_deletion_does_not_create_an_undo'
             'config::history::tests::interrupted_rotation_recovers_pending_and_keeps_manual_backup'
             'config::history::tests::daily_rotation_skips_duplicates_and_recovers_after_restart'
             'config::history::tests::restore_rechecks_both_files_and_preserves_invalid_bytes'
+            'config::history::tests::selected_daily_restores_exact_bytes_and_protects_current_settings'
+            'config::history::tests::daily_restore_supersedes_an_unrelated_pending_generation'
+            'config::history::tests::disabling_history_skips_rotation_but_allows_explicit_backups'
+            'settings::diagnostics::tests::private_fields_do_not_change_diagnostic_output'
+            'config::history::tests::damaged_daily_is_repaired_without_rotating_good_daily_twice'
+            'config::history::tests::restore_rejects_changed_snapshot_header_even_with_identical_payload'
+            'settings::history::tests::history_dates_use_utc_including_leap_days'
+            'settings::items::editor::tests::relocated_exe_is_only_a_hint_in_the_same_install_root'
+            'settings::pages::search::tests::search_labels_are_bilingual_and_recovery_is_discoverable'
             'dock::undo::tests::undo_and_redo_preserve_order_groups_and_duplicate_items'
+            'dock::undo::tests::replay_every_single_item_move_in_both_directions'
+            'dock::undo::tests::multistep_replays_groups_duplicates_and_last_removal'
+            'dock::undo::tests::failed_and_noop_edits_keep_both_directions_until_a_saved_branch'
+            'dock::undo::tests::external_list_changes_invalidate_both_directions'
+            'dock::undo::tests::history_evicts_oldest_by_depth_and_shared_heap_budget'
+            'dock::undo::tests::oversized_group_heap_is_rejected_in_both_directions'
+            'dock::undo::tests::matching_another_writers_save_does_not_advance_history'
+            'dock::menu::tests::stale_menu_rejects_undo_and_redo_even_with_ctrl'
+            'dock::menu::tests::item_lock_covers_removal_and_history_but_not_settings'
+            'dock::frame_layout::tests::frame_layout_hit_separates_fixed_buttons_and_clipped_scroll'
             'dock::stack::tests::bounded_folder_selection_preserves_order_and_avoids_placeholder_reads'
             'dock::stack::tests::only_visible_local_entries_reach_the_file_loader'
             'settings::items::editor::tests::path_check_does_not_resolve_programs_or_virtual_targets'
@@ -123,10 +146,15 @@ try {
     if ($Deep) {
         Invoke-Step "Soak sampling continuity (synthetic clock)" {
             & "$PSScriptRoot/dock-soak.ps1" -TestTiming
+            & "$PSScriptRoot/summarize-soak.ps1" -TestSummary
+        }
+        Invoke-Step "Profile transfer (isolated fixtures)" {
+            & "$PSScriptRoot/test-transfer-profile.ps1"
         }
         Invoke-Step "Selected offline Windows integration tests" {
             # Exact names only: no live desktop enumeration, shell launch or network traffic.
             $windowsTests = @(
+                'config::interruption::forced_exit_keeps_complete_files'
                 'dock::launch::apartment_tests::failed_apartment_switch_does_not_release_the_callers_com'
                 'images::tests::checks_source_dimensions_before_downscaling'
                 'ipc::tests::preview_requires_the_pending_bytes_and_another_process'
@@ -147,6 +175,7 @@ try {
             throw "Expected one executable from a successful release build."
         }
         $script:releaseExe = (Get-Item -LiteralPath $artifacts[0].executable).FullName
+        Write-Host "Release EXE SHA-256: $((Get-FileHash -LiteralPath $releaseExe -Algorithm SHA256).Hash)"
     }
 
     Invoke-Step "PE IAT allowlist audit" {
@@ -167,6 +196,12 @@ try {
     }
 
     if ($RenderSmoke -or $Deep) {
+        Invoke-Step "Offscreen drag-off partial redraw" {
+            $test = 'dock::render::tests::drag_off_clears_gliding_icons_and_labels'
+            $testArgs = @('-p', 'golideck', '--bin', 'GoliDeck', '--features', 'live-os-tests',
+                '--', '--ignored', '--exact', $test)
+            Invoke-CheckedTests -CargoArgs $testArgs -Required @($test)
+        }
         Invoke-Step "Offscreen portable render smoke" {
             & "$PSScriptRoot/render-smoke.ps1" -Exe $releaseExe
         }

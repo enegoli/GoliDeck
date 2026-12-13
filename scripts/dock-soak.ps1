@@ -7,8 +7,10 @@ Supply the dock PID yourself. The name check cannot distinguish the dock from
 settings or verify the binary. No command line, image path or window is read.
 Use 24, 72 or 168 hours, or a separate 1-60 second smoke test. Keep the PC
 awake. A missed sampling slot or a gap of two full intervals fails the run
-and leaves the last observation marked final=0. CPU time is cumulative since process
-start; elapsed time is measured from the start of sampling.
+and leaves the last observation marked final=0. CPU time and process I/O are
+cumulative since process start; elapsed time is measured from the start of
+sampling. I/O includes file, network and device operations, not physical disk
+activity. Use summarize-soak.ps1 -Path <CSV> to check and compare samples.
 
 Use a new CSV in an existing directory. Rows are flushed as they are written.
 On exit of the target or another error the script fails and keeps partial data.
@@ -88,6 +90,20 @@ namespace GoliDeck {
         private static extern void SetLastError(uint error);
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint GetGuiResources(SafeProcessHandle process, uint flags);
+        [StructLayout(LayoutKind.Sequential)]
+        public struct IoCounters {
+            public ulong ReadOps, WriteOps, OtherOps;
+            public ulong ReadBytes, WriteBytes, OtherBytes;
+        }
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessIoCounters(SafeProcessHandle process, out IoCounters counters);
+
+        public static IoCounters ReadIo(SafeProcessHandle process) {
+            IoCounters counters;
+            if (!GetProcessIoCounters(process, out counters))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return counters;
+        }
 
         public static SafeProcessHandle Open(int pid) {
             const uint queryLimitedInformation = 0x1000, synchronize = 0x100000;
@@ -125,7 +141,9 @@ try {
     $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
     $writer = [IO.StreamWriter]::new($stream, [Text.Encoding]::ASCII)
     $writer.AutoFlush = $true
-    $writer.WriteLine('utc,elapsed_ms,cpu_ms,private_bytes,working_set_bytes,handles,threads,gdi_objects,user_objects,missed_samples,max_gap_ms,final')
+    $writer.WriteLine('utc,elapsed_ms,cpu_ms,private_bytes,working_set_bytes,handles,threads,gdi_objects,user_objects,' +
+        'io_read_ops,io_write_ops,io_other_ops,io_read_bytes,io_write_bytes,io_other_bytes,' +
+        'duration_ms,interval_ms,missed_samples,max_gap_ms,final')
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $nextMs = 0
     $previousMs = $maxGapMs = $samples = 0L
@@ -136,6 +154,7 @@ try {
         if ($elapsed -lt $nextMs) { continue }
 
         $target.Refresh()
+        $io = [GoliDeck.DockSoak]::ReadIo($handle)
         $counters = @(
             $target.TotalProcessorTime.TotalMilliseconds.ToString('F3', [Globalization.CultureInfo]::InvariantCulture)
             $target.PrivateMemorySize64
@@ -144,13 +163,19 @@ try {
             $target.Threads.Count
             [GoliDeck.DockSoak]::GuiCount($handle, 0)
             [GoliDeck.DockSoak]::GuiCount($handle, 1)
+            $io.ReadOps
+            $io.WriteOps
+            $io.OtherOps
+            $io.ReadBytes
+            $io.WriteBytes
+            $io.OtherBytes
         )
         [GoliDeck.DockSoak]::WaitWhileRunning($handle, 0)
         $elapsed = $clock.ElapsedMilliseconds
         $progress = Measure-SamplingProgress $elapsed $previousMs $maxGapMs $samples $durationMs $intervalMs
         $maxGapMs = $progress.MaxGap
         $row = @([DateTime]::UtcNow.ToString('o'), $elapsed) + $counters +
-            @($progress.Missed, $maxGapMs, [int]$progress.Final)
+            @($durationMs, $intervalMs, $progress.Missed, $maxGapMs, [int]$progress.Final)
         $writer.WriteLine(($row -join ','))
         if (!$progress.Valid) {
             throw "Sampling interrupted: missed=$($progress.Missed), max_gap_ms=$maxGapMs. Partial CSV retained."

@@ -57,7 +57,11 @@ try {
                     ($rows.missed_samples -join '') -ne '0000' -or [long]$rows[-1].max_gap_ms -le 0) {
                     throw 'Unexpected sampler count, gaps or completion status.'
                 }
+                $summary = & "$PSScriptRoot/summarize-soak.ps1" -Path $csv -PassThru
+                if ($summary.Samples -ne 4) { throw 'Unexpected sampler summary.' }
                 Write-Host "Sampler: 4 rows, no missed slots, max gap $($rows[-1].max_gap_ms) ms."
+                $summary.Metrics | Format-Table -AutoSize | Out-Host
+                Write-Host "Sampler CPU (100% = one core): $($summary.CpuAveragePctOneCore)%."
             }
         }
     }
