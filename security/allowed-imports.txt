@@ -30,6 +30,8 @@ dwmapi.dll!DwmGetCompositionTimingInfo
 dwmapi.dll!DwmGetWindowAttribute
 dwmapi.dll!DwmSetWindowAttribute
 dwrite.dll!DWriteCreateFactory
+# Opt-in dock refraction: copy only the dock rectangle into its memory DIB.
+gdi32.dll!BitBlt
 gdi32.dll!ChoosePixelFormat
 gdi32.dll!CreateBitmap
 gdi32.dll!CreateCompatibleBitmap
@@ -39,6 +41,8 @@ gdi32.dll!CreateRectRgn
 gdi32.dll!DeleteDC
 gdi32.dll!DeleteObject
 gdi32.dll!DescribePixelFormat
+# Synchronize the DIB before the CPU reads it.
+gdi32.dll!GdiFlush
 gdi32.dll!GetDeviceCaps
 gdi32.dll!SelectObject
 gdi32.dll!SetBitmapBits

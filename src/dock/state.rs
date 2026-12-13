@@ -216,6 +216,9 @@ pub struct Dock {
     pub(crate) scroll_hold: Option<ScrollHold>,
     /// Blur behind the glass background.
     pub(crate) backdrop: glass::Backdrop,
+    pub(crate) live_glass: glass::refraction::LiveGlass,
+    /// Don't sample stale screen coordinates while a display change settles.
+    pub(crate) layout_pending: bool,
     /// Glass plates of icons drawn in the last frame that want the desktop blurred
     /// behind them (window coordinates).
     pub(crate) icon_blur: Vec<glass::BlurRegion>,
@@ -304,6 +307,8 @@ impl Dock {
             wheel_accum: 0,
             scroll_hold: None,
             backdrop: glass::Backdrop::new(),
+            live_glass: glass::refraction::LiveGlass::default(),
+            layout_pending: false,
             icon_blur: Vec::new(),
             dark: false,
             glass_bmp: None,
@@ -411,9 +416,12 @@ impl Dock {
             self.cfg.position.monitor_index,
         );
         let Some(mon) = mon else {
+            self.layout_pending = true;
+            self.live_glass.stop(self.hwnd);
             self.cancel_layout_input();
             return;
         };
+        self.layout_pending = false;
         let scale = mon.scale();
         let p = &self.cfg.position;
         let area = if p.avoid_taskbar {
@@ -727,6 +735,13 @@ impl Dock {
             old.style.skin != new.style.skin || old.style.background != new.style.background;
         let layout_changed = old.position != new.position || old.icons != new.icons;
         let geometry_changed = layout_changed || old.style != new.style;
+        if geometry_changed || new.effects.lightweight
+            || old.glass.live_refraction != new.glass.live_refraction
+            || old.icon_style != new.icon_style || list_changed
+            || glass::refraction::enabled(&old) != glass::refraction::enabled(new)
+        {
+            self.live_glass.stop(self.hwnd);
+        }
         let look_changed = old.icon_style != new.icon_style || old.glass != new.glass;
         let items_changed = list_changed || look_changed;
         let behavior_changed =

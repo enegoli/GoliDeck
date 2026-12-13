@@ -545,6 +545,9 @@ impl Dock {
     fn schedule_relayout(&mut self) {
         // Mouse-up can arrive before the debounce timer fires.
         self.cancel_layout_input();
+        self.layout_pending = true;
+        self.needs_redraw |= self.live_glass.active();
+        self.live_glass.stop(self.hwnd);
         unsafe { SetTimer(Some(self.hwnd), TIMER_RELAYOUT, 300, None) };
     }
 
@@ -579,7 +582,8 @@ impl Dock {
             WM_TIMER => {
                 match wp.0 {
                     TIMER_POLL => {
-                        if self.wants_poll() {
+                        self.needs_redraw |= self.live_glass.refresh(self.hwnd);
+                        if self.needs_redraw || self.wants_poll() {
                             self.frame();
                         }
                     }

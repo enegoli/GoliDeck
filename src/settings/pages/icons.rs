@@ -203,7 +203,7 @@ impl SettingsApp {
             ui.add_space(6.0);
             anim_preview::icons_preview(ui, sample, dark);
             ui.add_space(8.0);
-            style_editor(ui, &mut self.cfg.icon_style, "common");
+            style_editor(ui, &mut self.cfg.icon_style, self.cfg.effects.lightweight, true);
         });
     }
 

@@ -919,7 +919,7 @@ impl SettingsApp {
             }
             if let Some(style) = &mut item.style {
                 ui.add_space(4.0);
-                style_editor(ui, style, &place.salt());
+                style_editor(ui, style, self.cfg.effects.lightweight, !matches!(place, Place::Child(..)));
             }
         });
         if open_common {

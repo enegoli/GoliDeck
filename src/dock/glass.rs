@@ -6,6 +6,8 @@
 //! with antialiased geometry clips (rounded rectangles, ellipses, and rotated squares).
 //! No undocumented `SetWindowCompositionAttribute` / `GetProcAddress` calls are used.
 
+pub(super) mod refraction;
+
 use windows::System::DispatcherQueueController;
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;

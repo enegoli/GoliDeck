@@ -452,6 +452,7 @@ impl Dock {
             } else {
                 self.close_stack();
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
+                self.live_glass.stop(self.hwnd);
                 self.hovering = false;
                 self.zoom = 0.0;
                 self.tracking_leave = false;

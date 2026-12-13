@@ -17,8 +17,9 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteRenderingParams, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt, CreateCompatibleDC,
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC, HGDIOBJ, SelectObject,
+    GdiFlush, GetDC, ReleaseDC, SRCCOPY,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory,
@@ -52,6 +53,33 @@ impl RectF {
 
 pub fn rectf(l: f32, t: f32, r: f32, b: f32) -> RectF {
     RectF { left: l, top: t, right: r, bottom: b }
+}
+
+/// Fraction of a pixel covered by the plate, and where to sample the frosted image
+/// relative to that pixel's center. A flat plate has zero displacement.
+#[derive(Default)]
+pub struct BlurSample {
+    pub coverage: f32,
+    pub offset: (f32, f32),
+    pub glint: f32,
+}
+
+/// Borrowed BGRA pixels, in device coordinates. The desktop DIB's high byte
+/// is undefined; only the three color channels contribute to the image.
+#[derive(Clone, Copy)]
+pub(super) struct Desktop<'a> {
+    pub bounds: RECT,
+    pub pixels: &'a [u8],
+}
+
+impl Desktop<'_> {
+    pub fn pixel(&self, x: i32, y: i32) -> u32 {
+        let r = self.bounds;
+        let col = x.clamp(r.left, r.right - 1) - r.left;
+        let row = y.clamp(r.top, r.bottom - 1) - r.top;
+        let i = ((row * (r.right - r.left) + col) * 4) as usize;
+        u32::from_le_bytes([self.pixels[i], self.pixels[i + 1], self.pixels[i + 2], 255])
+    }
 }
 
 /// Premultiplied color from RGB and an alpha of 0..1.
@@ -190,6 +218,10 @@ pub struct Ramp {
 }
 
 impl Ramp {
+    pub(super) fn opacity(&self, x: f32, y: f32) -> f32 {
+        self.at(if self.along_y { y } else { x }) as f32 / 256.0
+    }
+
     fn at(&self, p: f32) -> u32 {
         let span = self.to - self.from;
         let t = if span.abs() < 1e-3 { 1.0 } else { ((p - self.from) / span).clamp(0.0, 1.0) };
@@ -288,6 +320,24 @@ impl Surface {
         unsafe { self.release() };
         self.width = 0;
         self.height = 0;
+    }
+
+    /// Read the visible dock rectangle for opt-in live refraction. Call only
+    /// after the layered dock itself has been excluded from the source.
+    pub(super) fn read_backdrop(&mut self, x: i32, y: i32) -> bool {
+        if self.bits.is_null() || self.mem_dc.is_invalid() || self.old.is_invalid() {
+            return false;
+        }
+        unsafe {
+            let screen = GetDC(None);
+            if screen.is_invalid() {
+                return false;
+            }
+            let copied = BitBlt(self.mem_dc, 0, 0, self.width, self.height, Some(screen), x, y, SRCCOPY);
+            let flushed = GdiFlush().as_bool();
+            ReleaseDC(None, screen);
+            copied.is_ok() && flushed
+        }
     }
 
     unsafe fn release(&mut self) {
@@ -638,9 +688,15 @@ impl<'a> Canvas<'a> {
     }
 
     /// Blurs what is already drawn under a device-space rectangle (three box blurs,
-    /// close to a gaussian of about `radius`), mixed in by `mask(x, y)` (0..=1 at device
-    /// pixel centers). Pixels outside the rectangle are read but not changed.
-    pub fn blur_under(&mut self, r: &RectF, radius: usize, mask: impl Fn(f32, f32) -> f32) {
+    /// close to a gaussian of about `radius`). The plate samples this snapshot at
+    /// device pixel centers. Pixels outside the rectangle are read but not changed.
+    pub fn blur_under(&mut self, r: &RectF, radius: usize, plate: impl Fn(f32, f32) -> BlurSample) {
+        self.blur_plate(r, radius, None, plate);
+    }
+
+    /// Composite the sampled desktop *behind* the existing dock/skin before
+    /// filtering. Only covered pixels are written back, never a square patch.
+    pub(super) fn blur_plate(&mut self, r: &RectF, radius: usize, desktop: Option<Desktop<'_>>, plate: impl Fn(f32, f32) -> BlurSample) {
         let Some((x0, y0, x1, y1)) = self.pixel_range(r) else { return };
         if radius == 0 {
             return;
@@ -652,7 +708,13 @@ impl<'a> Canvas<'a> {
         let mut buf: Vec<[f32; 4]> = Vec::with_capacity(w * h);
         for y in sy0..sy1 {
             let row = &self.row(y)[sx0 as usize..sx1 as usize];
-            buf.extend(row.iter().map(|&p| [(p >> 24) as f32, ((p >> 16) & 0xFF) as f32, ((p >> 8) & 0xFF) as f32, (p & 0xFF) as f32]));
+            buf.extend(row.iter().enumerate().map(|(i, &p)| {
+                let p = match desktop {
+                    Some(scene) if p >> 24 != 255 => blend(scene.pixel(sx0 + i as i32, y), p),
+                    _ => p,
+                };
+                [(p >> 24) as f32, ((p >> 16) & 0xFF) as f32, ((p >> 8) & 0xFF) as f32, (p & 0xFF) as f32]
+            }));
         }
         let mut tmp = vec![[0.0f32; 4]; buf.len()];
         // Three passes of half the radius: about the spread of a gaussian of `radius`.
@@ -663,17 +725,26 @@ impl<'a> Canvas<'a> {
         }
         for y in y0..y1 {
             let py = y as f32 + 0.5;
-            let by = (y - sy0) as usize * w;
+            let by = (y - sy0) as usize;
             let row = self.row(y);
             for x in x0..x1 {
-                let m = mask(x as f32 + 0.5, py).clamp(0.0, 1.0);
+                let sample = plate(x as f32 + 0.5, py);
+                let m = sample.coverage.clamp(0.0, 1.0);
                 if m <= 0.0 {
                     continue;
                 }
-                let b = buf[by + (x - sx0) as usize];
+                let bx = (x - sx0) as usize;
+                let b = if sample.offset == (0.0, 0.0) {
+                    buf[by * w + bx]
+                } else {
+                    refract(&buf, w, h, bx, by, sample.offset)
+                };
                 let a = b[0].round().min(255.0) as u32;
                 let ch = |v: f32| (v.round() as u32).min(a);
-                let blurred = (a << 24) | (ch(b[1]) << 16) | (ch(b[2]) << 8) | ch(b[3]);
+                let mut blurred = (a << 24) | (ch(b[1]) << 16) | (ch(b[2]) << 8) | ch(b[3]);
+                if sample.glint > 0.0 {
+                    blurred = blend(blurred, color([236, 249, 255], sample.glint));
+                }
                 row[x as usize] = lerp_px(row[x as usize], blurred, cover_256(m));
             }
         }
@@ -706,6 +777,27 @@ impl<'a> Canvas<'a> {
             }
         }
     }
+}
+
+/// Approximate dispersion with two bilinear samples. Blue bends a little farther
+/// than red; green and alpha follow the midpoint. Clamp to the captured region
+/// even when a scrolling plate is clipped at the edge of the canvas.
+fn refract(buf: &[[f32; 4]], w: usize, h: usize, x: usize, y: usize, offset: (f32, f32)) -> [f32; 4] {
+    let sample = |k: f32| -> [f32; 4] {
+        let tx = axis_tap(x as f32 + 0.5 + k * offset.0, (0, w as i32 - 1));
+        let ty = axis_tap(y as f32 + 0.5 + k * offset.1, (0, h as i32 - 1));
+        let (fx, fy) = (tx.f as f32 / 256.0, ty.f as f32 / 256.0);
+        std::array::from_fn(|c| {
+            let horizontal = |row: u32| {
+                let i = row as usize * w;
+                buf[i + tx.i0 as usize][c] * (1.0 - fx) + buf[i + tx.i1 as usize][c] * fx
+            };
+            horizontal(ty.i0) * (1.0 - fy) + horizontal(ty.i1) * fy
+        })
+    };
+    let red = sample(0.94);
+    let blue = sample(1.06);
+    [(red[0] + blue[0]) * 0.5, red[1], (red[2] + blue[2]) * 0.5, blue[3]]
 }
 
 /// One box blur along the rows (or the columns with `vertical`) of a `w` x `h` image,
@@ -892,7 +984,10 @@ mod tests {
         let (w, h) = (16, 8);
         let mut buf: Vec<u32> = (0..w * h).map(|i| if i % w < 8 { 0xFFFF_FFFF } else { 0 }).collect();
         let mut c = canvas(&mut buf, w as i32, h as i32);
-        c.blur_under(&rectf(4.0, 0.0, 12.0, 4.0), 4, |_, y| if y < 2.0 { 1.0 } else { 0.0 });
+        c.blur_under(&rectf(4.0, 0.0, 12.0, 4.0), 4, |_, y| BlurSample {
+            coverage: if y < 2.0 { 1.0 } else { 0.0 },
+            ..Default::default()
+        });
         let a = |x: usize, y: usize| buf[y * w + x] >> 24;
         // Next to the edge it is now partly covered on both sides...
         assert!(a(7, 0) < 255 && a(8, 0) > 0, "{} {}", a(7, 0), a(8, 0));

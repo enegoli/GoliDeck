@@ -76,6 +76,8 @@ pub struct IconStyle {
     pub glass: bool,
     /// Blur what is behind a translucent background (the dock and the desktop).
     pub blur: bool,
+    /// Include the live desktop in the glass plate, independently of the dock lens.
+    pub live_refraction: bool,
     /// Space between the background and the picture, in percent of the icon size (0..=40).
     pub padding: u8,
     /// Size of the picture in percent (20..=150).
@@ -107,6 +109,7 @@ impl Default for IconStyle {
             shadow_strength: 30,
             glass: true,
             blur: true,
+            live_refraction: false,
             padding: 18,
             scale: 100,
             opacity: 100,
@@ -157,6 +160,10 @@ impl IconStyle {
     /// Blur behind the plate is wanted (and can be seen through it).
     pub fn wants_blur(&self) -> bool {
         self.shape != IconShape::None && self.blur && self.bg_opacity < 100
+    }
+
+    pub fn wants_refraction(&self) -> bool {
+        self.live_refraction && self.glass && self.wants_blur()
     }
 
     pub(crate) fn sanitize(&mut self) {
@@ -359,6 +366,8 @@ pub struct GlassConfig {
     /// Tint color ("#RRGGBB"); empty = from the light / dark theme.
     pub tint_color: String,
     pub blur: BlurMode,
+    /// Bend the live Windows backdrop along the rim when dock blur is enabled.
+    pub live_refraction: bool,
     /// Corner radius in pixels at 100% scaling.
     pub corner_radius: u8,
     /// Light rim, 0..=100.
@@ -376,6 +385,7 @@ impl Default for GlassConfig {
             tint_opacity: 20,
             tint_color: String::new(),
             blur: BlurMode::Blur,
+            live_refraction: false,
             corner_radius: 24,
             border_opacity: 72,
             highlight: 76,
@@ -531,6 +541,47 @@ pub fn format_color(c: [u8; 3]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Item;
+
+    #[test]
+    fn icon_refraction_is_opt_in_and_respects_overrides() {
+        let old: IconStyle = toml::from_str("shape = 'circle'").unwrap();
+        let custom: IconStyle = toml::from_str("shape = 'circle'\nlive_refraction = true").unwrap();
+        assert_ne!(old, custom);
+        assert!(!old.live_refraction);
+        assert!(custom.wants_refraction());
+        let mut item = Item::default();
+        assert!(item.style_or(&custom).wants_refraction());
+        item.style = Some(old.clone());
+        let restored: Item = toml::from_str(&toml::to_string(&item).unwrap()).unwrap();
+        assert!(!restored.style_or(&custom).wants_refraction());
+        for disabled in [
+            IconStyle { shape: IconShape::None, ..custom.clone() },
+            IconStyle { glass: false, ..custom.clone() },
+            IconStyle { blur: false, ..custom.clone() },
+            IconStyle { bg_opacity: 100, ..custom.clone() },
+        ] {
+            assert!(!disabled.wants_refraction());
+        }
+        let saved = toml::to_string(&custom).unwrap();
+        assert_eq!(toml::from_str::<IconStyle>(&saved).unwrap(), custom);
+        assert!(toml::from_str::<IconStyle>("live_refraction = 'on'").is_err());
+    }
+
+    #[test]
+    fn live_refraction_is_opt_in_and_survives_restart() {
+        let old: GlassConfig = toml::from_str("blur = 'acrylic'").unwrap();
+        let enabled: GlassConfig = toml::from_str("blur = 'acrylic'\nlive_refraction = true").unwrap();
+        assert_ne!(old, enabled);
+        for (glass, expected) in [(old, false), (enabled, true)] {
+            let saved = toml::to_string(&glass).unwrap();
+            assert!(saved.contains(&format!("live_refraction = {expected}")));
+            let restored: GlassConfig = toml::from_str(&saved).unwrap();
+            assert_eq!(restored, glass);
+            assert_eq!(restored.blur, BlurMode::Acrylic);
+        }
+        assert!(toml::from_str::<GlassConfig>("live_refraction = 'on'").is_err());
+    }
 
     #[test]
     fn label_mode_preserves_old_settings_and_round_trips() {

@@ -2,11 +2,12 @@
 //! (seven shapes, gradient, border, shadow, glass), the glow behind a hovered icon,
 //! the "liquid glass" dock background and the mini previews of groups and stacks.
 //!
-//! Everything here is computed with signed distance functions, so the edges are
-//! antialiased at every size, and is cached by the caller: drawing a frame only
-//! copies bitmaps.
+//! Signed distance functions keep the edges antialiased at every size. The lighting
+//! is cached; only refraction of the changing image under a plate is sampled live.
 
-use super::gfx::{Bitmap, blend_px, color, fade_px, rectf};
+use std::sync::OnceLock;
+
+use super::gfx::{Bitmap, BlurSample, Canvas, RectF, blend_px, color, fade_px, rectf};
 use crate::config::{IconColorMode, IconShape, IconStyle, parse_color, try_parse_color};
 pub use golideck_core::shapes::{coverage, plate_coverage, plate_frame, shape_sdf};
 
@@ -83,9 +84,7 @@ pub fn compose_icon(pic: Option<&Bitmap>, style: &IconStyle, px: u32, scale: f32
         let left = cx - h;
         let top = cy - h;
         let glass = style.glass;
-        // Liquid glass lighting over the plate's own fill: bright where the fill is dark,
-        // gentler on light glass. Neutral white glass uses the multi-tone crystal palette;
-        // chosen colors keep their hue with optical depth and prism dispersion.
+        // White glass uses the theme palette; colored plates keep their own tint.
         let luma = (bg[0] as u32 * 299 + bg[1] as u32 * 587 + bg[2] as u32 * 114) / 1000;
         let neutral_crystal = !style.gradient && bg[0] > 235 && bg[1] > 235 && bg[2] > 235;
         let look = GlassLook {
@@ -112,14 +111,16 @@ pub fn compose_icon(pic: Option<&Bitmap>, style: &IconStyle, px: u32, scale: f32
             }
             let u = ((x - left) / (2.0 * h)).clamp(0.0, 1.0);
             let t = ((y - top) / (2.0 * h)).clamp(0.0, 1.0);
-            if !glass || style.gradient {
-                let fill = if style.gradient { mix(bg, bg2, t) } else { bg };
-                p = blend_px(p, color(fill, bg_a * cov));
-            }
             if glass {
                 let normal = sdf_normal(&sdf, x, y);
-                let light = LiquidLight { d, cov, u, t, normal, edge: h * 0.36, scale: scale.max(1.0), look: &look };
-                p = liquid_glass_px(p, &light);
+                let light = LiquidLight { d, u, t, normal, edge: h * PLATE_BEVEL, scale: scale.max(1.0), look: &look };
+                let fill = if style.gradient { color(mix(bg, bg2, t), bg_a) } else { 0 };
+                let pane = liquid_glass_px(fill, &light);
+                // Keep the drop shadow outside the translucent plate.
+                p = blend_px(fade_px(p, 1.0 - cov), fade_px(pane, cov));
+            } else {
+                let fill = if style.gradient { mix(bg, bg2, t) } else { bg };
+                p = blend_px(p, color(fill, bg_a * cov));
             }
             if bw > 0.0 {
                 let band = coverage(d) - coverage(d + bw);
@@ -214,8 +215,70 @@ pub fn glass_background(look: &GlassLook, len: u32, thick: u32, radius: f32, pad
         let u = ((x - p) / bw).clamp(0.0, 1.0);
         let t = ((y - p) / bh).clamp(0.0, 1.0);
         let normal = sdf_normal(&sdf, x, y);
-        liquid_glass_px(px, &LiquidLight { d, cov, u, t, normal, edge, scale, look })
+        let pane = liquid_glass_px(0, &LiquidLight { d, u, t, normal, edge, scale, look });
+        blend_px(px, fade_px(pane, cov))
     })
+}
+
+const PLATE_BEVEL: f32 = 0.36;
+
+/// A moving reflection on the straight lip facing the icons. Draw in the same
+/// bottom-edge coordinates as the dock, without regenerating its cached pane.
+pub fn glass_glint(cv: &mut Canvas, bg: RectF, radius: f32, pointer: f32, scale: f32, opacity: f32) {
+    let half = (bg.height() * 1.1).min(bg.width() * 0.5 - radius);
+    if half < 4.0 * scale || opacity <= 0.0 {
+        return;
+    }
+    static GLINT: OnceLock<Bitmap> = OnceLock::new();
+    let glint = GLINT.get_or_init(|| {
+        Bitmap::from_fn(160, 8, |x, y| {
+            let focus = (1.0 - ((x - 80.0) / 80.0).powi(2)).powi(3);
+            let fade = (1.0 - y / 8.0).powi(3);
+            color([236, 249, 255], focus * (0.46 * coverage(y - 1.0) + 0.32 * fade))
+        })
+    });
+    let travel = (bg.width() * 0.5 - radius - half).max(0.0);
+    let center = (bg.left + bg.right) * 0.5;
+    let cx = pointer.clamp(center - travel, center + travel);
+    let height = (8.0 * scale).min(bg.height() * 0.5);
+    cv.draw_bitmap(glint, &rectf(cx - half, bg.top, cx + half, bg.top + height), opacity, None);
+}
+
+/// The ordinary plate only bends the already drawn dock.
+pub fn plate_filter(style: &IconStyle, left: f32, top: f32, size: f32) -> impl Fn(f32, f32) -> BlurSample {
+    plate_lens(style, left, top, size, false, None)
+}
+
+/// Same inward bend as the dock lens, following each shape's distance field.
+/// The hover reflection follows the pointer along the dock's long axis.
+pub fn plate_lens(
+    style: &IconStyle, left: f32, top: f32, size: f32, live: bool,
+    hover: Option<(bool, f32, f32)>,
+) -> impl Fn(f32, f32) -> BlurSample {
+    let (fx, fy, fh) = plate_frame(style);
+    let (cx, cy, h) = (left + fx * size, top + fy * size, fh * size);
+    let edge = if live { (h * 0.42).min(36.0) } else { h * PLATE_BEVEL };
+    let sdf = move |x, y| shape_sdf(style.shape, x, y, cx, cy, h, style.corner as f32 / 100.0);
+    move |x, y| {
+        if !style.glass {
+            return BlurSample { coverage: plate_coverage(style, left, top, size, x, y), ..Default::default() };
+        }
+        let d = sdf(x, y);
+        let coverage = coverage(d);
+        if coverage == 0.0 || edge <= 0.0 || d <= -edge {
+            return BlurSample { coverage, ..Default::default() };
+        }
+        let (nx, ny) = sdf_normal(&sdf, x, y);
+        let strength = if live { edge * 1.35 } else { (edge * 0.8).min(12.0) };
+        let bend = strength * (1.0 + d.min(0.0) / edge).powi(2);
+        let glint = hover.map_or(0.0, |(horizontal, pointer, opacity)| {
+            let distance = (if horizontal { x } else { y }) - pointer;
+            let focus = (1.0 - (distance / (0.85 * h)).powi(2)).max(0.0).powi(3);
+            let rim = (1.0 + d.min(0.0) / (edge * 0.55)).max(0.0).powi(3);
+            opacity * focus * rim * 0.72
+        });
+        BlurSample { coverage, offset: (-nx * bend, -ny * bend), glint }
+    }
 }
 
 /// Direction pointing out of a shape at (x, y), from its distance field.
@@ -230,8 +293,6 @@ fn sdf_normal(sdf: &impl Fn(f32, f32) -> f32, x: f32, y: f32) -> (f32, f32) {
 struct LiquidLight<'a> {
     /// Signed distance to the outline (negative inside).
     d: f32,
-    /// Coverage of the pixel by the shape.
-    cov: f32,
     /// Horizontal position in the shape, 0 at the left and 1 at the right.
     u: f32,
     /// Height in the shape, 0 at the top and 1 at the bottom.
@@ -244,27 +305,15 @@ struct LiquidLight<'a> {
     look: &'a GlassLook,
 }
 
-/// Multi-tone liquid glass body color: avoids a flat solid tint by shifting softly across
-/// the pane (cool ice / crystal clear / delicate aqua & lavender), or modulating a chosen
-/// tint color with top-left cool light and lower-right optical depth.
+/// Keep the theme tint quiet so the backdrop supplies most of the color.
+/// A user-selected tint is not recolored by the default palette.
 fn liquid_body_color(look: &GlassLook, u: f32, t: f32) -> [u8; 3] {
-    if !look.custom_tint {
-        if look.dark {
-            // Deep sapphire top-left, ocean-teal top-right, midnight-indigo bottom-left,
-            // violet-slate bottom-right (subtle at ~20% glass opacity, never flat gray).
-            bilerp_rgb([38, 72, 128], [22, 66, 92], [34, 30, 78], [68, 36, 98], u, t)
-        } else {
-            // Crystal ice-cyan top-left, aqua-mint top-right, soft lavender bottom-left,
-            // pale rose-pearl bottom-right.
-            bilerp_rgb([192, 228, 255], [206, 246, 252], [218, 208, 255], [252, 214, 240], u, t)
-        }
+    if look.custom_tint {
+        look.tint
+    } else if look.dark {
+        bilerp_rgb([43, 55, 78], [32, 48, 62], [24, 26, 43], [47, 36, 58], u, t)
     } else {
-        let base = look.tint;
-        let cool_hi = mix(base, [202, 236, 255], if look.dark { 0.28 } else { 0.30 });
-        let aqua_tr = mix(base, [196, 244, 252], if look.dark { 0.20 } else { 0.24 });
-        let deep_bl = mix(base, if look.dark { [18, 20, 54] } else { [212, 204, 250] }, 0.26);
-        let warm_br = mix(base, if look.dark { [62, 30, 86] } else { [248, 210, 238] }, 0.26);
-        bilerp_rgb(cool_hi, aqua_tr, deep_bl, warm_br, u, t)
+        bilerp_rgb([228, 242, 255], [232, 250, 253], [236, 232, 255], [254, 238, 247], u, t)
     }
 }
 
@@ -282,79 +331,48 @@ fn prism_edge_color(normal: (f32, f32), u: f32, t: f32, dark: bool) -> [u8; 3] {
     }
 }
 
-/// Apple Liquid Glass over `px`: a clear multi-tone optical body (clearest at the center,
-/// richer near the curved rim), subtle inner refraction depth, chromatic-dispersion edge
-/// band, curved top specular gloss with a faint diagonal sheen, bottom caustic bounce,
-/// and a crisp specular rim with opposite-corner exit glint.
+/// Shade a fully covered point. Apply silhouette coverage once to the finished
+/// pane, not to every layer (which makes antialiased corners too opaque).
 fn liquid_glass_px(mut px: u32, l: &LiquidLight) -> u32 {
     let look = l.look;
-    let (cov, u, t) = (l.cov, l.u, l.t);
+    let (u, t) = (l.u, l.t);
     let depth = (-l.d).max(0.0);
-    let hl = look.highlight;
-    let band = (1.0 - smoothstep(0.0, l.edge, depth)).powf(1.75);
+    let z = (depth / l.edge.max(1.0)).min(1.0);
+    let curve = (1.0 - z).powi(2);
 
-    // Optical body: multi-tone crystal tint, clearer in the center and slightly denser at the thick edge.
+    // The center is clearer at intermediate opacities, but 100% stays opaque.
     if look.tint_alpha > 0.0 {
-        let base = liquid_body_color(look, u, t);
-        let lift = if look.dark { 0.14 } else { 0.08 } * hl;
-        let body = mix(base, [242, 249, 255], lift * (1.0 - t));
-        let optical_density = 0.78 + 0.22 * band;
-        px = blend_px(px, color(body, look.tint_alpha * optical_density * cov));
+        let density = 1.0 - 0.22 * (1.0 - look.tint_alpha) * (1.0 - curve);
+        px = blend_px(px, color(liquid_body_color(look, u, t), look.tint_alpha * density));
     }
 
-    // Subtle inner depth shadow just inside the lower/right rim to give rounded glass thickness.
-    let inner_dip = smoothstep(l.scale, l.edge * 0.55, depth) * (1.0 - smoothstep(l.edge * 0.55, l.edge * 1.15, depth));
-    let shadow_bias = (0.35 + 0.65 * (0.4 * u + 0.6 * t)).clamp(0.0, 1.0);
-    let dip_a = inner_dip * shadow_bias * hl * if look.dark { 0.09 } else { 0.06 };
-    if dip_a > 0.0 {
-        let dip_rgb = if look.dark { [6, 10, 22] } else { [36, 48, 80] };
-        px = blend_px(px, color(dip_rgb, dip_a * cov));
+    // A soft reflection above the icons, fading out before the center.
+    let gloss = (1.0 - t / 0.45).max(0.0).powi(2) * (1.0 - 0.45 * u);
+    px = blend_px(px, color([248, 252, 255], gloss * look.highlight * if look.dark { 0.10 } else { 0.15 }));
+    let rim_width = (1.1 * l.scale).max(1.0);
+    let rim = 1.0 - coverage(l.d + rim_width);
+    if z >= 1.0 && rim == 0.0 {
+        return px;
     }
 
-    // Refractive meniscus band along the thick edge, tinted with subtle chromatic dispersion.
+    // Reflections concentrate at opposite corners as the normal rotates. The
+    // offset across the pane breaks up long, otherwise uniform straight edges.
+    let facing = -0.6 * l.normal.0 - 0.8 * l.normal.1;
+    let entry = facing.max(0.0).powi(4) * (1.0 - 0.55 * u);
+    let exit = (-facing).max(0.0).powi(4) * (0.45 + 0.55 * u);
     let prism = prism_edge_color(l.normal, u, t, look.dark);
-    let band_a = band * hl * if look.dark { 0.20 } else { 0.28 };
-    px = blend_px(px, color(prism, band_a * cov));
+    // A shallow dark trough just behind the bright lip gives depth on light
+    // wallpapers. Light gathers into a second, narrower arc on the exit side.
+    let trough = smoothstep(0.08, 0.38, z) * (1.0 - smoothstep(0.38, 0.90, z));
+    let shade = trough * look.highlight * if look.dark { 0.09 } else { 0.12 };
+    px = blend_px(px, color([15, 22, 38], shade));
+    let caustic = 1.0 - smoothstep(0.0, 0.19, (z - 0.21).abs());
+    let shine = curve * curve * (0.15 + 0.32 * entry) + caustic * (0.05 + 0.38 * exit);
+    px = blend_px(px, color(prism, shine * look.highlight));
 
-    // Curved top specular gloss.
-    let gloss = (1.0 - t / 0.46).max(0.0).powf(2.1) * hl * if look.dark { 0.18 } else { 0.28 };
-    let gloss_rgb = mix([236, 247, 255], [255, 255, 255], 1.0 - u * 0.45);
-    px = blend_px(px, color(gloss_rgb, gloss * cov));
-
-    // Soft diagonal liquid shimmer across the curved pane.
-    let diag = 1.0 - ((u * 0.55 + t * 0.75 - 0.34).abs() / 0.34).clamp(0.0, 1.0);
-    let sheen = diag * diag * (1.0 - t * 0.45) * hl * if look.dark { 0.08 } else { 0.11 };
-    if sheen > 0.0 {
-        px = blend_px(px, color([236, 248, 255], sheen * cov));
-    }
-
-    // Caustic light refracted through the glass and bouncing up from the bottom curve.
-    let bounce = smoothstep(0.66, 1.0, t) * (0.35 + 0.65 * band) * hl * if look.dark { 0.20 } else { 0.26 };
-    if bounce > 0.0 {
-        let caustic_rgb = mix([172, 234, 255], [228, 198, 255], u);
-        px = blend_px(px, color(caustic_rgb, bounce * cov));
-    }
-
-    // Primary specular rim + opposite-corner exit glint, with dispersion near grazing angles.
-    let (lx, ly) = (-0.45f32, -0.89f32);
-    let facing = l.normal.0 * lx + l.normal.1 * ly;
-    let entry = facing.max(0.0).powf(1.45);
-    let exit = (-facing).max(0.0).powf(1.9);
-    let spec = (0.24 + 0.76 * entry + 0.52 * exit).min(1.0);
-    let rim_rgb = mix(prism, [255, 255, 255], (entry * 0.72 + 0.22).clamp(0.0, 1.0));
-    let rim_w = (1.25 * l.scale).max(1.0);
-    let rim = (coverage(l.d) - coverage(l.d + rim_w)).max(0.0);
-    px = blend_px(px, color(rim_rgb, rim * look.border * spec));
-
-    // Inner bevel highlight right inside the rim (rounded glass shoulder).
-    let inner = (coverage(l.d + rim_w) - coverage(l.d + rim_w * 2.8)).max(0.0);
-    px = blend_px(px, color(prism, inner * look.border * spec * 0.34));
-
-    // Fine outer hairline to keep the glass silhouette crisp against any wallpaper.
-    let outer = (coverage(l.d - rim_w) - coverage(l.d)).max(0.0);
-    let outer_a = if look.dark { 0.14 } else { 0.22 };
-    px = blend_px(px, color([10, 14, 24], outer * look.border * outer_a));
-    px
+    let spec = (0.34 + 0.95 * entry + 0.78 * exit).min(1.0);
+    let rim_rgb = mix(prism, [255; 3], 0.72 + 0.28 * entry);
+    blend_px(px, color(rim_rgb, rim * look.border * spec))
 }
 
 /// Preview of a group or folder: up to nine small pictures on a liquid glass plate.
@@ -383,8 +401,8 @@ pub fn mini_preview(pics: &[Bitmap], px: u32, dark: bool) -> Bitmap {
         let u = ((x - (c - h)) / (2.0 * h)).clamp(0.0, 1.0);
         let t = ((y - (c - h)) / (2.0 * h)).clamp(0.0, 1.0);
         let normal = sdf_normal(&sdf, x, y);
-        let light = LiquidLight { d, cov, u, t, normal, edge: h * 0.36, scale: (n / 48.0).max(1.0), look: &look };
-        liquid_glass_px(0, &light)
+        let light = LiquidLight { d, u, t, normal, edge: h * PLATE_BEVEL, scale: (n / 48.0).max(1.0), look: &look };
+        fade_px(liquid_glass_px(0, &light), cov)
     });
     let mut cv = out.canvas();
     cv.draw_bitmap(&plate_bmp, &rectf(0.0, 0.0, n, n), 1.0, None);
@@ -413,6 +431,8 @@ pub fn mini_preview(pics: &[Bitmap], px: u32, dark: bool) -> Bitmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dock::gfx::Desktop;
+    use windows::Win32::Foundation::RECT;
 
 
     fn assert_premultiplied(b: &Bitmap, what: &str) {
@@ -527,6 +547,136 @@ mod tests {
         let style = IconStyle { shape: IconShape::Circle, shadow: false, ..IconStyle::default() };
         assert!(plate_coverage(&style, 10.0, 20.0, 64.0, 42.0, 52.0) > 0.99);
         assert!(plate_coverage(&style, 10.0, 20.0, 64.0, 11.0, 21.0) < 0.01);
+    }
+
+    #[test]
+    fn glass_dock_has_a_thin_rim_and_clear_shoulders() {
+        for dark in [false, true] {
+            for scale in [1, 2] {
+                let look = GlassLook { tint: [0; 3], custom_tint: false, tint_alpha: 0.2, highlight: 0.76, border: 0.72, shadow: 0.0, dark };
+                let b = glass_background(&look, 176 * scale, 64 * scale, 24.0 * scale as f32, 0, scale as f32);
+                let alpha = |x: u32, y: u32| b.pixels()[((y * scale) * b.width + x * scale) as usize] >> 24;
+                let center = alpha(88, 32);
+                let shoulder = alpha(88, 5);
+                assert!(center > 30 && center < 60, "body {center}");
+                assert!(shoulder < center + 45, "milky upper edge: {shoulder} vs {center}");
+                assert!(alpha(88, 0) > shoulder + 65, "thin, distinct rim");
+                assert!(alpha(88, 0) > alpha(0, 32), "directional light");
+                assert_eq!(alpha(0, 0), 0, "no light outside the rounded corner");
+            }
+        }
+    }
+
+    #[test]
+    fn glass_glint_tracks_the_pointer_without_spilling_into_corners() {
+        let draw = |pointer, opacity| {
+            let mut b = Bitmap::from_fn(320, 48, |_, _| 0);
+            glass_glint(&mut b.canvas(), rectf(8.0, 4.0, 312.0, 44.0), 16.0, pointer, 1.0, opacity);
+            b
+        };
+        for x in [80, 240] {
+            let b = draw(x as f32, 1.0);
+            assert!(b.pixels()[4 * 320 + x] >> 24 > 120);
+            assert_eq!(b.pixels()[4 * 320 + (320 - x)], 0);
+        }
+        for pointer in [-10.0, 330.0] {
+            let b = draw(pointer, 1.0);
+            for (i, &p) in b.pixels().iter().enumerate() {
+                if !(24..296).contains(&(i % 320)) || !(4..12).contains(&(i / 320)) {
+                    assert_eq!(p, 0);
+                }
+            }
+        }
+        assert!(draw(160.0, 0.0).pixels().iter().all(|&p| p == 0));
+    }
+
+    #[test]
+    fn glass_tint_respects_opaque_and_disabled_settings() {
+        let mut look = GlassLook { tint: [42, 123, 197], custom_tint: true, tint_alpha: 1.0, highlight: 0.0, border: 0.0, shadow: 0.0, dark: false };
+        let b = glass_background(&look, 96, 48, 12.0, 0, 1.0);
+        assert_eq!(b.pixels()[24 * 96 + 48], color(look.tint, 1.0));
+        look.tint_alpha = 0.0;
+        let clear = glass_background(&look, 96, 48, 12.0, 8, 1.0);
+        assert!(clear.pixels().iter().all(|&p| p == 0));
+    }
+
+    #[test]
+    fn glass_plate_refracts_the_dock_only_at_the_curved_edge() {
+        let render = |glass| {
+            let style = IconStyle { shape: IconShape::Circle, glass, ..IconStyle::default() };
+            let mut b = Bitmap::from_fn(64, 64, |x, _| color([(x * 4.0) as u8; 3], 1.0));
+            b.canvas().blur_under(&rectf(0.0, 0.0, 64.0, 64.0), 5, plate_filter(&style, 0.0, 0.0, 64.0));
+            b
+        };
+        let flat = render(false);
+        let glass = render(true);
+        let pixel = |b: &Bitmap, x: usize| b.pixels()[32 * 64 + x];
+        assert_eq!(glass.pixels()[0], flat.pixels()[0], "outside the circle");
+        assert_eq!(pixel(&glass, 32), pixel(&flat, 32), "flat center");
+        assert!((pixel(&glass, 2) & 255) > (pixel(&flat, 2) & 255) + 8, "left edge bends inward");
+        assert!((pixel(&glass, 61) & 255) + 8 < (pixel(&flat, 61) & 255), "right edge bends inward");
+        let left = pixel(&glass, 2);
+        assert!((left & 255) > (left >> 16 & 255), "blue bends more than red");
+        assert_premultiplied(&glass, "refracted plate");
+    }
+
+    #[test]
+    fn live_icon_lens_tracks_the_desktop_and_masks_each_shape() {
+        let bounds = RECT { left: 8, top: 8, right: 72, bottom: 72 };
+        let data: Vec<_> = (0..64u8).flat_map(|y| (0..64u8).flat_map(move |x| [x * 4, y * 4, x * 4, 0])).collect();
+        let scene = Desktop { bounds, pixels: &data };
+        for shape in IconShape::ALL {
+            let style = IconStyle { shape, live_refraction: true, ..Default::default() };
+            if !style.wants_refraction() { continue; }
+            let draw = |hover, fill| {
+                let mut b = Bitmap::from_fn(80, 80, |_, _| fill);
+                let mut cv = b.canvas();
+                cv.set_clip(Some(&rectf(0.0, 0.0, 64.0, 80.0)));
+                cv.blur_plate(&rectf(8.0, 8.0, 72.0, 72.0), 4, Some(scene), plate_lens(&style, 8.0, 8.0, 64.0, true, hover));
+                b
+            };
+            let b = draw(None, 0);
+            let p = |x: usize, y: usize| b.pixels()[y * 80 + x];
+            assert_eq!(p(40, 40), 0xff808080);
+            assert_eq!(p(65, 40), 0, "scroll clip");
+            for y in 8..72 {
+                for x in 8..64 {
+                    if plate_coverage(&style, 8.0, 8.0, 64.0, x as f32 + 0.5, y as f32 + 0.5) == 0.0 {
+                        assert_eq!(p(x, y), 0);
+                    }
+                }
+            }
+            let row = (8..40).find(|&y| p(40, y) >> 24 == 255).unwrap();
+            assert!((p(40, row) >> 8 & 255) > (row as u32 - 8) * 4 + 16, "{shape:?}");
+            let lit = draw(Some((true, 40.0, 1.0)), 0);
+            assert_ne!(lit.pixels()[row * 80 + 40], p(40, row));
+            assert_eq!(lit.pixels()[40 * 80 + 40], p(40, 40));
+            let opaque = draw(None, 0xff112233);
+            assert!(opaque.pixels().iter().all(|&p| p == 0xff112233));
+            assert_premultiplied(&b, "live icon plate");
+        }
+    }
+
+    #[test]
+    fn clipped_glass_plates_preserve_transparency_and_clip_bounds() {
+        for shape in IconShape::ALL {
+            let style = IconStyle { shape, shadow: true, ..IconStyle::default() };
+            if !style.wants_blur() {
+                continue;
+            }
+            let mut b = Bitmap::from_fn(48, 48, |x, y| if x < y { 0xFFFF_FFFF } else { 0 });
+            let original = b.pixels().to_vec();
+            let mut cv = b.canvas();
+            cv.set_clip(Some(&rectf(8.0, 0.0, 38.0, 48.0)));
+            cv.blur_under(&rectf(-16.0, -8.0, 48.0, 56.0), 5, plate_filter(&style, -16.0, -8.0, 64.0));
+            assert_premultiplied(&b, "clipped glass");
+            assert_ne!(original, b.pixels());
+            for (i, &p) in b.pixels().iter().enumerate() {
+                if !(8..38).contains(&(i % 48)) {
+                    assert_eq!(p, original[i]);
+                }
+            }
+        }
     }
 
     #[test]
