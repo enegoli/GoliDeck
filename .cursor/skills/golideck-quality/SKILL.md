@@ -31,13 +31,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1
 # 配布・依存・ビルド・Windows 連携：上記とリリースビルド、PE 検査
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1
 
-# 描画変更・リリース候補：さらに隔離したポータブル版で画面の4辺を描画
+# 描画変更：さらに隔離したポータブル版で画面の4辺を描画
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -RenderSmoke
+
+# PR・リリース候補：描画、明示指定の Windows 統合テスト、配布 ZIP の検証まで
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -Deep
+
+# 設定 UI の変更時に別途実行。Windows デスクトップと OpenGL が必要
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/settings-soak.ps1 -Cycles 30
 ```
 
 終了コードが非ゼロなら後続の公開を止め、最初の失敗を切り分けて修正後に再実行する。`SKIP`、`ignored`、未実施は成功に含めない。`git diff --check` と新規ファイルも確認する。
 
-描画テストは GUI 操作の証明ではない。入力、別ウィンドウ連携、実 OS 固有の挙動は、対象の操作を隔離環境で確認する。実機確認が必要なのにできない場合は未確認と明記し、検証済みとして公開しない。配布時には検証した EXE と同梱 EXE の SHA-256 が一致し、個人設定が入っていないことを確認する。
+`-Deep` は合成入力だけを使う Windows テストを完全名で指定する。実通信、常駐ドックとの連携、インストーラー操作は対象外。描画テストと設定画面の反復試験も通常のドラッグ操作の証明ではない。実機確認が必要なのにできない場合は未確認と明記し、検証済みとして公開しない。
+
+## 独立レビューと配布判定
+
+1. 保存、起動、通信、Windows 連携、配布物またはハーネス自体の変更では、実装者とは別のレビュー担当に、要件・対象差分・確認すべき失敗条件を渡す。利用可能なら読み取り専用の別エージェントに依頼し、編集・公開を任せない。
+2. レビュー担当は、期待結果がテストで実際に観測されるか、隣接する処理が維持されるかを実装と照合する。指摘は根拠を再確認し、修正後に該当検証を再実行する。担当がいなければ「独立レビュー未実施」と報告する。
+3. PR には試験結果・未確認範囲を記録する。マージ前に最新コミットの `GoliDeck quality / windows` の成功を確認する。古いコミットの成功やジョブ未起動を代用しない。
+4. `-Deep` の ZIP は検証用で、完了時に削除される。公開直前に `scripts/verify-portable.ps1 -Zip <配布ZIP> -Exe <検証済みEXE>` を実行する。インストーラーは別途、隔離した Windows 環境で導入・更新・アンインストール、設定保持、同梱 EXE の SHA-256 一致、個人設定の非同梱を確認する。
 
 報告は日本語で「結果・修正点 / 検証した条件と結果 / 未確認・次に必要な操作」を簡潔に記す。
 

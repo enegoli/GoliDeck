@@ -179,7 +179,9 @@ pub fn save_imported_config(cfg: &Config) -> io::Result<Option<PathBuf>> {
 mod tests {
     use std::sync::{Arc, Barrier};
 
-    use windows::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
 
     use super::*;
 
@@ -238,6 +240,72 @@ mod tests {
         assert!(!file.blocked());
         assert_eq!(Config::load_from(&path).unwrap().unwrap().icons.size, 51);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn failed_atomic_replace_preserves_bytes_and_allows_retry() {
+        let path = test_path("replace-retry");
+        let original = b"# keep until saved\nitems = []\n";
+        fs::write(&path, original).unwrap();
+        let mut file = file_at(&path);
+        let base = file.load(false).unwrap().unwrap();
+        let mut edited = base.clone();
+        edited.icons.size = 61;
+
+        // Deny rename only. A regression to in-place writing would succeed and fail this test.
+        let reader = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(file.save(&base, &edited), Err(SaveError::Io(_))));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(file.load(true).unwrap(), None);
+        let dir = path.parent().unwrap();
+        assert!(fs::read_dir(dir).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        }));
+        drop(reader);
+
+        assert_eq!(file.save(&base, &edited).unwrap(), edited);
+        assert_eq!(file_at(&path).load(false).unwrap(), Some(edited));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn disjoint_edits_commute_and_repeated_saves_are_idempotent() {
+        // Partition every combination of the nine sections between two windows.
+        let edits: [fn(&mut Config); 9] = [
+            |c| c.position.edge_offset += 1,
+            |c| c.icons.size += 1,
+            |c| c.style.font_size += 1.0,
+            |c| c.glass.corner_radius += 1,
+            |c| c.effects.glow = !c.effects.glow,
+            |c| c.behavior.auto_hide = !c.behavior.auto_hide,
+            |c| c.settings.glass = !c.settings.glass,
+            |c| c.icon_style.shadow = !c.icon_style.shadow,
+            |c| c.items.swap(0, 1),
+        ];
+        let base = Config::default();
+        let mut expected = base.clone();
+        for edit in edits {
+            edit(&mut expected);
+        }
+        for mask in 0..(1 << edits.len()) {
+            let mut a = base.clone();
+            let mut b = base.clone();
+            for (i, edit) in edits.iter().enumerate() {
+                edit(if mask & (1 << i) == 0 { &mut a } else { &mut b });
+            }
+            let combined = merge(&base, &a, b.clone()).unwrap();
+            assert_eq!(combined, expected, "partition {mask}");
+            assert_eq!(merge(&base, &b, a.clone()).unwrap(), expected);
+            assert_eq!(merge(&base, &a, combined).unwrap(), expected);
+        }
     }
 
     #[test]

@@ -5,7 +5,8 @@
 //! The window opens in the background, paints while hidden, and talks to no dock.
 //! One step per line (coordinates in points of the window):
 //! `wait 500`, `move x y`, `click x y`, `dclick x y`, `scroll dy`, `type text`,
-//! `key Enter`, `size w h` (window size), `shot C:\out.png`, `quit`; `#` starts a comment.
+//! `key Enter`, `size w h` (window size), `expect-scroll top|down` (main page),
+//! `shot C:\out.png`, `quit`; `#` starts a comment.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ enum Step {
     Press,
     Release,
     Scroll(f32),
+    ExpectScroll { at_top: bool },
     Text(String),
     Key(egui::Key),
     Shot(String),
@@ -32,6 +34,7 @@ pub struct Script {
     at: usize,
     resume: Instant,
     pos: Pos2,
+    page_scroll_y: f32,
     /// A screenshot asked for in the next pass.
     shot: Option<String>,
     /// True until the screenshot that was asked for has been saved.
@@ -65,6 +68,13 @@ impl Script {
                     steps.push(Step::Wait(350));
                 }
                 "scroll" => steps.extend([Step::Scroll(n.first().copied().unwrap_or(-100.0)), Step::Wait(300)]),
+                "expect-scroll" => steps.push(Step::ExpectScroll {
+                    at_top: match rest.trim() {
+                        "top" => true,
+                        "down" => false,
+                        _ => std::process::exit(2),
+                    },
+                }),
                 "type" => steps.extend([Step::Text(rest.to_string()), Step::Wait(200)]),
                 "key" => {
                     if let Some(k) = egui::Key::from_name(rest.trim()) {
@@ -85,6 +95,7 @@ impl Script {
             at: 0,
             resume: Instant::now() + Duration::from_millis(800),
             pos: Pos2::ZERO,
+            page_scroll_y: 0.0,
             shot: None,
             saving: Arc::new(AtomicBool::new(false)),
         })
@@ -123,6 +134,14 @@ impl Script {
                     source: egui::MouseWheelSource::Unknown,
                     modifiers: m,
                 }),
+                Step::ExpectScroll { at_top } => {
+                    let y = self.page_scroll_y;
+                    let ok = if *at_top { y <= 1.0 } else { y >= 50.0 };
+                    if !ok {
+                        crate::util::log(&format!("UI script step {}: unexpected scroll offset {y}", self.at));
+                        std::process::exit(2);
+                    }
+                }
                 Step::Text(t) => input.events.push(Event::Text(t.clone())),
                 Step::Key(k) => {
                     for pressed in [true, false] {
@@ -140,7 +159,8 @@ impl Script {
     }
 
     /// Asks for a pending screenshot (at the end of a pass, so it shows that pass).
-    pub fn after_pass(&mut self, ctx: &egui::Context) {
+    pub fn after_pass(&mut self, ctx: &egui::Context, page_scroll_y: f32) {
+        self.page_scroll_y = page_scroll_y;
         let Some(path) = self.shot.take() else { return };
         self.saving.store(true, Ordering::SeqCst);
         let saving = self.saving.clone();

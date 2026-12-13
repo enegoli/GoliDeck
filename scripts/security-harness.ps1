@@ -5,11 +5,14 @@
     Run locked workspace tests, required regression checks and strict Clippy only.
 .PARAMETER RenderSmoke
     Also run the audited executable's offscreen rendering checks in a portable fixture.
+.PARAMETER Deep
+    Include rendering, selected offline Windows integration tests and a fresh portable ZIP.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Full')]
 param(
     [Parameter(ParameterSetName = 'Quick')][switch]$Quick,
-    [Parameter(ParameterSetName = 'Full')][switch]$RenderSmoke
+    [Parameter(ParameterSetName = 'Full')][switch]$RenderSmoke,
+    [Parameter(ParameterSetName = 'Full')][switch]$Deep
 )
 
 $ErrorActionPreference = "Stop"
@@ -67,6 +70,9 @@ try {
             'default_tests_forbid_live_os_probing'
             'workspace_forbids_high_av_risk_and_dangerous_apis'
             'core_test_binary_iat_has_no_high_risk_win32_apis'
+            'huge_finite_coordinates_do_not_panic'
+            'config::tests::failed_atomic_replace_preserves_bytes_and_allows_retry'
+            'config::tests::disjoint_edits_commute_and_repeated_saves_are_idempotent'
             'config::tests::pending_defaults_cannot_replace_a_repair_until_explicitly_resolved'
             'config::tests::simultaneous_dock_and_settings_saves_keep_both_edits'
             'config::tests::same_section_conflict_preserves_disk_and_requires_backup_for_replacement'
@@ -75,6 +81,12 @@ try {
             'config::tests::import_preserves_existing_bytes_and_aborts_if_unreadable'
             'web::resource_tests::favicon_success_after_timeout_retries_only_the_title_after_a_day'
             'web::resource_tests::legacy_icon_cache_does_not_block_titles_or_share_title_failures'
+            'web::resource_tests::slow_metadata_leaves_time_for_icons_within_the_original_deadline'
+            'net::tests::connection_failures_try_distinct_pinned_addresses_in_order'
+            'ipc::tests::nested_preview_restores_the_outer_confirmation'
+            'dock::dragdrop::tests::effects_follow_the_source'
+            'dock::launch::tests::arguments_only_reach_checked_executables'
+            'security::cmd::tests::command_hosts_cannot_receive_dropped_arguments'
             'dock::input::tests::drag_over_does_not_probe_links_or_stacks'
             'dock::launch::tests::missing_stack_folder_is_not_a_drop_target'
             'dock::launch::tests::rejected_drops_warn_but_ordinary_clicks_do_not'
@@ -91,6 +103,21 @@ try {
         Write-Host "Quick checks only: release build, PE audit, render smoke and cargo audit not run."
         $results | Format-Table -AutoSize
         exit 0
+    }
+
+    if ($Deep) {
+        Invoke-Step "Selected offline Windows integration tests" {
+            # Exact names only: no live desktop enumeration, shell launch or network traffic.
+            $windowsTests = @(
+                'images::tests::checks_source_dimensions_before_downscaling'
+                'ipc::tests::preview_requires_the_pending_bytes_and_another_process'
+                'net::winhttp_tests::accepts_pinned_endpoint_before_send'
+                'web::tests::charsets_win32_decode'
+            )
+            $testArgs = @('-p', 'golideck', '--bin', 'GoliDeck', '--features', 'live-os-tests',
+                '--', '--ignored', '--exact') + $windowsTests
+            Invoke-CheckedTests -CargoArgs $testArgs -Required $windowsTests
+        }
     }
 
     Invoke-Step "Release build (GoliDeck.exe)" {
@@ -119,12 +146,18 @@ try {
         }
     }
 
-    if ($RenderSmoke) {
+    if ($RenderSmoke -or $Deep) {
         Invoke-Step "Offscreen portable render smoke" {
             & "$PSScriptRoot/render-smoke.ps1" -Exe $releaseExe
         }
     } else {
         $results += [PSCustomObject]@{ Step = "Render smoke (-RenderSmoke)"; Status = "SKIP"; Seconds = 0 }
+    }
+
+    if ($Deep) {
+        Invoke-Step "Portable ZIP contents and SHA-256" {
+            & "$PSScriptRoot/test-portable.ps1" -Exe $releaseExe
+        }
     }
 
     $hasAudit = $false

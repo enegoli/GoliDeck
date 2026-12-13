@@ -8,8 +8,12 @@
 #   - portable（空ファイル。これにより設定やキャッシュを exe と同じフォルダに保存します）
 #   - LICENSE.txt
 #   - THIRD-PARTY-LICENSES.txt
+[CmdletBinding(DefaultParameterSetName = 'Package')]
 param(
-    [switch]$SkipBuild
+    [Parameter(ParameterSetName = 'Package')][switch]$SkipBuild,
+    # Verification jobs must use a fresh directory, never replace an existing package.
+    [Parameter(Mandatory, ParameterSetName = 'Verify')][string]$OutputDirectory,
+    [Parameter(Mandatory, ParameterSetName = 'Verify')][string]$VerifiedExe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,24 +22,28 @@ $root = Split-Path $PSScriptRoot -Parent
 $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
 
-if (-not $SkipBuild) {
+if (-not $SkipBuild -and !$VerifiedExe) {
     Push-Location $root
     try {
-        cargo build --release
+        cargo build --locked --release
         if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
     } finally { Pop-Location }
 }
 
 $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
-$exePath = Join-Path $targetDir 'release\GoliDeck.exe'
-if (-not (Test-Path $exePath)) { throw "GoliDeck.exe が見つかりません: $exePath" }
+$exePath = if ($VerifiedExe) { $VerifiedExe } else { Join-Path $targetDir 'release\GoliDeck.exe' }
+if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw "GoliDeck.exe が見つかりません: $exePath" }
 
-$out = Join-Path $root 'target\installer'
+$out = if ($OutputDirectory) {
+    (New-Item -ItemType Directory -Path $OutputDirectory).FullName
+} else {
+    Join-Path $root 'target\installer'
+}
 $stage = Join-Path $out 'portable-stage'
 Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $stage -Force | Out-Null
 
-Copy-Item $exePath $stage
+Copy-Item -LiteralPath $exePath -Destination (Join-Path $stage 'GoliDeck.exe')
 New-Item -ItemType File (Join-Path $stage 'portable') -Force | Out-Null
 
 $licensePath = Join-Path $root 'LICENSE'

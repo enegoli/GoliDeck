@@ -147,13 +147,18 @@ cargo test --workspace
 # Development: locked workspace tests, required regression results and strict Clippy
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -Quick
 
-# Release candidate: also build, check PE imports and test offscreen rendering
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -RenderSmoke
+# CI and release candidates: Windows integration, release build, PE check, rendering and ZIP
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -Deep
+
+# Settings soak (requires a local Windows desktop with OpenGL)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/settings-soak.ps1 -Cycles 30
 ```
 
 Missing or ignored required tests fail the run. `-RenderSmoke` compares resting and hovered label states on all four edges in a temporary portable instance. Without flags, the harness includes the release build and PE check but skips rendering. Outside `-Quick`, it also runs `cargo-audit` if installed.
 
-[Windows CI](.github/workflows/quality.yml) runs `-RenderSmoke` for pull requests and pushes to `main`. Interactive behavior still needs separate verification. The [GoliDeck project skill](.cursor/skills/golideck-quality/SKILL.md) documents the workflow and regression scenarios in Japanese.
+[Windows CI](.github/workflows/quality.yml) runs `-Deep` for pull requests and pushes to `main`. This includes `-RenderSmoke` plus four Windows integration tests: WIC, window messaging, WinHTTP setup without sending a request, and text decoding. It builds a temporary portable ZIP without replacing release artifacts and checks its file list, empty marker, license notices and executable SHA-256. Check the actual distribution archive with `scripts/verify-portable.ps1 -Zip <zip> -Exe <verified-exe>`.
+
+The separate settings soak resizes an isolated debug settings window and sends scroll input, checking frame widths, config preservation and clean exit. Growth of more than 128 MiB private memory or 128 handles between warmup and shutdown fails the test. This catches large changes, not all leaks or long-running dock issues. The [GoliDeck project skill](.cursor/skills/golideck-quality/SKILL.md) documents independent review and manual checks in Japanese.
 
 Security & runtime hardening:
 - The C runtime is statically linked (`.cargo\config.toml`) and DLL resolution is restricted to `System32` (`/DEPENDENTLOADFLAG:0x800` in `build.rs`), preventing DLL hijacking from the executable's directory
