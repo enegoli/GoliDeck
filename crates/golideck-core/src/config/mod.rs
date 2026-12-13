@@ -299,15 +299,22 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Parse exactly the text the caller read, including files saved with a UTF-8 BOM.
+    pub fn from_toml(text: &str) -> Result<Self, String> {
+        let text = text.trim_start_matches('\u{feff}');
+        if text.lines().all(|line| {
+            let line = line.trim();
+            line.is_empty() || line.starts_with('#')
+        }) {
+            return Err("empty configuration".into());
+        }
+        toml::from_str::<Self>(text).map(Self::sanitized).map_err(|e| e.to_string())
+    }
+
     /// Loads a config file from `path`. Returns `Ok(None)` if it does not exist yet.
     pub fn load_from(path: &Path) -> Result<Option<Config>, String> {
         match std::fs::read_to_string(path) {
-            Ok(text) => {
-                let text = text.trim_start_matches('\u{feff}');
-                toml::from_str::<Config>(text)
-                    .map(|c| Some(c.sanitized()))
-                    .map_err(|e| format!("{}: {e}", path.display()))
-            }
+            Ok(text) => Self::from_toml(&text).map(Some).map_err(|e| format!("{}: {e}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
@@ -429,10 +436,17 @@ mod tests {
 
     #[test]
     fn partial_config_uses_defaults() {
-        let c: Config = toml::from_str("[icons]\nsize = 64\n").unwrap();
+        let c = Config::from_toml("\u{feff}[icons]\nsize = 64\n").unwrap();
         assert_eq!(c.icons.size, 64);
         assert_eq!(c.icons.zoom_size, IconConfig::default().zoom_size);
         assert!(!c.items.is_empty());
+    }
+
+    #[test]
+    fn empty_files_are_not_default_configurations() {
+        for text in ["", "  \r\n", "\u{feff}", " # no configuration\n"] {
+            assert!(Config::from_toml(text).is_err());
+        }
     }
 
     #[test]

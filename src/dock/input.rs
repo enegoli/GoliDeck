@@ -1,6 +1,7 @@
 //! Mouse interaction, internal reordering drag, OLE external drag & drop, and item creation.
 
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use windows::Win32::Foundation::LPARAM;
@@ -13,6 +14,51 @@ use super::frame_layout::{ScrollDir, ScrollHold};
 use super::state::{Action, Dock, Drag, DropAt, ExtDrag, Ghost, Press, SlotRef};
 use super::{dragdrop, key_down, launch, lparam_point};
 use crate::config::{ClickEffect, Item, ItemKind};
+
+impl ExtDrag {
+    // Only ordinary shortcuts need classification. Results expire with this drag.
+    fn probe_folder(&mut self, path: String) -> Option<bool> {
+        let result = self.folder_probes.entry(path).or_insert_with_key(|path| {
+            let result = Arc::new(OnceLock::new());
+            let worker = Arc::clone(&result);
+            let path = path.clone();
+            let spawned = std::thread::Builder::new().spawn(move || {
+                let _ = worker.set(Path::new(&path).is_dir());
+            });
+            if spawned.is_err() {
+                let _ = result.set(false);
+            }
+            result
+        });
+        result.get().copied()
+    }
+}
+
+/// None means a folder probe is pending: don't accidentally insert the files
+/// as new dock items while the pointer is over the destination.
+fn accepts_drop(
+    item: &Item,
+    all_files: bool,
+    all_files_or_urls: bool,
+    probe: impl FnOnce(String) -> Option<bool>,
+) -> Option<bool> {
+    if item.kind == ItemKind::Group || (all_files_or_urls && launch::accepts_files(item)) {
+        return Some(true);
+    }
+    if !all_files {
+        return Some(false);
+    }
+    if item.kind == ItemKind::RecycleBin {
+        return Some(true);
+    }
+    let Some(folder) = launch::folder_candidate(item) else {
+        return Some(false);
+    };
+    if item.is_folder_stack() {
+        return Some(true);
+    }
+    probe(folder)
+}
 
 impl Dock {
     fn can_edit(&self) -> bool {
@@ -250,7 +296,7 @@ impl Dock {
         });
     }
 
-    fn drop_location(&self, along: f32, cross: f32) -> DropAt {
+    fn drop_location(&mut self, along: f32, cross: f32) -> DropAt {
         let l = &self.layout;
         let in_dock = along >= l.bg_a0 - self.geom.size * 0.5
             && along <= l.bg_a1 + self.geom.size * 0.5
@@ -275,14 +321,9 @@ impl Dock {
             .iter()
             .filter(|r| matches!(r, SlotRef::Item(_)))
             .count();
-        let (any, all_files, all_files_or_urls) = match &self.ext_drag {
-            Some(e) => (
-                !e.data.is_empty(),
-                e.data.iter().all(|d| d.is_file()),
-                e.data.iter().all(|d| d.is_file() || d.is_url()),
-            ),
-            None => (false, false, false),
-        };
+        let Some(drag) = &mut self.ext_drag else { return DropAt::None };
+        let all_files = drag.data.iter().all(|d| d.is_file());
+        let all_files_or_urls = drag.data.iter().all(|d| d.is_file() || d.is_url());
         match l.order[si] {
             SlotRef::Gap | SlotRef::Ghost(_) => {
                 if locked {
@@ -293,18 +334,17 @@ impl Dock {
             }
             SlotRef::Item(idx) => {
                 let item = &self.cfg.items[idx];
-                let accepts = any
-                    && (item.kind == ItemKind::Group
-                        || (all_files
-                            && (item.kind == ItemKind::RecycleBin
-                                || launch::folder_candidate(item)))
-                        || (all_files_or_urls && launch::accepts_files(item)));
                 let slot = &l.slots[si];
                 let t = (along - slot.start) / slot.len.max(1.0);
                 let middle = (0.25..=0.75).contains(&t) || !item.kind.is_divider() && locked;
-                if accepts && (middle || locked) {
-                    DropAt::Onto(idx)
-                } else if locked || (middle && item.is_folder_stack() && all_files) {
+                if !drag.data.is_empty() && (middle || locked) {
+                    match accepts_drop(item, all_files, all_files_or_urls, |path| drag.probe_folder(path)) {
+                        Some(true) => return DropAt::Onto(idx),
+                        None => return DropAt::None,
+                        Some(false) => {}
+                    }
+                }
+                if locked || (middle && item.is_folder_stack() && all_files) {
                     DropAt::None
                 } else if t < 0.5 {
                     DropAt::Insert(items_before)
@@ -325,7 +365,7 @@ impl Dock {
                     DROPEFFECT_MOVE
                 } else if item.kind == ItemKind::Group {
                     DROPEFFECT_LINK
-                } else if keys & 0x4 != 0 && launch::folder_candidate(item) {
+                } else if keys & 0x4 != 0 && launch::folder_candidate(item).is_some() {
                     DROPEFFECT_MOVE
                 } else {
                     DROPEFFECT_COPY
@@ -370,6 +410,7 @@ impl dragdrop::DropHandler for Dock {
             data,
             at: DropAt::None,
             keys,
+            folder_probes: Default::default(),
         });
         self.update_ext_drag(x, y, keys)
     }
@@ -403,18 +444,20 @@ impl dragdrop::DropHandler for Dock {
             }
             DropAt::Onto(i) => {
                 let item = self.cfg.items[i].clone();
-                self.start_effect(i);
-                let files = e.files();
                 if item.kind == ItemKind::Group {
+                    self.start_effect(i);
                     self.drop_into_group(i, &e.data);
                 } else if item.kind == ItemKind::RecycleBin {
-                    launch::recycle(files);
+                    self.start_effect(i);
+                    launch::recycle(e.files());
                     return DROPEFFECT_NONE;
-                } else if let Some(folder) = launch::folder_target(&item) {
+                } else if let Some(folder) = launch::folder_candidate(&item) {
+                    // Folder and launch validation run asynchronously. Starting
+                    // an effect here would signal success even for refused drops.
                     if effect == DROPEFFECT_MOVE {
-                        launch::move_into(files, folder);
+                        launch::move_into(e.files(), folder);
                     } else {
-                        launch::copy_into(files, folder);
+                        launch::copy_into(e.files(), folder);
                     }
                     // The dock performs the operation. The source must not delete anything.
                     return DROPEFFECT_NONE;
@@ -510,5 +553,33 @@ pub fn item_from_path(p: &str) -> Item {
         title,
         target: p.to_string(),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_over_does_not_probe_links_or_stacks() {
+        let no_probe = |_| panic!("must defer verification until drop");
+        let link = Item::shortcut("Editor", r"\\server\share\editor.LNK");
+        assert_eq!(accepts_drop(&link, true, true, no_probe), Some(true));
+        assert_eq!(accepts_drop(&link, false, true, no_probe), Some(true));
+        assert_eq!(launch::folder_candidate(&link), None);
+        let stack = Item::stack("Unavailable", r"\\server\share\missing");
+        assert_eq!(accepts_drop(&stack, true, true, no_probe), Some(true));
+        assert_eq!(accepts_drop(&stack, false, true, no_probe), Some(false));
+        let empty = Item::stack("Empty", "");
+        assert_eq!(accepts_drop(&empty, true, true, no_probe), Some(false));
+    }
+
+    #[test]
+    fn plain_shortcuts_wait_for_folder_classification() {
+        let item = Item::shortcut("Folder", r"C:\Folder");
+        for result in [None, Some(true), Some(false)] {
+            assert_eq!(accepts_drop(&item, true, true, |_| result), result);
+        }
+        assert_eq!(accepts_drop(&item, false, true, |_| panic!()), Some(false));
     }
 }

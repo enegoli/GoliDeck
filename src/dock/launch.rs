@@ -20,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::config::{Item, ItemKind, RunMode};
+use crate::i18n::tr;
 use crate::util::{expand_env, explorer_exe, quote_arg, wide, wide_multi};
 
 struct ComGuard;
@@ -38,6 +39,45 @@ impl Drop for ComGuard {
 }
 
 type LaunchCommand = (String, String, String);
+
+#[derive(Debug, PartialEq)]
+enum Refusal {
+    InvalidLaunch,
+    UnsupportedDrop,
+    FolderUnavailable,
+}
+
+impl Refusal {
+    /// Called only on a worker, never inside the dock's OLE drop callback.
+    fn report(self) {
+        let (reason, message) = match self {
+            Self::InvalidLaunch => {
+                crate::util::log("launch refused: invalid or unsupported target or shortcut destination");
+                return;
+            }
+            Self::UnsupportedDrop => (
+                "unsupported or unresolved shortcut destination",
+                tr(
+                    "Cannot drop here. Use a shortcut directly to a supported .exe or .com file.",
+                    "ドロップできません。対応する .exe または .com を直接指すショートカットが必要です。",
+                ),
+            ),
+            Self::FolderUnavailable => (
+                "destination folder unavailable",
+                tr(
+                    "Cannot access the destination folder. Check that it still exists.",
+                    "ドロップ先のフォルダにアクセスできません。フォルダがあるか確認してください。",
+                ),
+            ),
+        };
+        crate::util::log(&format!("drop refused: {reason}"));
+        rfd::MessageDialog::new()
+            .set_title("GoliDeck")
+            .set_level(rfd::MessageLevel::Warning)
+            .set_description(message)
+            .show();
+    }
+}
 
 /// Accept a quoted path or a bare app name, but validate the exact file we will launch.
 pub fn browser_program(value: &str) -> Option<String> {
@@ -282,6 +322,14 @@ fn apps_folder_launch_id(item: &Item, extra_files: &[String]) -> Option<(String,
     Some((id.to_string(), args))
 }
 
+fn prepare_launch(item: &Item, extra_files: &[String]) -> Result<LaunchCommand, Refusal> {
+    command_for(item, extra_files).ok_or(if extra_files.is_empty() {
+        Refusal::InvalidLaunch
+    } else {
+        Refusal::UnsupportedDrop
+    })
+}
+
 /// Launches an item (optionally passing dropped files to it).
 pub fn launch(item: &Item, extra_files: Vec<String>) {
     let item = item.clone();
@@ -295,9 +343,12 @@ pub fn launch(item: &Item, extra_files: Vec<String>) {
     }
     std::thread::spawn(move || {
         let _com = ComGuard::new();
-        let Some((file, params, dir)) = command_for(&item, &extra_files) else {
-            crate::util::log("launch refused: invalid or unsupported target or shortcut destination");
-            return;
+        let (file, params, dir) = match prepare_launch(&item, &extra_files) {
+            Ok(command) => command,
+            Err(reason) => {
+                reason.report();
+                return;
+            }
         };
         let verb = runs_elevated(&item, &file).then_some("runas");
         if let Some((aumid, app_args)) = apps_folder_launch_id(&item, &extra_files)
@@ -325,6 +376,13 @@ pub fn open_path(path: &str) {
     });
 }
 
+fn check_drop_folder(folder: &str) -> Result<(), Refusal> {
+    if folder.is_empty() || folder.contains('\0') || !Path::new(folder).is_dir() {
+        return Err(Refusal::FolderUnavailable);
+    }
+    Ok(())
+}
+
 fn file_op(func: u32, files: Vec<String>, to: Option<String>) {
     let files: Vec<String> = files
         .into_iter()
@@ -333,10 +391,6 @@ fn file_op(func: u32, files: Vec<String>, to: Option<String>) {
     if files.is_empty() {
         return;
     }
-    if let Some(ref t) = to
-        && (t.is_empty() || t.contains('\0')) {
-            return;
-        }
     std::thread::spawn(move || {
         let _com = ComGuard::new();
         let from = wide_multi(&files);
@@ -352,7 +406,8 @@ fn file_op(func: u32, files: Vec<String>, to: Option<String>) {
             fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMMKDIR.0) as u16,
             ..Default::default()
         };
-        if let Some(folder) = &to && !Path::new(folder).is_dir() {
+        if let Some(folder) = &to && let Err(reason) = check_drop_folder(folder) {
+            reason.report();
             return;
         }
         let r = unsafe { SHFileOperationW(&mut op) };
@@ -403,26 +458,21 @@ pub fn recycle(files: Vec<String>) {
     file_op(FO_DELETE, files, None);
 }
 
-/// Drag-over runs for every mouse move. Defer probing folder stacks (including
-/// network shares) until drop; shortcuts still need to be classified.
-pub fn folder_candidate(item: &Item) -> bool {
-    if item.is_folder_stack() {
-        !item.target.trim().is_empty()
-    } else {
-        folder_target(item).is_some()
-    }
-}
-
-/// Target folder of an item if it points to a directory.
-pub fn folder_target(item: &Item) -> Option<String> {
-    if item.kind != ItemKind::Shortcut && !item.is_folder_stack() {
+/// A possible folder, not proof of one. Never probe a path or follow a link
+/// here: this runs on the UI thread during drag-over.
+pub(super) fn folder_candidate(item: &Item) -> Option<String> {
+    if !item.is_folder_stack() && (item.kind != ItemKind::Shortcut || accepts_files(item)) {
         return None;
     }
     let t = expand_env(item.target.trim());
-    if !t.is_empty() && Path::new(&t).is_dir() {
-        Some(t)
-    } else {
+    if t.is_empty()
+        || t.contains('\0')
+        || t.starts_with("::")
+        || t.to_ascii_lowercase().starts_with("shell:")
+    {
         None
+    } else {
+        Some(t)
     }
 }
 
@@ -473,11 +523,22 @@ mod tests {
     #[test]
     fn missing_stack_folder_is_not_a_drop_target() {
         let stack = Item::stack("Missing", "");
-        assert!(!folder_candidate(&stack));
-        assert_eq!(folder_target(&stack), None);
-        let stack = Item::stack("Not a folder", file!());
-        assert!(folder_candidate(&stack));
-        assert_eq!(folder_target(&stack), None);
+        assert_eq!(folder_candidate(&stack), None);
+        for target in [file!(), concat!(file!(), "\\missing")] {
+            let stack = Item::stack("Unavailable", target);
+            let folder = folder_candidate(&stack).expect("defer verification until drop");
+            assert_eq!(check_drop_folder(&folder), Err(Refusal::FolderUnavailable));
+        }
+        assert_eq!(check_drop_folder(".\0ignored"), Err(Refusal::FolderUnavailable));
+        assert_eq!(check_drop_folder("."), Ok(()));
+    }
+
+    #[test]
+    fn rejected_drops_warn_but_ordinary_clicks_do_not() {
+        let item = Item::shortcut("Script", "app.bat");
+        assert_eq!(prepare_launch(&item, &["doc.txt".into()]), Err(Refusal::UnsupportedDrop));
+        assert_eq!(prepare_launch(&item, &[]).unwrap().0, "app.bat");
+        assert_eq!(prepare_launch(&Item::shortcut("Empty", ""), &[]), Err(Refusal::InvalidLaunch));
     }
 
     #[test]
@@ -488,7 +549,10 @@ mod tests {
             })
         };
         assert!(command(None).is_none());
-        for path in ["app.bat", "app.CMD", "cmd.exe", "powershell.exe", "other.lnk", ""] {
+        for path in [
+            "app.bat", "app.CMD", "cmd.exe", "powershell.exe", "other.lnk", "",
+            r"shell:AppsFolder\Example!App", r"C:\Folder",
+        ] {
             assert!(command(Some(path)).is_none());
         }
         assert_eq!(

@@ -51,7 +51,7 @@ pub(crate) use self::gfx::Bmp;
 pub use self::input::{item_from_dropped, item_from_path};
 pub(crate) use self::state::{Action, Dock, DropAt, IconRes, SlotRef};
 
-use crate::config::{Config, Item, Layering};
+use crate::config::{Config, ConfigFile, Item, Layering, SaveError};
 
 pub(crate) const TIMER_POLL: usize = 1;
 pub(crate) const TIMER_FULLSCREEN: usize = 2;
@@ -62,6 +62,7 @@ pub(crate) const TIMER_RELAYOUT: usize = 5;
 pub(crate) const TIMER_SETTINGS: usize = 6;
 /// Debounces folder change notifications (skins, folder stacks).
 pub(crate) const TIMER_WATCH: usize = 7;
+pub(crate) const TIMER_WEB_RETRY: usize = 8;
 pub(crate) const HOTKEY_TOGGLE: i32 = 1;
 pub(crate) const WM_APP_FS_EVENT: u32 = WM_APP + 1;
 /// A page title / site icon was fetched and queued in `WEB_DONE_QUEUE`.
@@ -90,8 +91,8 @@ pub(crate) fn init_process() {
 }
 
 /// Loads the config; on first start imports RocketDock's settings if available.
-pub fn load_or_create_config() -> Config {
-    match crate::config::load_config() {
+pub fn load_or_create_config(file: &mut ConfigFile) -> Config {
+    match file.load(false) {
         Ok(Some(c)) => {
             crate::i18n::apply(c.settings.language);
             c
@@ -114,9 +115,15 @@ pub fn load_or_create_config() -> Config {
             } else {
                 Config::default()
             };
-            if let Err(e) = crate::config::save_config(&cfg) {
-                crate::util::log(&format!("saving config failed: {e}"));
-            }
+            let cfg = match file.save(&cfg, &cfg) {
+                Ok(saved) => saved,
+                // The other process created the file during first-run import.
+                Err(SaveError::Conflict) => file.load(false).ok().flatten().unwrap_or(cfg),
+                Err(SaveError::Io(e)) => {
+                    crate::util::log(&format!("saving config failed: {e}"));
+                    cfg
+                }
+            };
             crate::i18n::apply(cfg.settings.language);
             cfg
         }
@@ -205,7 +212,8 @@ pub fn run() {
             return;
         }
     }
-    let cfg = load_or_create_config();
+    let mut file = ConfigFile::new();
+    let cfg = load_or_create_config(&mut file);
     if let Err(e) = register_class() {
         crate::util::log(&format!("register class: {e}"));
         return;
@@ -218,7 +226,7 @@ pub fn run() {
         }
     };
     DOCK_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
-    let mut dock = match Dock::new(hwnd, cfg, false) {
+    let mut dock = match Dock::new(hwnd, cfg, file, false) {
         Ok(d) => d,
         Err(e) => {
             crate::util::log(&format!("init failed: {e}"));
@@ -522,7 +530,17 @@ impl Dock {
                         let _ = KillTimer(Some(self.hwnd), TIMER_FS_DEBOUNCE);
                         self.check_fullscreen();
                     },
-                    TIMER_RECYCLE => self.check_recycle(),
+                    TIMER_RECYCLE => {
+                        self.check_recycle();
+                        if self.config_file.blocked()
+                            && let Ok(Some(c)) = self.config_file.load(false)
+                        {
+                            self.apply_config(c);
+                            self.fetch_web_info();
+                            self.frame();
+                        }
+                    }
+                    TIMER_WEB_RETRY => self.fetch_web_info(),
                     TIMER_RELAYOUT => unsafe {
                         let _ = KillTimer(Some(self.hwnd), TIMER_RELAYOUT);
                         self.relayout();
@@ -665,7 +683,7 @@ impl Dock {
             if wp.0 == crate::ipc::RELOAD_SKIN {
                 self.reload_skin();
             }
-            match crate::config::load_config() {
+            match self.config_file.load(false) {
                 Ok(Some(c)) => {
                     self.apply_config(c);
                     self.fetch_web_info();

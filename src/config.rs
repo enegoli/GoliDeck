@@ -1,65 +1,183 @@
 //! Application configuration re-exported from `golideck-core`, plus helpers bound
 //! to the runtime [`crate::paths::config_path`].
 
+use std::fs::{self, File};
 use std::io;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 pub use golideck_core::config::*;
-use golideck_core::fs_util::{backup_before_import, backup_unreadable_config};
+use golideck_core::fs_util::{backup_before_import, backup_unreadable_config, write_atomic};
 
-// For the UI only. A previous load (successful or not) cannot tell us whether
-// it is safe to overwrite the file now.
-static SAVE_BLOCKED: AtomicBool = AtomicBool::new(false);
-
-pub fn save_blocked() -> bool {
-    SAVE_BLOCKED.load(Ordering::Acquire)
+enum Origin {
+    Missing,
+    Unreadable,
+    Loaded(String),
 }
 
-/// Loads `config.toml` from the active data directory, returning `Ok(None)` if absent.
+/// Each window owns its own snapshot. Receiving a preview never advances it.
+pub struct ConfigFile {
+    path: PathBuf,
+    origin: Origin,
+}
+
+#[derive(Debug)]
+pub enum SaveError {
+    Conflict,
+    Io(io::Error),
+}
+
+impl From<io::Error> for SaveError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+// Lock a stable sibling, not the file replaced by the atomic rename. Windows
+// releases the exclusive handle even on process exit. Bound waits on the UI thread.
+fn writer_lock(path: &Path) -> io::Result<File> {
+    let lock = path.with_added_extension("lock");
+    let start = Instant::now();
+    loop {
+        match File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(&lock)
+        {
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32)
+                    && start.elapsed() < Duration::from_millis(250) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Only apply the sections changed by this operation. In the dock `base` is
+/// what the user saw, possibly a live preview, NOT what should be persisted.
+fn merge(base: &Config, edit: &Config, disk: Config) -> Result<Config, SaveError> {
+    fn section<T: Clone + PartialEq>(base: &T, edit: &T, disk: T) -> Result<T, SaveError> {
+        if edit == base || edit == &disk {
+            Ok(disk)
+        } else if base == &disk {
+            Ok(edit.clone())
+        } else {
+            Err(SaveError::Conflict)
+        }
+    }
+    Ok(Config {
+        position: section(&base.position, &edit.position, disk.position)?,
+        icons: section(&base.icons, &edit.icons, disk.icons)?,
+        style: section(&base.style, &edit.style, disk.style)?,
+        glass: section(&base.glass, &edit.glass, disk.glass)?,
+        effects: section(&base.effects, &edit.effects, disk.effects)?,
+        behavior: section(&base.behavior, &edit.behavior, disk.behavior)?,
+        settings: section(&base.settings, &edit.settings, disk.settings)?,
+        icon_style: section(&base.icon_style, &edit.icon_style, disk.icon_style)?,
+        items: section(&base.items, &edit.items, disk.items)?,
+    })
+}
+
+impl ConfigFile {
+    pub fn new() -> Self {
+        Self {
+            path: crate::paths::config_path(),
+            origin: Origin::Missing,
+        }
+    }
+
+    pub fn blocked(&self) -> bool {
+        matches!(self.origin, Origin::Unreadable)
+    }
+
+    fn read(&mut self) -> io::Result<Option<String>> {
+        match fs::read_to_string(&self.path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => {
+                self.origin = Origin::Unreadable;
+                Err(e)
+            }
+        }
+    }
+
+    fn parse(&mut self, text: &str) -> io::Result<Config> {
+        Config::from_toml(text).map_err(|e| {
+            self.origin = Origin::Unreadable;
+            io::Error::new(io::ErrorKind::InvalidData, e)
+        })
+    }
+
+    /// A poll compares the actual file, even on volumes with coarse timestamps.
+    pub fn load(&mut self, only_changed: bool) -> io::Result<Option<Config>> {
+        let Some(text) = self.read()? else {
+            self.origin = Origin::Missing;
+            return Ok(None);
+        };
+        if only_changed && matches!(&self.origin, Origin::Loaded(old) if *old == text) {
+            return Ok(None);
+        }
+        let cfg = self.parse(&text)?;
+        self.origin = Origin::Loaded(text);
+        Ok(Some(cfg))
+    }
+
+    fn write(&mut self, cfg: &Config) -> io::Result<()> {
+        let text = toml::to_string_pretty(cfg).map_err(io::Error::other)?;
+        write_atomic(&self.path, text.as_bytes())?;
+        self.origin = Origin::Loaded(text);
+        Ok(())
+    }
+
+    pub fn save(&mut self, base: &Config, edit: &Config) -> Result<Config, SaveError> {
+        let _lock = writer_lock(&self.path)?;
+        let merged = match self.read()? {
+            Some(text) => {
+                let disk = self.parse(&text)?;
+                // A successful probe is NOT a reload. Defaults have no common
+                // ancestor with a repaired file, even if some fields happen to match.
+                if !matches!(self.origin, Origin::Loaded(_)) {
+                    return Err(SaveError::Conflict);
+                }
+                merge(base, edit, disk)?
+            }
+            None => edit.clone(),
+        };
+        self.write(&merged)?;
+        Ok(merged)
+    }
+
+    /// Explicit replacement only: import or a confirmed conflict resolution.
+    pub fn replace(&mut self, cfg: &Config) -> io::Result<Option<PathBuf>> {
+        let _lock = writer_lock(&self.path)?;
+        let backup = backup_before_import(&self.path)?;
+        self.write(cfg)?;
+        Ok(backup)
+    }
+}
+
 pub fn load_config() -> Result<Option<Config>, String> {
-    load_config_at(&crate::paths::config_path())
-}
-
-fn load_config_at(path: &Path) -> Result<Option<Config>, String> {
-    let result = Config::load_from(path);
-    SAVE_BLOCKED.store(result.is_err(), Ordering::Release);
-    result
+    Config::load_from(&crate::paths::config_path())
 }
 
 pub fn preserve_failed_config() -> io::Result<PathBuf> {
     backup_unreadable_config(&crate::paths::config_path())
 }
 
-/// Atomically writes `cfg` to `config.toml` in the active data directory.
-pub fn save_config(cfg: &Config) -> io::Result<()> {
-    save_config_at(&crate::paths::config_path(), cfg)
-}
-
-fn save_config_at(path: &Path, cfg: &Config) -> io::Result<()> {
-    // Also catches damage before the next settings poll. Never replace pending
-    // edits with the reloaded config; only check that it is readable or absent.
-    load_config_at(path).map_err(|_| io::Error::other("cannot read config.toml; saving paused"))?;
-    cfg.save_to(path)
-}
-
-/// Explicit replacement only (CLI or confirmed in the settings window).
 pub fn save_imported_config(cfg: &Config) -> io::Result<Option<PathBuf>> {
-    let backup = save_imported_at(&crate::paths::config_path(), cfg)?;
-    SAVE_BLOCKED.store(false, Ordering::Release);
-    Ok(backup)
-}
-
-fn save_imported_at(path: &Path, cfg: &Config) -> io::Result<Option<PathBuf>> {
-    let backup = backup_before_import(path)?;
-    cfg.save_to(path)?;
-    Ok(backup)
+    ConfigFile::new().replace(cfg)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::{Arc, Barrier};
 
     use windows::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
 
@@ -72,31 +190,133 @@ mod tests {
         dir.join("config.toml")
     }
 
+    fn file_at(path: &Path) -> ConfigFile {
+        ConfigFile {
+            path: path.to_owned(),
+            origin: Origin::Missing,
+        }
+    }
+
     #[test]
-    fn pending_edits_survive_a_failed_reload_until_repair_or_removal() {
+    fn pending_defaults_cannot_replace_a_repair_until_explicitly_resolved() {
         let path = test_path("save-retry");
-        let mut edited = Config::default();
+        let mut file = file_at(&path);
+        let base = Config::default();
+        let mut edited = base.clone();
         edited.icons.size = 51;
         fs::write(&path, b"invalid = [").unwrap();
-        assert!(load_config_at(&path).is_err());
-        assert!(save_blocked());
+        assert!(file.load(false).is_err());
+        assert!(file.blocked());
         backup_unreadable_config(&path).unwrap();
-        assert!(save_config_at(&path, &edited).is_err());
+        assert!(file.save(&base, &edited).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"invalid = [");
 
-        Config::default().save_to(&path).unwrap();
-        save_config_at(&path, &edited).unwrap();
-        assert!(!save_blocked());
-        assert_eq!(Config::load_from(&path).unwrap().unwrap().icons.size, 51);
+        let repaired = b"# repaired\nitems = []\n";
+        fs::write(&path, repaired).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                file.save(&base, &edited),
+                Err(SaveError::Conflict)
+            ));
+            assert!(file.blocked());
+            assert_eq!(fs::read(&path).unwrap(), repaired);
+        }
+        let restored = file.load(true).unwrap().unwrap();
+        assert!(!file.blocked());
+        assert!(restored.items.is_empty());
+        let mut new_edit = restored.clone();
+        new_edit.icons.size = 52;
+        file.save(&restored, &new_edit).unwrap();
+        assert_eq!(Config::load_from(&path).unwrap().unwrap(), new_edit);
 
         // No intervening reload: a hand edit can race the periodic check.
         fs::write(&path, b"\xff").unwrap();
-        assert!(save_config_at(&path, &edited).is_err());
+        assert!(file.save(&new_edit, &edited).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"\xff");
         fs::remove_file(&path).unwrap();
-        save_config_at(&path, &edited).unwrap();
-        assert!(!save_blocked());
+        file.save(&new_edit, &edited).unwrap();
+        assert!(!file.blocked());
         assert_eq!(Config::load_from(&path).unwrap().unwrap().icons.size, 51);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn simultaneous_dock_and_settings_saves_keep_both_edits() {
+        let path = test_path("concurrent-save");
+        let base = Config::default();
+        base.save_to(&path).unwrap();
+        let mut dock = base.clone();
+        dock.items.swap(0, 1);
+        let mut settings = base.clone();
+        settings.icons.size = 61;
+        let ready = Arc::new(Barrier::new(2));
+        std::thread::scope(|s| {
+            for edit in [&dock, &settings] {
+                let mut file = file_at(&path);
+                let ready = ready.clone();
+                s.spawn(move || {
+                    let base = file.load(false).unwrap().unwrap();
+                    ready.wait();
+                    file.save(&base, edit).unwrap();
+                });
+            }
+        });
+        settings.items = dock.items;
+        assert_eq!(Config::load_from(&path).unwrap().unwrap(), settings);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn dock_does_not_commit_a_preview_and_settings_keep_a_fetched_title() {
+        let path = test_path("preview");
+        let mut base = Config::default();
+        base.items.push(Item::web("", "https://example.org/"));
+        base.save_to(&path).unwrap();
+        let mut dock = file_at(&path);
+        let mut settings = file_at(&path);
+        let mut preview = dock.load(false).unwrap().unwrap();
+        let saved = settings.load(false).unwrap().unwrap();
+        preview.icons.size = 65;
+        let mut titled = preview.clone();
+        titled.items.last_mut().unwrap().title = "Example".into();
+        let committed = dock.save(&preview, &titled).unwrap();
+        assert_eq!(committed.icons, base.icons);
+        // The slider was moved back before settings saved a different edit.
+        let mut edited = saved.clone();
+        edited.behavior.auto_hide = true;
+        let merged = settings.save(&saved, &edited).unwrap();
+        assert_eq!(merged.items, titled.items);
+        assert_eq!(merged.icons, base.icons);
+        assert!(merged.behavior.auto_hide);
+        assert_eq!(dock.load(true).unwrap(), Some(merged));
+        assert_eq!(dock.load(true).unwrap(), None);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn same_section_conflict_preserves_disk_and_requires_backup_for_replacement() {
+        let path = test_path("save-conflict");
+        Config::default().save_to(&path).unwrap();
+        let mut file = file_at(&path);
+        let base = file.load(false).unwrap().unwrap();
+        let mut edit = base.clone();
+        edit.items.swap(0, 1);
+        let original = fs::metadata(&path).unwrap().modified().unwrap();
+        let other = b"items = []\n";
+        fs::write(&path, other).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(original)
+            .unwrap();
+        assert!(matches!(file.save(&base, &edit), Err(SaveError::Conflict)));
+        assert_eq!(fs::read(&path).unwrap(), other);
+        assert_eq!(
+            fs::read(file.replace(&edit).unwrap().unwrap()).unwrap(),
+            other
+        );
+        assert_eq!(Config::load_from(&path).unwrap().unwrap(), edit);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -104,12 +324,13 @@ mod tests {
     fn import_preserves_existing_bytes_and_aborts_if_unreadable() {
         let path = test_path("import-backup");
         let cfg = Config::default();
-        assert_eq!(save_imported_at(&path, &cfg).unwrap(), None);
+        let mut file = file_at(&path);
+        assert_eq!(file.replace(&cfg).unwrap(), None);
         let original = fs::read(&path).unwrap();
-        let first = save_imported_at(&path, &cfg).unwrap().unwrap();
+        let first = file.replace(&cfg).unwrap().unwrap();
         assert_eq!(first, path.with_added_extension("bak"));
         fs::write(&path, b"\xff").unwrap();
-        let second = save_imported_at(&path, &cfg).unwrap().unwrap();
+        let second = file.replace(&cfg).unwrap().unwrap();
         assert_eq!(second, path.with_added_extension("bak.1"));
         assert_eq!(fs::read(first).unwrap(), original);
         assert_eq!(fs::read(second).unwrap(), b"\xff");
@@ -122,7 +343,7 @@ mod tests {
             .share_mode(FILE_SHARE_DELETE.0)
             .open(&path)
             .unwrap();
-        assert!(save_imported_at(&path, &cfg).is_err());
+        assert!(file.replace(&cfg).is_err());
         drop(lock);
         assert_eq!(fs::read(&path).unwrap(), b"locked");
         fs::remove_dir_all(path.parent().unwrap()).unwrap();

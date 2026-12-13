@@ -15,7 +15,7 @@ mod thumbs;
 mod ui;
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{Color32, RichText, Vec2};
@@ -82,6 +82,7 @@ const TWO_COLUMNS_MAX: f32 = 1600.0;
 pub(crate) enum Confirm {
     Import,
     Discard,
+    Conflict,
     ResetAll,
     ResetPage(Page),
 }
@@ -110,7 +111,7 @@ pub(crate) struct SettingsApp {
     pub cfg: Config,
     saved: Config,
     changed_at: Option<Instant>,
-    file_mtime: Option<SystemTime>,
+    config_file: ConfigFile,
     last_file_check: Instant,
     /// Last configuration sent to the dock as a live preview.
     previewed: Config,
@@ -162,10 +163,6 @@ pub(crate) struct SettingsApp {
     script: Option<script::Script>,
 }
 
-fn mtime() -> Option<SystemTime> {
-    std::fs::metadata(crate::paths::config_path()).and_then(|m| m.modified()).ok()
-}
-
 /// Picks an image or icon file; paths inside the data folder are kept relative, so the
 /// configuration stays portable.
 pub(crate) fn pick_icon_file() -> Option<String> {
@@ -190,6 +187,7 @@ pub(crate) fn pick_icon_file() -> Option<String> {
 impl SettingsApp {
     fn new(
         cfg: Config,
+        config_file: ConfigFile,
         item: Option<usize>,
         new: Option<(ItemKind, usize)>,
         page: Option<&str>,
@@ -203,7 +201,7 @@ impl SettingsApp {
             preview_at: Instant::now(),
             cfg,
             changed_at: None,
-            file_mtime: mtime(),
+            config_file,
             last_file_check: Instant::now(),
             page: page.and_then(Page::from_arg).unwrap_or(Page::Items),
             col_w: ONE_COLUMN_MAX,
@@ -291,9 +289,9 @@ impl SettingsApp {
 
     fn mark_saved(&mut self) {
         self.saved = self.cfg.clone();
-        self.file_mtime = mtime();
+        self.previewed = self.cfg.clone();
         self.changed_at = None;
-        if self.confirm == Some(Confirm::Discard) {
+        if matches!(self.confirm, Some(Confirm::Discard | Confirm::Conflict)) {
             self.confirm = None;
         }
         if !self.isolated {
@@ -301,10 +299,39 @@ impl SettingsApp {
         }
     }
 
+    fn accept_file(&mut self, cfg: Config) {
+        if self.cfg.items != cfg.items {
+            self.selected = self.selected.filter(|&i| i < cfg.items.len()).or_else(|| cfg.items.len().checked_sub(1));
+            self.selected_child = None;
+            self.icon_picker = None;
+        }
+        self.cfg = cfg;
+        self.mark_saved();
+    }
+
+    fn save_pending(&mut self) -> Result<(), SaveError> {
+        let edit = self.cfg.clone().sanitized();
+        let saved = self.config_file.save(&self.saved.clone().sanitized(), &edit)?;
+        if saved == edit {
+            // Keep partially edited fields (e.g. a stack with no folder yet) intact.
+            self.mark_saved();
+        } else {
+            self.accept_file(saved);
+        }
+        Ok(())
+    }
+
     /// Live preview in the dock (at most ~30 times a second), saving a moment after the
     /// last change, and picking up changes made elsewhere (drag & drop in the dock).
     fn sync(&mut self, ctx: &egui::Context) {
-        if self.cfg != self.previewed {
+        let closing = !self.isolated && ctx.input(|i| i.viewport().close_requested());
+        if self.confirm == Some(Confirm::Conflict) {
+            if closing {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            return;
+        }
+        if self.cfg != self.previewed && !self.config_file.blocked() {
             if self.preview_at.elapsed() >= Duration::from_millis(30) && (self.isolated || self.hwnd != 0) {
                 if !self.isolated {
                     self.dock_running = crate::ipc::send_preview(&self.cfg.clone().sanitized());
@@ -316,20 +343,24 @@ impl SettingsApp {
             }
         }
         if self.cfg != self.saved {
-            let closing = !self.isolated && ctx.input(|i| i.viewport().close_requested());
             let t = *self.changed_at.get_or_insert_with(Instant::now);
-            if closing || t.elapsed() >= Duration::from_millis(300) {
-                let c = self.cfg.clone().sanitized();
-                let was_blocked = save_blocked();
-                match crate::config::save_config(&c) {
+            let was_blocked = self.config_file.blocked();
+            let delay = Duration::from_millis(if was_blocked { 1000 } else { 300 });
+            if closing || t.elapsed() >= delay {
+                match self.save_pending() {
                     Ok(()) => {
-                        self.mark_saved();
                         if was_blocked {
                             self.set_status(crate::i18n::tr("Settings saved.", "設定を保存しました。"));
                         }
                     }
-                    Err(e) => {
-                        if !save_blocked() {
+                    Err(SaveError::Conflict) => {
+                        if closing {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        }
+                        self.confirm = Some(Confirm::Conflict);
+                    }
+                    Err(SaveError::Io(e)) => {
+                        if !self.config_file.blocked() {
                             self.set_status(format!(
                                 "{}: {e}",
                                 crate::i18n::tr("Could not save settings", "保存できませんでした")
@@ -343,23 +374,14 @@ impl SettingsApp {
                 }
                 self.changed_at = None;
             } else {
-                ctx.request_repaint_after(Duration::from_millis(60));
+                ctx.request_repaint_after(delay.saturating_sub(t.elapsed()));
             }
         } else if self.last_file_check.elapsed() >= Duration::from_secs(1) {
+            self.changed_at = None;
             self.last_file_check = Instant::now();
             self.dock_running = !self.isolated && crate::ipc::dock_running();
-            let m = mtime();
-            if m != self.file_mtime || save_blocked() {
-                self.file_mtime = m;
-                if let Ok(Some(c)) = crate::config::load_config()
-                    && c != self.cfg {
-                        self.cfg = c.clone();
-                        self.previewed = c.clone();
-                        self.saved = c;
-                        if self.selected.map(|i| i >= self.cfg.items.len()).unwrap_or(false) {
-                            self.selected = self.cfg.items.len().checked_sub(1);
-                        }
-                    }
+            if let Ok(Some(c)) = self.config_file.load(true) {
+                self.accept_file(c);
             }
             self.refresh_skins(false);
             if let Some((kind, pos)) = take_request() {
@@ -488,16 +510,16 @@ impl SettingsApp {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        if save_blocked() {
+        if self.config_file.blocked() && self.confirm != Some(Confirm::Conflict) {
             ui.colored_label(ui.visuals().warn_fg_color, crate::i18n::tr(
-                "Saving paused: cannot read config.toml. Repair the file to resume saving.",
-                "config.toml を読み込めないため保存を停止中です。修復すると自動で再開します。",
+                "Saving paused: cannot read config.toml. Repair or move the file.",
+                "config.toml を読み込めないため保存を停止中です。ファイルを修復するか移動してください。",
             ));
         }
         ui.horizontal(|ui| {
             let msg = match &self.status {
                 Some((s, t)) if t.elapsed() < Duration::from_secs(8) => s.clone(),
-                _ if save_blocked() => return,
+                _ if self.config_file.blocked() => return,
                 _ => crate::i18n::tr(
                     "Changes apply to the dock immediately and are saved automatically.",
                     "変更はすぐにドックに反映され、自動で保存されます。",
@@ -520,6 +542,13 @@ impl SettingsApp {
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(kind) = self.confirm else { return };
         let (title, body) = match kind {
+            Confirm::Conflict => (
+                crate::i18n::tr("Configuration changed", "設定ファイルが変更されました"),
+                crate::i18n::tr(
+                    "Could not safely combine the changes. Reload config.toml and discard your unsaved changes, or back up the current file to .bak and replace it with the settings shown here?",
+                    "変更を自動で統合できません。未保存の変更を破棄して config.toml を読み込むか、現在のファイルを .bak に退避して画面の設定で上書きしてください。",
+                ).to_string(),
+            ),
             Confirm::Import => (
                 crate::i18n::tr("Import RocketDock Settings", "RocketDock の設定を取り込む"),
                 crate::i18n::tr(
@@ -569,6 +598,7 @@ impl SettingsApp {
                 },
             ),
         };
+        let mut reload = false;
         let mut close = false;
         let mut ok = false;
         let resp = egui::Modal::new(egui::Id::unique("golideck-confirm")).frame(ui::dialog_frame(ctx)).show(ctx, |ui| {
@@ -578,6 +608,11 @@ impl SettingsApp {
             ui.label(body);
             ui.add_space(12.0);
             ui.horizontal(|ui| {
+                if kind == Confirm::Conflict {
+                    reload = ui.button(crate::i18n::tr("Reload file", "ファイルを読み込む")).clicked();
+                    ok = ui.button(crate::i18n::tr("Back up and overwrite", "退避して上書き")).clicked();
+                    return;
+                }
                 if ui
                     .add(egui::Button::new(crate::i18n::tr("Yes", "はい")).min_size(Vec2::new(80.0, 26.0)))
                     .clicked()
@@ -590,12 +625,33 @@ impl SettingsApp {
                 }
             });
         });
-        if ok {
+        if reload {
+            match self.config_file.load(false) {
+                Ok(Some(c)) => self.accept_file(c),
+                Ok(None) => {
+                    self.cfg = self.saved.clone();
+                    self.mark_saved();
+                }
+                Err(_) => {
+                    self.confirm = None;
+                    self.set_status(crate::i18n::tr(
+                        "Could not reload config.toml. Your edits are still pending.",
+                        "config.toml を読み込めませんでした。未保存の変更は保持しています。",
+                    ));
+                }
+            }
+        } else if ok {
             match kind {
+                Confirm::Conflict => match self.config_file.replace(&self.cfg.clone().sanitized()) {
+                    Ok(_) => self.mark_saved(),
+                    Err(e) => self.set_status(format!("{}: {e}", crate::i18n::tr(
+                        "Backup or save failed", "退避または保存に失敗しました",
+                    ))),
+                },
                 Confirm::Discard => {
                     self.cfg = self.saved.clone();
                     if !self.isolated {
-                        crate::ipc::send_preview(&self.cfg.clone().sanitized());
+                        crate::ipc::notify_dock_reload();
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -603,7 +659,7 @@ impl SettingsApp {
                     Ok((mut c, r)) => {
                         c.settings.language = self.cfg.settings.language;
                         // Commit before changing the live preview or the autosave candidate.
-                        if let Err(e) = save_imported_config(&c) {
+                        if let Err(e) = self.config_file.replace(&c) {
                             self.set_status(format!("{}: {e}", crate::i18n::tr(
                                 "Backup or save failed. Import cancelled",
                                 "退避または保存に失敗したため、取り込みを中止しました",
@@ -612,7 +668,6 @@ impl SettingsApp {
                             return;
                         }
                         self.cfg = c;
-                        self.previewed = self.cfg.clone();
                         self.mark_saved();
                         self.refresh_skins(true);
                         self.thumbs.clear();
@@ -650,7 +705,7 @@ impl SettingsApp {
                 Confirm::ResetPage(p) => self.reset_page(p),
             }
         }
-        if close || resp.should_close() {
+        if close || (kind != Confirm::Conflict && resp.should_close()) {
             self.confirm = None;
         }
     }
@@ -660,12 +715,11 @@ impl eframe::App for SettingsApp {
     /// Saving is debounced: keep a change made just before the window was closed (also
     /// when the installer closes it for an update), and let the dock hide again.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        let saved = self.cfg != self.saved
-            && crate::config::save_config(&self.cfg.clone().sanitized()).is_ok();
+        if self.cfg != self.saved && self.confirm != Some(Confirm::Conflict) {
+            let _ = self.save_pending();
+        }
         if !self.isolated {
-            if saved {
-                crate::ipc::notify_dock_reload();
-            }
+            crate::ipc::notify_dock_reload();
             crate::ipc::notify_settings_open(false);
         }
     }
@@ -885,7 +939,8 @@ pub fn run(item: Option<usize>, new: Option<(ItemKind, usize)>, page: Option<&st
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
-    let cfg = crate::dock::load_or_create_config();
+    let mut file = ConfigFile::new();
+    let cfg = crate::dock::load_or_create_config(&mut file);
     let base_title = crate::ipc::settings_title();
     let title = if isolated {
         format!("{base_title} (test)")
@@ -908,7 +963,7 @@ pub fn run(item: Option<usize>, new: Option<(ItemKind, usize)>, page: Option<&st
         viewport = viewport.with_transparent(true);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    let mut app = SettingsApp::new(cfg, item, new, page, isolated);
+    let mut app = SettingsApp::new(cfg, file, item, new, page, isolated);
     app.transparent_window = transparent;
     #[cfg(debug_assertions)]
     {

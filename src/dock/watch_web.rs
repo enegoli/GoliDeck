@@ -150,35 +150,20 @@ impl Dock {
             }
     }
 
-    /// Starts fetching titles / icons of web items that have none cached yet.
+    /// Titles are per page; an existing site icon doesn't imply the page has a title.
     pub(crate) fn fetch_web_info(&mut self) {
         if self.offscreen {
             return;
         }
-        let mut urls = Vec::new();
-        let visit = |item: &Item, urls: &mut Vec<String>| {
-            if let Some(url) = item.web_url()
-                && item.icon.trim().is_empty()
-                    && crate::web::needs_fetch(url)
-                    && !self.web_pending.contains(url)
-                {
-                    urls.push(url.to_string());
-                }
-        };
-        for item in &self.cfg.items {
-            visit(item, &mut urls);
-            for c in &item.children {
-                visit(c, &mut urls);
-            }
-        }
-        urls.sort();
-        urls.dedup();
-        if urls.is_empty() {
-            return;
-        }
-        self.web_pending.extend(urls.iter().cloned());
+        let items = self
+            .cfg
+            .items
+            .iter()
+            .flat_map(|item| std::iter::once(item).chain(&item.children));
+        let mut requests = crate::web::automatic_fetches(items);
+        requests.retain(|request| self.web_pending.insert(request.url.clone()));
         let target = self.hwnd.0 as isize;
-        crate::web::spawn_fetch(urls, move |info| {
+        crate::web::spawn_fetch(requests, move |info| {
             if let Ok(mut q) = WEB_DONE_QUEUE.lock() {
                 q.push(info);
             }
@@ -194,12 +179,10 @@ impl Dock {
     }
 
     pub(crate) fn on_page_info(&mut self, info: crate::web::PageInfo) {
-        self.web_pending.remove(&info.url);
         let same = |it: &Item| it.web_url() == Some(info.url.as_str());
-        if let Some(title) = info.title.clone().filter(|t| !t.trim().is_empty()) {
-            let untitled = |it: &Item| {
-                same(it) && (it.title.trim().is_empty() || it.title.trim() == it.target.trim())
-            };
+        if let Some(title) = &info.title {
+            let untitled =
+                |it: &Item| same(it) && crate::web::placeholder_title(&it.title, &info.url);
             let needs = self
                 .cfg
                 .items
@@ -220,6 +203,8 @@ impl Dock {
                 });
             }
         }
+        // modify_config above calls fetch_web_info again; keep this URL pending until now.
+        self.web_pending.remove(&info.url);
         if info.icon.is_some() {
             for (i, item) in self.cfg.items.iter().enumerate() {
                 if (same(item) || item.children.iter().any(same))

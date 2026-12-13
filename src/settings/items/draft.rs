@@ -10,7 +10,7 @@ use super::Place;
 use crate::config::{Item, ItemKind, is_web_url};
 use crate::settings::ui::dialog_frame;
 use crate::settings::{Draft, SettingsApp};
-use crate::web::PageInfo;
+use crate::web::{FetchRequest, PageInfo, automatic_fetches, placeholder_title};
 
 /// Fetches page titles and site icons for web items on a worker thread.
 pub struct WebFetcher {
@@ -34,14 +34,16 @@ impl WebFetcher {
     }
 
     pub fn request(&mut self, ctx: &egui::Context, url: &str) {
-        let url = url.trim().to_string();
-        if url.is_empty() || !self.pending.insert(url.clone()) {
+        self.start(ctx, FetchRequest::manual(url));
+    }
+
+    fn start(&mut self, ctx: &egui::Context, request: FetchRequest) {
+        if request.url.is_empty() || !self.pending.insert(request.url.clone()) {
             return;
         }
-        crate::web::forget(&url);
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        crate::web::spawn_fetch(vec![url], move |info| {
+        crate::web::spawn_fetch(vec![request], move |info| {
             let _ = tx.send(info);
             ctx.request_repaint();
         });
@@ -63,10 +65,13 @@ impl SettingsApp {
         for info in self.web.poll() {
             self.thumbs.forget(&info.url);
             let apply = |it: &mut Item| {
-                if it.kind == ItemKind::Web && it.target.trim() == info.url
-                    && let Some(t) = &info.title {
-                        it.title = t.clone();
-                    }
+                if it.kind == ItemKind::Web
+                    && it.target.trim() == info.url
+                    && (info.manual || placeholder_title(&it.title, &info.url))
+                    && let Some(t) = &info.title
+                {
+                    it.title = t.clone();
+                }
             };
             if let Some(d) = &mut self.draft {
                 apply(&mut d.item);
@@ -165,8 +170,10 @@ impl SettingsApp {
             let url = draft.item.target.trim().to_string();
             if draft.item.kind == ItemKind::Web {
                 draft.item.target = url.clone();
-                if draft.item.title.trim().is_empty() && !self.web.busy(&url) {
-                    self.web.request(ctx, &url);
+                if placeholder_title(&draft.item.title, &url)
+                    && let Some(request) = automatic_fetches([&draft.item]).pop()
+                {
+                    self.web.start(ctx, request);
                 }
             }
             if draft.item.kind == ItemKind::Command && draft.item.title.trim().is_empty() {

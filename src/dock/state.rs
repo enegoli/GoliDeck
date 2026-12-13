@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -25,10 +26,10 @@ use super::gfx::{Bitmap, Bmp, Gfx, Mask, Surface};
 use super::skin::Skin;
 use super::watch_web::query_recycle_full;
 use super::{
-    HOTKEY_TOGGLE, TIMER_FULLSCREEN, TIMER_POLL, TIMER_RECYCLE, dragdrop, glass, hotkey, shapes,
+    HOTKEY_TOGGLE, TIMER_FULLSCREEN, TIMER_POLL, TIMER_RECYCLE, TIMER_WEB_RETRY, dragdrop, glass, hotkey, shapes,
     stack,
 };
-use crate::config::{Config, Edge, Item, ItemKind, Layering, StackPreview, ZoomEffect};
+use crate::config::{Config, ConfigFile, Edge, Item, ItemKind, Layering, SaveError, StackPreview, ZoomEffect};
 use crate::images::ImageLoader;
 use crate::monitors::{self, Monitor};
 
@@ -104,6 +105,7 @@ pub(crate) struct ExtDrag {
     pub(crate) data: Vec<dragdrop::Dropped>,
     pub(crate) at: DropAt,
     pub(crate) keys: u32,
+    pub(crate) folder_probes: HashMap<String, Arc<OnceLock<bool>>>,
 }
 
 impl ExtDrag {
@@ -139,6 +141,7 @@ pub(crate) struct MenuReq {
 pub struct Dock {
     pub(crate) hwnd: HWND,
     pub(crate) cfg: Config,
+    pub(crate) config_file: ConfigFile,
     pub(crate) gfx: Gfx,
     pub(crate) loader: ImageLoader,
     pub(crate) skin: Skin,
@@ -232,13 +235,14 @@ pub struct Dock {
 }
 
 impl Dock {
-    pub(crate) fn new(hwnd: HWND, cfg: Config, offscreen: bool) -> windows::core::Result<Self> {
+    pub(crate) fn new(hwnd: HWND, cfg: Config, config_file: ConfigFile, offscreen: bool) -> windows::core::Result<Self> {
         let gfx = Gfx::new()?;
         let loader = ImageLoader::with_factory(gfx.wic.clone());
         let skin = Skin::load_for(&loader, &cfg.style);
         let mut d = Dock {
             hwnd,
             cfg,
+            config_file,
             gfx,
             loader,
             skin,
@@ -317,6 +321,7 @@ impl Dock {
         self.apply_runtime_settings();
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_RECYCLE, 2000, None);
+            SetTimer(Some(self.hwnd), TIMER_WEB_RETRY, 3_600_000, None);
         }
         self.reveal_state = !self.cfg.behavior.auto_hide;
         self.reveal = if self.cfg.behavior.auto_hide { 0.0 } else { 1.0 };
@@ -779,36 +784,49 @@ impl Dock {
         self.needs_redraw = true;
     }
 
-    pub(crate) fn save_config(&self) {
-        static WARNED: AtomicBool = AtomicBool::new(false);
-        if let Err(e) = crate::config::save_config(&self.cfg) {
-            crate::util::log(&format!("saving config failed: {e}"));
-            // Background updates can also save. Warn once per failure streak,
-            // without running a nested message loop in the dock's window procedure.
-            if !WARNED.swap(true, Ordering::Relaxed) {
-                let message = crate::i18n::tr(
-                    "Dock changes were not saved. Check config.toml and its permissions, then make another change to retry.",
-                    "ドックの変更を保存できませんでした。config.toml の内容とアクセス権を確認してください。次の変更時に保存を再試行します。",
-                );
-                let _ = std::thread::Builder::new().spawn(move || {
-                    rfd::MessageDialog::new()
-                        .set_title("GoliDeck")
-                        .set_level(rfd::MessageLevel::Warning)
-                        .set_description(message)
-                        .show();
-                });
-            }
-        } else {
-            WARNED.store(false, Ordering::Relaxed);
-        }
-    }
-
     pub(crate) fn modify_config(&mut self, f: impl FnOnce(&mut Config)) {
-        let mut c = self.cfg.clone();
-        f(&mut c);
-        let c = c.sanitized();
-        self.apply_config(c);
-        self.save_config();
-        self.fetch_web_info();
+        static WARNING_OPEN: AtomicBool = AtomicBool::new(false);
+        let mut edit = self.cfg.clone();
+        f(&mut edit);
+        let message = match self.config_file.save(&self.cfg, &edit.sanitized()) {
+            Ok(saved) => {
+                self.apply_config(saved);
+                self.fetch_web_info();
+                return;
+            }
+            Err(SaveError::Conflict) => {
+                crate::util::log("dock edit cancelled: config changed");
+                if let Ok(Some(c)) = self.config_file.load(false) {
+                    self.apply_config(c);
+                }
+                crate::i18n::tr(
+                    "The configuration changed. The dock edit was cancelled to protect the file. Check the dock and try again.",
+                    "設定ファイルが変更されたため、ドックでの変更を取り消しました。内容を確認してからもう一度操作してください。",
+                )
+            }
+            Err(SaveError::Io(e)) => {
+                crate::util::log(&format!("saving config failed: {e}"));
+                crate::i18n::tr(
+                    "Dock changes were not saved. Check config.toml and its permissions, then try again.",
+                    "ドックの変更を保存できませんでした。config.toml の内容とアクセス権を確認してからもう一度操作してください。",
+                )
+            }
+        };
+        self.instant_change = false;
+        // Background updates can also save. Avoid a nested message loop in the window procedure.
+        if WARNING_OPEN.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let warning = std::thread::Builder::new().spawn(move || {
+            rfd::MessageDialog::new()
+                .set_title("GoliDeck")
+                .set_level(rfd::MessageLevel::Warning)
+                .set_description(message)
+                .show();
+            WARNING_OPEN.store(false, Ordering::Relaxed);
+        });
+        if warning.is_err() {
+            WARNING_OPEN.store(false, Ordering::Relaxed);
+        }
     }
 }

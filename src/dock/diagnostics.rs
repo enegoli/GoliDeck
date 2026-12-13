@@ -6,14 +6,15 @@ use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 use super::fullscreen;
 use super::state::Dock;
 use super::{create_window, init_process, register_class};
-use crate::config::Edge;
+use crate::config::{ConfigFile, Edge};
 use crate::monitors;
 
 /// Renders the dock into a PNG without showing a window (self-test).
 /// `hover` = position along the dock (0..1) to simulate the cursor, or None.
 pub fn render_test(out: &str, hover: Option<f32>, edge: Option<Edge>) -> Result<(), String> {
     init_process();
-    let mut cfg = crate::config::load_config()
+    let mut file = ConfigFile::new();
+    let mut cfg = file.load(false)
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
     if let Some(e) = edge {
@@ -21,7 +22,7 @@ pub fn render_test(out: &str, hover: Option<f32>, edge: Option<Edge>) -> Result<
     }
     register_class().map_err(|e| e.to_string())?;
     let hwnd = create_window(false).map_err(|e| e.to_string())?;
-    let mut dock = Dock::new(hwnd, cfg, true).map_err(|e| e.to_string())?;
+    let mut dock = Dock::new(hwnd, cfg, file, true).map_err(|e| e.to_string())?;
     dock.reveal = 1.0;
     dock.reveal_state = true;
     dock.window_visible = true;
@@ -54,7 +55,8 @@ pub fn render_test(out: &str, hover: Option<f32>, edge: Option<Edge>) -> Result<
 /// Renders the popup of the stack item `idx` into a PNG (self-test).
 pub fn stack_test(out: &str, idx: usize, edge: Option<Edge>) -> Result<(), String> {
     init_process();
-    let mut cfg = crate::config::load_config()
+    let mut file = ConfigFile::new();
+    let mut cfg = file.load(false)
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
     if let Some(e) = edge {
@@ -62,7 +64,7 @@ pub fn stack_test(out: &str, idx: usize, edge: Option<Edge>) -> Result<(), Strin
     }
     register_class().map_err(|e| e.to_string())?;
     let hwnd = create_window(false).map_err(|e| e.to_string())?;
-    let mut dock = Dock::new(hwnd, cfg, true).map_err(|e| e.to_string())?;
+    let mut dock = Dock::new(hwnd, cfg, file, true).map_err(|e| e.to_string())?;
     dock.reveal = 1.0;
     dock.reveal_state = true;
     dock.window_visible = true;

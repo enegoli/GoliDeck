@@ -31,7 +31,7 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 > - To run the downloaded installer or executable, click **"More info"** → **"Run anyway"**.
 > - You can verify file integrity against `SHA256SUMS.txt` attached to each release:
 >   ```powershell
->   Get-FileHash .\GoliDeck-Setup-0.1.2.exe -Algorithm SHA256
+>   Get-FileHash .\GoliDeck-Setup-0.1.3.exe -Algorithm SHA256
 >   ```
 > - If you prefer not to run prebuilt binaries, you can build from source yourself (see [Building & Verification](#building--verification)) and run `scripts\security-harness.ps1` to audit the compiled binary's Win32 PE import table against `security\allowed-imports.txt`.
 
@@ -74,6 +74,8 @@ Open the settings window from the dock's right-click menu ("Dock Settings") or b
 
 - In **Icons → Item Labels**, choose **On hover** (default), **Always show**, or **Never show**. Existing settings are preserved. On horizontal docks, long always-visible names are shortened to fit the icon spacing.
 - To open dropped files or URLs with an app or to specify a custom browser, use an `.exe`, a `.com`, or a `.lnk` pointing directly to one. GoliDeck does not pass these arguments to command hosts such as PowerShell and `cmd.exe`, batch files, or unresolved shortcuts. Ordinary shortcut clicks are unaffected.
+- If a shortcut cannot accept a drop or a stack's folder is unavailable, GoliDeck displays the reason when you drop the file.
+- Missing page titles are retried after 24 hours, even when the favicon is already cached. Automatic retries leave custom titles alone.
 - Page and icon downloads use a WinHTTP feature available since Windows 10 version 21H1. If the destination IP cannot be pinned, GoliDeck skips the download. You can still open saved URLs.
 
 ### Settings Window
@@ -92,7 +94,8 @@ The settings window is organized into four tabs (switching to a two-column layou
 - **Standard mode:** Stored in `%APPDATA%\GoliDeck` (`config.toml`, `icons\`, `skins\`, `golideck.log`, `iconlib.toml`, and `cache\`)
 - **Portable mode:** Place an empty file named `portable` next to `GoliDeck.exe` (pre-included in the Portable ZIP release) to store all configuration and caches in the executable's directory
 - Relative paths in item targets and icon paths resolve relative to this data directory
-- If `config.toml` cannot be loaded at startup, GoliDeck tries to preserve it as `config.toml.bad` (or `.bad.1`, etc.) in the same folder. Automatic saving pauses until the file is readable again or removed. Keep the settings window open while repairing the file to retry pending changes.
+- If `config.toml` is empty or unreadable at startup, GoliDeck tries to preserve it as `config.toml.bad` (or `.bad.1`, etc.) in the same folder and pauses automatic saving. GoliDeck reloads the repaired file. If there are unsaved edits in Settings, you can either reload the file or back it up to `.bak` and overwrite it with your edits.
+- Concurrent dock and Settings edits to separate sections (such as item order and icon size) are merged automatically. If edits to the same section conflict, Settings offers the same choice; the dock cancels the operation and displays a warning.
 - Importing RocketDock settings backs up an existing `config.toml` as `config.toml.bak` (or `.bak.1`, etc.) before replacing it.
 - Place RocketDock-compatible skins in `%APPDATA%\GoliDeck\skins\<skin-name>\` (or `skins\<skin-name>\` next to `GoliDeck.exe`)
 
