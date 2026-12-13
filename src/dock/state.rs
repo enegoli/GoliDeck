@@ -24,7 +24,7 @@ use super::animation::display_frame_interval;
 use super::frame_layout::{FrameLayout, ScrollHold, matching_ids};
 use super::gfx::{Bitmap, Bmp, Gfx, Mask, Surface};
 use super::skin::Skin;
-use super::undo::ItemEdit;
+use super::undo::{ItemChange, ItemHistory};
 use super::watch_web::query_recycle_full;
 use super::{
     HOTKEY_TOGGLE, TIMER_FULLSCREEN, TIMER_POLL, TIMER_RECYCLE, TIMER_WEB_RETRY, dragdrop, glass, hotkey, shapes,
@@ -146,7 +146,7 @@ pub struct Dock {
     pub(crate) cfg: Config,
     pub(crate) config_file: ConfigFile,
     pub(crate) item_revision: u64,
-    pub(crate) item_edit: Option<ItemEdit>,
+    pub(super) item_history: ItemHistory,
     pub(crate) gfx: Gfx,
     pub(crate) loader: ImageLoader,
     pub(crate) skin: Skin,
@@ -250,7 +250,7 @@ impl Dock {
             cfg,
             config_file,
             item_revision: 0,
-            item_edit: None,
+            item_history: ItemHistory::default(),
             gfx,
             loader,
             skin,
@@ -705,15 +705,20 @@ impl Dock {
     /// Only the parts that changed are redone, so live previews from the settings
     /// window (sent on every slider step) stay cheap.
     pub(crate) fn apply_config(&mut self, cfg: Config) {
+        self.install_config(cfg, ItemChange::External);
+    }
+
+    fn install_config(&mut self, cfg: Config, change: ItemChange) {
         crate::i18n::apply(cfg.settings.language);
         if cfg == self.cfg {
             return;
         }
         self.close_stack();
-        if cfg.items != self.cfg.items {
+        let list_changed = self.item_history.observe(&self.cfg.items, &cfg.items, change);
+        if list_changed {
             self.item_revision = self.item_revision.wrapping_add(1);
-            self.item_edit = None;
             self.cancel_layout_input();
+            self.layout.invalidate_item_hits();
             self.track_item_changes(&cfg.items);
         }
         let old = std::mem::replace(&mut self.cfg, cfg);
@@ -723,7 +728,7 @@ impl Dock {
         let layout_changed = old.position != new.position || old.icons != new.icons;
         let geometry_changed = layout_changed || old.style != new.style;
         let look_changed = old.icon_style != new.icon_style || old.glass != new.glass;
-        let items_changed = old.items != new.items || look_changed;
+        let items_changed = list_changed || look_changed;
         let behavior_changed =
             old.behavior != new.behavior || old.position.layering != new.position.layering;
         let fullscreen_changed = old.position != new.position
@@ -826,29 +831,25 @@ impl Dock {
     pub(crate) fn modify_config(&mut self, f: impl FnOnce(&mut Config)) -> bool {
         let mut edit = self.cfg.clone();
         f(&mut edit);
-        self.commit_config(edit.sanitized(), Some(false))
+        self.commit_config(edit.sanitized(), ItemChange::Edit)
     }
 
-    pub(crate) fn toggle_item_edit(&mut self) {
-        let Some(change) = &self.item_edit else { return };
+    pub(super) fn replay_item_edit(&mut self, change: ItemChange) {
+        let Some(step) = self.item_history.next(change) else {
+            return;
+        };
         let mut edit = self.cfg.clone();
-        change.apply(&mut edit.items);
-        self.commit_config(edit, Some(!change.redo));
+        step.apply(&mut edit.items);
+        self.commit_config(edit, change);
     }
 
     /// Only a successful, user-initiated list change creates an Undo or Redo.
     /// A preview, reload or automatic title update invalidates obsolete indices.
-    pub(crate) fn commit_config(&mut self, edit: Config, redo: Option<bool>) -> bool {
+    pub(super) fn commit_config(&mut self, edit: Config, change: ItemChange) -> bool {
         static WARNING_OPEN: AtomicBool = AtomicBool::new(false);
         let message = match self.config_file.save_with_item_status(&self.cfg, &edit) {
             Ok((saved, wrote_items)) => {
-                let change = redo
-                    .filter(|_| wrote_items)
-                    .and_then(|redo| ItemEdit::between(&self.cfg.items, &saved.items, redo));
-                self.apply_config(saved);
-                if change.is_some() {
-                    self.item_edit = change;
-                }
+                self.install_config(saved, change.saved(wrote_items));
                 self.fetch_web_info();
                 return wrote_items;
             }

@@ -221,7 +221,7 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         Page::General,
         "Licenses",
         "ライセンス",
-        "mit third-party icon library copyright version releases update アイコンライブラリ サードパーティ 著作権 バージョン リリース 更新",
+        "mit third-party icon library copyright version releases update diagnostics アイコンライブラリ サードパーティ 著作権 バージョン リリース 更新 診断情報",
     ),
 ];
 
@@ -250,7 +250,7 @@ mod tests {
         for (_, en, ja, _) in INDEX {
             assert!(!en.trim().is_empty() && !ja.trim().is_empty(), "{en} / {ja}");
         }
-        for word in ["backup", "restore", "復元", "退避", "リリース", "releases"] {
+        for word in ["backup", "restore", "復元", "退避", "リリース", "releases", "diagnostics", "診断"] {
             assert!(search(word).iter().any(|(page, _)| *page == Page::General));
         }
     }

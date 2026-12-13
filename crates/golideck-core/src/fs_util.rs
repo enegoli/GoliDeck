@@ -9,13 +9,13 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Preserve the original bytes (including invalid UTF-8) without replacing a prior backup.
 pub fn backup_unreadable_config(path: &Path) -> io::Result<PathBuf> {
-    backup_config(path, File::open(path)?, "bad")
+    backup_config(path, File::open(path)?, "bad", copy_new)
 }
 
 /// Only a missing source is a first import. Errors creating the backup must propagate.
 pub fn backup_before_import(path: &Path) -> io::Result<Option<PathBuf>> {
     match File::open(path) {
-        Ok(source) => backup_config(path, source, "bak").map(Some),
+        Ok(source) => backup_config(path, source, "bak", copy_new).map(Some),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -42,7 +42,44 @@ fn same_contents(source: &mut File, backup: &Path) -> io::Result<bool> {
     }
 }
 
-fn backup_config(path: &Path, mut source: File, extension: &str) -> io::Result<PathBuf> {
+fn copy_new(source: &mut File, path: &Path) -> io::Result<()> {
+    let mut dest = File::create_new(path)?;
+    if let Err(e) = io::copy(source, &mut dest).and_then(|_| dest.sync_all()) {
+        drop(dest);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Publish a fully flushed backup using the host's *no replacement* rename.
+/// A plain std::fs::rename would overwrite a concurrently created backup.
+/// The callback must return `AlreadyExists` on collision so the next
+/// numbered slot can be tried with the source rewound to its beginning.
+pub fn backup_staged(
+    path: &Path,
+    source: File,
+    extension: &str,
+    rename_new: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    backup_config(path, source, extension, |source, backup| {
+        with_temp(
+            backup,
+            |file| {
+                io::copy(source, file)?;
+                file.sync_all()
+            },
+            |tmp| rename_new(tmp, backup),
+        )
+    })
+}
+
+fn backup_config(
+    path: &Path,
+    mut source: File,
+    extension: &str,
+    copy: impl Fn(&mut File, &Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     let mut previous = None;
     for number in 0..1000 {
         let suffix = if number == 0 {
@@ -61,20 +98,14 @@ fn backup_config(path: &Path, mut source: File, extension: &str) -> io::Result<P
             }
             source.rewind()?;
         }
-        let mut dest = match File::create_new(&backup) {
-            Ok(file) => file,
+        match copy(&mut source, &backup) {
+            Ok(()) => return Ok(backup),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                source.rewind()?;
                 previous = Some(backup);
-                continue;
             }
             Err(e) => return Err(e),
-        };
-        if let Err(e) = io::copy(&mut source, &mut dest).and_then(|_| dest.sync_all()) {
-            drop(dest);
-            let _ = std::fs::remove_file(&backup);
-            return Err(e);
         }
-        return Ok(backup);
     }
     if let Some(last) = previous
         && same_contents(&mut source, &last).unwrap_or(false)
@@ -109,6 +140,27 @@ fn write_temp(
     sync: bool,
     check: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    with_temp(
+        path,
+        |file| {
+            file.write_all(bytes)?;
+            if sync {
+                file.sync_all()?;
+            }
+            Ok(())
+        },
+        |tmp| {
+            check()?;
+            std::fs::rename(tmp, path)
+        },
+    )
+}
+
+fn with_temp(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    publish: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -124,26 +176,48 @@ fn write_temp(
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         };
-        let result = (|| {
-            file.write_all(bytes)?;
-            if sync {
-                file.sync_all()?;
-            }
-            drop(file);
-            check()?;
-            std::fs::rename(&tmp, path)
-        })();
+        let written = write(&mut file);
+        drop(file);
+        let result = written.and_then(|_| publish(&tmp));
         if result.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
         return result;
     }
-    Err(io::ErrorKind::AlreadyExists.into())
+    Err(io::Error::other("no free temporary file name"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_backup_handles_full_disk_and_concurrent_creation() {
+        let dir = std::env::temp_dir().join(format!("golideck-staged-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let backup = path.with_added_extension("bak");
+        write_atomic(&path, b"original").unwrap();
+        let error = backup_staged(&path, File::open(&path).unwrap(), "bak", |tmp, dest| {
+            assert!(!dest.exists());
+            assert_eq!(std::fs::read(tmp)?, b"original");
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(error.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let saved = backup_staged(&path, File::open(&path).unwrap(), "bak", |tmp, dest| {
+            if dest == backup {
+                std::fs::write(dest, b"another writer")?;
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            std::fs::rename(tmp, dest)
+        })
+        .unwrap();
+        assert_eq!(saved, path.with_added_extension("bak.1"));
+        assert_eq!(std::fs::read(backup).unwrap(), b"another writer");
+        assert_eq!(std::fs::read(saved).unwrap(), b"original");
+        assert_eq!(std::fs::read(path).unwrap(), b"original");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn interrupted_publish_keeps_external_edit_and_cleans_up() {

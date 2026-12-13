@@ -314,10 +314,20 @@ impl Dock {
                 && matches!(lay.order[si], SlotRef::Item(i) if !self.cfg.items[i].kind.is_divider() && !self.effects.contains_key(&i))
         });
 
-        // Dirty region along the main axis (glows reach a little beyond their icon).
+        // Closing a drag gap shrinks the background before the icons finish
+        // gliding. Include their actual slots (also the persistent label clips)
+        // in last_dirty. The scroll viewport already clips its slots inside the bar.
+        let (mut a0, mut a1) = (lay.bg_a0, lay.bg_a1);
+        if self.gliding {
+            let (lo, hi) = lay.scroll_range.unwrap_or((0, 0));
+            for slot in lay.slots[..lo].iter().chain(&lay.slots[hi..]) {
+                a0 = a0.min(slot.start);
+                a1 = a1.max(slot.end());
+            }
+        }
         let glow_reach = if fx.glow_on() || self.cfg.behavior.click_effect == ClickEffect::Flash { g.zoom_size * 0.6 } else { 0.0 };
-        let mut a0 = lay.bg_a0 - 2.0 - glow_reach;
-        let mut a1 = lay.bg_a1 + 2.0 + glow_reach;
+        a0 -= 2.0 + glow_reach;
+        a1 += 2.0 + glow_reach;
         if self.uses_glass() {
             let pad = self.glass_bmp.as_ref().map(|b| b.2).unwrap_or(0.0);
             a0 -= pad;
@@ -334,7 +344,7 @@ impl Dock {
             a1 = a1.max(self.mouse_along + g.zoom_size);
         }
         let mut dirty = self.band_rect(a0, a1);
-        if let Some(prev) = self.last_dirty {
+        if let Some(prev) = self.last_dirty.replace(dirty) {
             dirty = RECT {
                 left: dirty.left.min(prev.left),
                 top: dirty.top.min(prev.top),
@@ -342,7 +352,6 @@ impl Dock {
                 bottom: dirty.bottom.max(prev.bottom),
             };
         }
-        self.last_dirty = Some(self.band_rect(a0, a1));
         let alpha = self.window_alpha();
         let full = self.full_present || alpha != self.last_alpha;
         if full {
@@ -831,5 +840,90 @@ impl Dock {
             d = rectf(d.left.round(), d.top.round(), d.left.round() + bw, d.top.round() + bh);
         }
         cv.draw_bitmap_ramp(&bmp, &d, opacity.clamp(0.0, 1.0), None, ramp);
+    }
+}
+
+#[cfg(all(test, feature = "live-os-tests"))]
+mod tests {
+    use std::path::Path;
+
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
+
+    use super::*;
+    use crate::config::{Config, Item, tests::file_at};
+    use crate::dock::state::Drag;
+    use crate::util::ComGuard;
+
+    #[test]
+    #[ignore = "Offscreen Windows rendering with DirectWrite and WIC"]
+    fn drag_off_clears_gliding_icons_and_labels() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        for (edge, scrolling) in Edge::ALL.into_iter().flat_map(|edge| [(edge, false), (edge, true)]) {
+            let mut cfg = Config::default();
+            cfg.position.edge = edge;
+            cfg.icons.size = 76;
+            cfg.icons.zoom_size = 106;
+            cfg.icons.spacing = 10;
+            cfg.style.label_mode = LabelMode::Always;
+            cfg.items = (0..7)
+                .map(|i| Item {
+                    kind: ItemKind::Quit,
+                    title: format!("Exit {i}"),
+                    ..Default::default()
+                })
+                .collect();
+            if scrolling {
+                cfg.items.insert(2, Item::scroll_boundary());
+                cfg.items.insert(7, Item::scroll_boundary());
+                cfg.icons.max_visible = 2;
+            }
+            // No window, configuration I/O, input injection or real-time animation.
+            let mut dock = Dock::new(HWND::default(), cfg, file_at(Path::new("")), true).unwrap();
+            dock.reveal = 1.0;
+            dock.render();
+            assert_eq!(dock.layout.clip.is_some(), scrolling);
+            let start = dock.layout.slots[0].start;
+            dock.mouse_along = dock.layout.slots[1].center();
+            if scrolling {
+                dock.scroll = dock.layout.scroll_max * 0.5;
+                dock.hovering = true;
+                dock.zoom = 1.0;
+            }
+            dock.drag = Some(Drag {
+                item: 1,
+                insert: 1,
+                off: true,
+                onto: None,
+            });
+            // The gap has closed, but the following icons still have their old offsets.
+            for (i, &id) in dock.ids.iter().enumerate().skip(2) {
+                dock.content_pos.insert(id, dock.layout.slots[i].start - start);
+            }
+            dock.gliding = true;
+            dock.render();
+            assert!(dock.layout.slots.last().unwrap().end() > dock.layout.bg_a1);
+
+            dock.drag = None;
+            dock.instant_change = true;
+            let mut edited = dock.cfg.clone();
+            edited.items.remove(1);
+            dock.apply_config(edited);
+            dock.content_pos.clear();
+            dock.gliding = false;
+            dock.hovering = false;
+            dock.zoom = 0.0;
+            assert!(!dock.full_present);
+            dock.render();
+            let partial = dock.gfx.pixels().to_vec();
+            assert!(partial.iter().any(|&b| b != 0));
+            dock.full_present = true;
+            dock.render();
+            let (actual, _) = partial.as_chunks::<4>();
+            let (expected, _) = dock.gfx.pixels().as_chunks::<4>();
+            assert_eq!(actual.len(), expected.len());
+            let different = actual.iter().zip(expected).filter(|(a, b)| a != b).count();
+            assert_eq!(different, 0, "{edge:?}, scrolling={scrolling}: stale pixels after drag-off");
+        }
     }
 }

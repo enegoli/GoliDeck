@@ -13,7 +13,7 @@ use crate::config::{
 };
 use crate::i18n::tr;
 use crate::settings::ui::{self, card, combo, glyph, hint, icon_button, row, toggle};
-use crate::settings::{Page, SettingsApp, pick_icon_file};
+use crate::settings::{Page, PathCheck, SettingsApp, pick_icon_file};
 
 /// Check only filesystem registrations. A bare program name, protocol or
 /// Shell object is not a missing file. Do not probe UNC or device paths.
@@ -28,6 +28,51 @@ fn registered_path_exists(target: &str) -> Option<bool> {
         return None;
     }
     Some(crate::paths::data_dir().join(path).try_exists().unwrap_or(false))
+}
+
+/// An advisory for relocated desktop apps, not an executable identity check.
+/// Never search PATH, follow a shortcut or change a registration here.
+fn relocation_hint(
+    target: &Path,
+    program_files: &Path,
+    lookup: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    let eligible = |p: &Path| {
+        p.is_absolute()
+            && matches!(p.components().next(), Some(Component::Prefix(v)) if matches!(v.kind(), Prefix::Disk(_)))
+            && p.starts_with(program_files)
+            && !p.components().any(|c| c == Component::ParentDir)
+            && !p.to_string_lossy()[2..].contains([':', '%', '"'])
+    };
+    if !eligible(target) || target.try_exists().ok()? {
+        return None;
+    }
+    let exe = target.file_name()?.to_str()?;
+    if !exe.to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+    let hint = lookup(exe)?;
+    let candidate = Path::new(&hint);
+    (eligible(candidate)
+        && candidate.file_name()?.to_str()?.eq_ignore_ascii_case(exe)
+        && candidate.symlink_metadata().ok()?.is_file())
+        .then_some(hint)
+}
+
+fn check_target(target: &str) -> PathCheck {
+    let exists = registered_path_exists(target);
+    let hint = if exists == Some(false) {
+        std::env::var_os("ProgramFiles").and_then(|root| {
+            relocation_hint(
+                Path::new(&crate::util::expand_env(target.trim())),
+                Path::new(&root),
+                crate::resolve::machine_app_path,
+            )
+        })
+    } else {
+        None
+    };
+    PathCheck { exists, hint }
 }
 
 /// Commands that are often wanted, for the "command" item: (en_label, ja_label, command).
@@ -262,7 +307,12 @@ impl SettingsApp {
                         && let Some((target, job)) = self.target_check.take()
                         && target == item.target
                     {
-                        self.set_status(match job.join().unwrap_or(Some(false)) {
+                        let Ok(result) = job.join() else {
+                            self.set_status(tr("Check failed.", "確認できませんでした。"));
+                            return;
+                        };
+                        self.path_hint = result.hint.map(|hint| (target, hint));
+                        self.set_status(match result.exists {
                             Some(true) => tr("Path exists. Shortcut contents were not checked.", "パスは存在します。ショートカットの中身は未確認です。"),
                             Some(false) => tr("Path unavailable. Check the drive or choose a new location.", "パスを確認できません。ドライブの接続を確認するか、リンク先を選び直してください。"),
                             None => tr("Only file and folder paths on a drive can be checked.", "ドライブ上のファイル・フォルダのパスのみ確認できます。"),
@@ -272,12 +322,22 @@ impl SettingsApp {
                         tr("Check path", "パスを確認"),
                     ).small()).clicked() {
                         let target = item.target.clone();
-                        match std::thread::Builder::new().spawn(move || registered_path_exists(&target)) {
+                        self.path_hint = None;
+                        match std::thread::Builder::new().spawn(move || check_target(&target)) {
                             Ok(job) => self.target_check = Some((item.target.clone(), job)),
                             Err(_) => self.set_status(tr("Check failed.", "確認できませんでした。")),
                         }
                     }
                 });
+                if let Some((target, hint)) = &self.path_hint
+                    && *target == item.target
+                {
+                    ui.colored_label(ui.visuals().warn_fg_color, tr(
+                        "Unverified App Paths entry. Check the publisher, path and arguments before choosing a file. Nothing was changed.",
+                        "App Paths の未検証の候補です。発行元・パス・引数を確認してからファイルを選び直してください。登録は変更していません。",
+                    ));
+                    ui.label(egui::RichText::new(hint).monospace());
+                }
             },
         );
         row(ui, tr("Arguments", "引数"), "", |ui| {
@@ -873,6 +933,29 @@ impl SettingsApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relocated_exe_is_only_a_hint_in_the_same_install_root() {
+        let dir = std::env::temp_dir().join(format!("gd-hint-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let old = dir.join(r"old\app.exe");
+        let candidate = dir.join("app.exe");
+        std::fs::write(&candidate, b"dummy").unwrap();
+        let path = candidate.to_str().unwrap();
+        let hint = relocation_hint(&old, &dir, |name| {
+            assert_eq!(name, "app.exe");
+            Some(path.into())
+        });
+        assert_eq!(hint.as_deref(), Some(path));
+        for original in [candidate.clone(), dir.join("app.lnk"), dir.join(r"..\app.exe")] {
+            assert!(relocation_hint(&original, &dir, |_| panic!("unexpected lookup")).is_none());
+        }
+        for name in [r"\\server\app.exe", r"C:\elsewhere\app.exe", "app.exe", "shell:app.exe"] {
+            assert!(relocation_hint(&old, &dir, |_| Some(name.into())).is_none());
+        }
+        assert!(!old.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn path_check_does_not_resolve_programs_or_virtual_targets() {

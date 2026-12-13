@@ -144,7 +144,7 @@ impl SettingsApp {
                     "アイテム・アイコン・スキン・各種設定を取り込みます（現在の設定は置き換えられます）。",
                 ),
                 |ui| {
-                    ui.add_enabled_ui(crate::rdimport::available(), |ui| {
+                    ui.add_enabled_ui(self.cfg == self.saved && crate::rdimport::available(), |ui| {
                         if ui
                             .button(tr("Import RocketDock Settings...", "RocketDock の設定を取り込む..."))
                             .clicked()
@@ -210,9 +210,19 @@ impl SettingsApp {
                             }
                             Ok(None) => {}
                             Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.set_status(tr(
-                                "No usable automatic backup found.", "復元できる自動履歴がありません。",
+                                "No previous settings available. Browse automatic backups to check older copies.",
+                                "直前の設定を特定できません。「自動履歴から選ぶ」で過去の履歴を確認してください。",
                             )),
                             Err(e) => self.set_status(format!("{}: {e}", tr("Restore cancelled", "復元を中止しました"))),
+                        }
+                    }
+                    if ui.button(tr("Browse automatic backups...", "自動履歴から選ぶ...")).clicked() {
+                        match self.config_file.history() {
+                            Ok(rows) => self.history = Some(rows),
+                            Err(e) => self.set_status(format!("{}: {e}", tr(
+                                "Cannot open history. Check the current file",
+                                "履歴を開けません。現在の設定ファイルを確認してください",
+                            ))),
                         }
                     }
                 });
@@ -229,6 +239,7 @@ impl SettingsApp {
             if ui.button(tr("View official releases", "公式のリリース一覧を開く")).clicked() {
                 crate::dock::launch::open_path("https://github.com/enegoli/GoliDeck/releases");
             }
+            self.diagnostic_controls(ui);
             hint(ui, "Copyright (c) 2026 enegolin");
             let (license_file, third_party_file) = bundled_license_files();
             if license_file.is_some() || third_party_file.is_some() {

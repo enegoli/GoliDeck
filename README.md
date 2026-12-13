@@ -31,7 +31,7 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 > - To run the downloaded installer or executable, click **"More info"** → **"Run anyway"**.
 > - You can verify file integrity against `SHA256SUMS.txt` attached to each release:
 >   ```powershell
->   Get-FileHash .\GoliDeck-Setup-0.1.3.exe -Algorithm SHA256
+>   Get-FileHash .\GoliDeck-Setup-0.1.4.exe -Algorithm SHA256
 >   ```
 > - If you prefer not to run prebuilt binaries, you can build from source yourself (see [Building & Verification](#building--verification)) and run `scripts\security-harness.ps1` to audit the compiled binary's Win32 PE import table against `security\allowed-imports.txt`.
 
@@ -73,8 +73,8 @@ The dock renders using a lightweight software renderer without keeping a GPU con
 Open the settings window from the dock's right-click menu ("Dock Settings") or by running `GoliDeck.exe --settings`. Changes apply live and are saved shortly after. While the settings window is open, the dock stays visible even if auto-hide is enabled.
 
 - With **Lock Items** enabled, hold **Ctrl** while right-clicking to remove an item from the dock or a group, move it from a group to the dock, or undo/redo a dock edit. Release Ctrl once the menu opens. You can still edit items in Settings.
-- Press **Esc** during a dock item drag to cancel. Right-click the dock for **Undo Dock Item Change** or **Redo Dock Item Change** after adding, removing, reordering or grouping registrations. This covers one saved dock operation, not file copies, moves or recycling. Restarting or changing the item list elsewhere (including previews and fetched web titles) clears the history.
-- **Items → Target → Check path** checks only the specified filesystem path on demand, without launching or changing it. This does not inspect the contents of `.lnk` files, resolve program names or check UNC or `shell:` targets. Check disconnected drives first, then choose a replacement manually and review its arguments and working folder. To keep a trusted `.lnk` before deleting the original, copy it under the data directory and register the copy.
+- Press **Esc** during a dock item drag to cancel. Right-click the dock for **Undo Dock Item Change** or **Redo Dock Item Change** after adding, removing, reordering or grouping registrations. GoliDeck keeps up to 16 saved dock changes within an estimated 1 MiB shared budget. A new edit discards redo. Oversized changes, restarts or changing the item list elsewhere (including previews and fetched web titles) clear history. File copies, moves and recycling are never included.
+- **Items → Target → Check path** runs on demand without launching or changing anything. For a missing `.exe` under `%ProgramFiles%`, GoliDeck may show an **unverified** same-name entry under that root from machine-wide Windows App Paths. This is not proof of identity. The check does not inspect `.lnk` contents, resolve bare program names or check UNC or `shell:` targets. Check disconnected drives and the publisher first, then choose a replacement manually and review its arguments and working folder. To keep a trusted `.lnk` before deleting the original, copy it under the data directory and register the copy.
 - Folder stacks keep the first 150 candidates in folder-first name order (9 for miniature previews). Entries marked offline or recall-on-access/open use a generic icon without reading the file. Enumerating a slow folder can still take time.
 - If notifications stop after a drive disconnects, reconnect and reopen the stack. GoliDeck retries the missing watch for that folder only, subject to the existing watch limit.
 - In **Icons → Item Labels**, choose **On hover** (default), **Always show**, or **Never show**. Existing settings are preserved. On horizontal docks, long always-visible names are shortened to fit the icon spacing.
@@ -100,12 +100,27 @@ The settings window is organized into four tabs (switching to a two-column layou
 - **Portable mode:** Place an empty file named `portable` next to `GoliDeck.exe` (pre-included in the Portable ZIP release) to store all configuration and caches in the executable's directory
 - Relative paths in item targets and icon paths resolve relative to this data directory
 - **General → Migration & Config Files → Back up saved settings** writes a numbered `.bak` or reuses the most recent identical backup. **Restore previous settings** offers a full configuration from automatic history. Existing bytes are backed up to `.bak` first. A change during confirmation cancels the restore.
+- **Browse automatic backups** shows up to five slots with modification time (UTC), size, dock item count and icon size. Invalid and identical snapshots cannot be selected. Resolve unsaved edits first. Do not edit the snapshot header.
+- When `config.toml.no-history` stops rotation, older snapshots may no longer be the preceding version. For a healthy current file, use **Browse automatic backups** instead of **Restore previous settings**. Missing or damaged files still qualify for recovery at startup.
+- **General → Licenses → Preview diagnostics** shows a local snapshot of display and settings state. Review it before copying. Nothing is sent automatically.
 - If `config.toml` is missing, empty or malformed at startup, GoliDeck offers a readable automatic backup when available. Only restore trusted settings: they may contain commands and URLs. Without a restore, missing files follow first-run setup. For unreadable files, GoliDeck attempts a `.bad` copy and pauses automatic saving until repaired or moved. Unsaved edits can be discarded on reload or used to overwrite after a backup.
 - Ordinary saves that change an existing configuration keep its previous TOML in `config.toml.previous` and the first pre-change copy per UTC day in one of three rotating `config.toml.daily.0`–`.2` slots (day number modulo three). A staged `.pending` copy is also checked after interruptions. Snapshots start with a management comment. Create an empty `config.toml.no-history` to stop rotation. Files that would change on reserialization (including comments, unknown keys and legacy formats) are separately preserved in `.bak`. Numbered `.bak` and `.bad` files are not automatically deleted.
 - If saving fails, check free space, permissions and conflicting history filenames. Before a manual restore, update or migration, close both processes and back up both source and destination. Copy a trusted `.bak` to `config.toml` to restore manually. For migration also copy `icons\`, `skins\`, `iconlib.toml`, any needed library icon cache, skins by the executable and external assets. These are **not** in TOML history. Review configuration, backups, logs and `--fs-check` output for private information before sharing.
 - Concurrent dock and Settings edits to separate sections (such as item order and icon size) are merged automatically. If edits to the same section conflict, Settings offers the same choice; the dock cancels the operation and displays a warning.
 - Importing RocketDock settings backs up an existing `config.toml` as `config.toml.bak` (or `.bak.1`, etc.) before replacing it. With automatic history enabled, **Restore previous settings** can immediately undo an import or confirmed conflict overwrite that changed a readable configuration.
 - Place RocketDock-compatible skins in `%APPDATA%\GoliDeck\skins\<skin-name>\` (or `skins\<skin-name>\` next to `GoliDeck.exe`)
+
+### Offline migration (source tree only)
+
+Close the dock and Settings. Use only stable, private, trusted local directories; destination parents must already exist. Preview each command first, then repeat it with `-Apply` to create a **new** directory. Never overwrite a live profile.
+
+```powershell
+.\scripts\transfer-profile.ps1 Backup "$env:APPDATA\GoliDeck" D:\DeckBackup
+# After applying the backup, on the destination PC:
+.\scripts\transfer-profile.ps1 Restore D:\DeckBackup C:\RestoredDeck
+```
+
+The script copies `config.toml`, optional `iconlib.toml`, and supported images and INI files in `icons` and `skins`. Use `-ConfigOnly` for just `config.toml`. Back up external assets, shortcuts and any required cache separately. Check the preview for omissions. A SHA-256 manifest checks integrity, not authorship, TOML semantics or image validity. No registration is launched or rewritten. Reparse/offline entries are rejected; limits are 8 levels, 4,096 visited entries, 64 MiB per file and 256 MiB total. Verify the new directory before switching profiles. Keep the original separately for rollback. For a portable setup, add the trusted application and `portable` marker separately.
 
 ### Fullscreen Suppression
 
@@ -125,6 +140,7 @@ The installer performs a per-user installation to `%LOCALAPPDATA%\Programs\GoliD
 - Optional "Start GoliDeck when Windows starts" task (synced with the same toggle in Settings)
 - Installs `LICENSE.txt` and `THIRD-PARTY-LICENSES.txt` alongside `GoliDeck.exe` (also accessible from Settings → General)
 - On upgrade, gracefully closes any running GoliDeck instance, cleans up legacy top-level Start Menu shortcuts if present, updates files, and restarts the dock
+- The installer stops an upgrade or uninstall if the dock or Settings window is still detected after the close request. Resolve pending edits or conflicts and close both windows before retrying. See [verification scope and remaining manual checks (Japanese)](docs/quality-2026-12-13.ja.md).
 - Uninstall via **Settings → Apps**; asks at the end whether to delete `%APPDATA%\GoliDeck` (kept by default)
 
 ### Building Release Packages
@@ -165,17 +181,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/settings-soak.ps1 -C
 
 # Use a running test dock's PID and a new CSV. Choose 24, 72 or 168 hours.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dock-soak.ps1 -ProcessId 1234 -Hours 24 -OutputPath .\dock-24h.csv
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/summarize-soak.ps1 -Path .\dock-24h.csv
 ```
 
 For releases, match CI's Windows 2025 and Rust `1.100.1-x86_64-pc-windows-msvc`. Record `git rev-parse HEAD` from a clean checkout, `rustc -Vv`, MSVC and Windows SDK versions. Run `-Deep` and build packages without `-SkipBuild`, which can reuse stale files. Publish the adjacent `.sha256` files (package and bundled EXE hashes) with the source commit. Compare each file with `Get-FileHash -Algorithm SHA256 <file>`. Matching hashes alone prove neither origin nor reproducibility. **General → View official releases** opens the project's releases page on request; GoliDeck does not download or install updates.
 
 For a long run, keep the machine awake. A zero exit status and `final=1` indicate sampling completed. The CSV tracks `missed_samples` and `max_gap_ms`. A missed sampling slot, a gap of at least two intervals, or finishing at least one interval late fails the run and preserves the partial CSV. `scripts/settings-soak.ps1 -CheckSampler` runs a short sampler check against an isolated settings window.
 
-Compare CPU time deltas, private bytes, total working set, handles, threads, GDI and USER objects after warmup and at equivalent idle points after repeated operations. Investigate sustained growth. Measure private working set, GPU, I/O and wakeups separately with Task Manager or WPR.
+The summary checks the new CSV format, reports median, maximum and delta, and derives interval CPU use (100% = one core). Compare private bytes, total working set, handles, threads, GDI and USER objects at equivalent idle points after repeated operations. Process I/O is not physical disk traffic. Measure private working set, GPU, disk and wakeups separately with Task Manager or WPR.
 
 Missing or ignored required tests fail the run. `-RenderSmoke` compares resting and hovered label states on all four edges in a temporary portable instance. Without flags, the harness includes the release build and PE check but skips rendering. Outside `-Quick`, it also runs `cargo-audit` if installed.
 
-[Windows CI](.github/workflows/quality.yml) runs `-Deep` for pull requests and pushes to `main`. This includes `-RenderSmoke` plus six Windows integration tests: COM lifetime, folder watch recovery, WIC, window messaging, WinHTTP setup without sending a request, and text decoding. It builds a temporary portable ZIP without replacing release artifacts and checks its file list, empty marker, license notices and executable SHA-256. Check the actual distribution archive with `scripts/verify-portable.ps1 -Zip <zip> -Exe <verified-exe>`.
+[Windows CI](.github/workflows/quality.yml) runs `-Deep` for pull requests and pushes to `main`. This includes `-RenderSmoke`, synthetic transfer and sampler checks, and seven Windows tests: forced termination of an isolated test writer, COM lifetime, folder watch recovery, WIC, window messaging, WinHTTP setup without sending a request, and text decoding. It builds a temporary portable ZIP without replacing release artifacts and checks its file list, empty marker, license notices and executable SHA-256. Check the actual distribution archive with `scripts/verify-portable.ps1 -Zip <zip> -Exe <verified-exe>`. Separately, `scripts/test-installer.ps1 -Exe <verified-exe>` requires Inno Setup 6 and checks an isolated build and its hashes, not installation.
 
 The separate settings soak resizes an isolated debug settings window and sends scroll input, checking frame widths, config preservation and clean exit. Growth of more than 128 MiB private memory or 128 handles between warmup and shutdown fails the test. This catches large changes, not all leaks or long-running dock issues. The [GoliDeck project skill](.cursor/skills/golideck-quality/SKILL.md) documents independent review and manual checks in Japanese.
 
