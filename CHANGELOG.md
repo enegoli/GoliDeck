@@ -1,0 +1,19 @@
+# GoliDeck
+
+## v0.1.4
+
+[v0.1.3](https://github.com/enegoli/GoliDeck/releases/tag/v0.1.3) からの主な変更です。
+
+- [PR #8](https://github.com/enegoli/GoliDeck/pull/8) の自動履歴・手動退避・登録取り消しを拡張。全般タブで直前・保留・日次履歴を比較して復元可能に。復元、競合上書き、取り込みで確認中の変更を検出。退避を一時ファイルで同期し、完了後に番号付きで確定。
+- ドックの登録操作を最大16件、推定約1 MiBまで取り消し・やり直し可能に。メニューと再描画前の古い項目位置を無効化。実ファイルは対象外。
+- ドック内のアイテムをグループへ移動できなかった場合に、空き枠が縮むアニメーションを表示しないよう修正。
+- アイテムをドック外へドラッグして削除したとき、端にアイコンやラベルの一部が残る不具合を修正。
+- 限定的な App Paths 参考表示と、共有前に確認できる診断情報を設定画面に追加。自動修復・送信なし。
+- 開発用 PowerShell に[新規フォルダへの設定・素材の移行、長時間 CSV 集計、検証手順](docs/operations.ja.md)を追加。
+- 強制終了と復旧、読み取り専用、世代の競合を回帰試験へ追加。配布用インストーラーのステージ分離と照合を追加。終了要求後も設定画面やドックが残る場合は更新・アンインストールを続行しない。
+
+GoliDeck 0.1.4 adds selectable recovery, staged backups, conflict rechecks, bounded multi-step registration undo/redo, optional link hints and diagnostic preview. Dragging an item off the dock no longer leaves fragments of icons or labels at the edge. The source tree includes offline profile transfer, soak summaries, interrupted-writer tests and an isolated installer build check. See the [English README](README.md).
+
+## [v0.1.3](https://github.com/enegoli/GoliDeck/releases/tag/v0.1.3)
+
+設定修復後の保護、区分別の保存競合対策、Web タイトル再取得、ドロップ拒否時の警告。
