@@ -144,9 +144,16 @@ cargo build --release
 # Run workspace tests
 cargo test --workspace
 
-# Run the full verification harness (core tests, workspace tests, clippy -D warnings, release build, PE IAT allowlist audit)
-powershell -ExecutionPolicy Bypass -File scripts\security-harness.ps1
+# Development: locked workspace tests, required regression results and strict Clippy
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -Quick
+
+# Release candidate: also build, check PE imports and test offscreen rendering
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -RenderSmoke
 ```
+
+Missing or ignored required tests fail the run. `-RenderSmoke` compares resting and hovered label states on all four edges in a temporary portable instance. Without flags, the harness includes the release build and PE check but skips rendering. Outside `-Quick`, it also runs `cargo-audit` if installed.
+
+[Windows CI](.github/workflows/quality.yml) runs `-RenderSmoke` for pull requests and pushes to `main`. Interactive behavior still needs separate verification. The [GoliDeck project skill](.cursor/skills/golideck-quality/SKILL.md) documents the workflow and regression scenarios in Japanese.
 
 Security & runtime hardening:
 - The C runtime is statically linked (`.cargo\config.toml`) and DLL resolution is restricted to `System32` (`/DEPENDENTLOADFLAG:0x800` in `build.rs`), preventing DLL hijacking from the executable's directory

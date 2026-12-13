@@ -1,0 +1,9 @@
+---
+description: GoliDeck の Rust・ビルド・配布に関する変更時の回帰検証
+globs: "**/*.rs,**/Cargo.toml,Cargo.lock,.cargo/config.toml,scripts/*.ps1,installer/*.ps1,installer/*.iss,.github/workflows/*.yml,security/allowed-imports.txt"
+alwaysApply: false
+---
+
+GoliDeck の実装・修正・検証では `.cursor/skills/golideck-quality/SKILL.md` を参照し、変更に合った検証を選ぶ。調査・レビューだけの依頼では編集しない。
+
+例：設定保存の修正では修復後のファイルと別ウィンドウの変更が残ることを確認する。`-Quick` の成功だけで実機操作や配布物の確認を完了扱いにしない。
