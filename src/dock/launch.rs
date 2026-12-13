@@ -39,6 +39,19 @@ impl Drop for ComGuard {
 
 type LaunchCommand = (String, String, String);
 
+/// Accept a quoted path or a bare app name, but validate the exact file we will launch.
+pub fn browser_program(value: &str) -> Option<String> {
+    let expanded = expand_env(value.trim());
+    let raw = expanded.trim();
+    let path = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(raw);
+    let program = if !path.is_empty() && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        format!("{path}.exe")
+    } else {
+        path.to_owned()
+    };
+    is_safe_drop_target_path(&program).then_some(program)
+}
+
 /// Execute the checked program itself: asking the shell to reopen the link could
 /// select a different target. Keep its preset arguments and working directory.
 fn argument_command(
@@ -90,12 +103,11 @@ pub fn command_for(item: &Item, extra_files: &[String]) -> Option<(String, Strin
             if !crate::config::is_web_url(url) {
                 return None;
             }
-            let browser = expand_env(item.browser.trim());
-            if browser.is_empty() {
+            if item.browser.trim().is_empty() {
                 Some((url.to_string(), String::new(), String::new()))
             } else {
                 let (browser, args, mut dir) = argument_command(
-                    browser, quote_arg(url), String::new(), crate::resolve::shortcut_command,
+                    browser_program(&item.browser)?, quote_arg(url), String::new(), crate::resolve::shortcut_command,
                 )?;
                 if dir.is_empty() && let Some(parent) = Path::new(&browser).parent() {
                     dir = parent.to_string_lossy().into_owned();
@@ -284,6 +296,7 @@ pub fn launch(item: &Item, extra_files: Vec<String>) {
     std::thread::spawn(move || {
         let _com = ComGuard::new();
         let Some((file, params, dir)) = command_for(&item, &extra_files) else {
+            crate::util::log("launch refused: invalid or unsupported target or shortcut destination");
             return;
         };
         let verb = runs_elevated(&item, &file).then_some("runas");
@@ -390,6 +403,16 @@ pub fn recycle(files: Vec<String>) {
     file_op(FO_DELETE, files, None);
 }
 
+/// Drag-over runs for every mouse move. Defer probing folder stacks (including
+/// network shares) until drop; shortcuts still need to be classified.
+pub fn folder_candidate(item: &Item) -> bool {
+    if item.is_folder_stack() {
+        !item.target.trim().is_empty()
+    } else {
+        folder_target(item).is_some()
+    }
+}
+
 /// Target folder of an item if it points to a directory.
 pub fn folder_target(item: &Item) -> Option<String> {
     if item.kind != ItemKind::Shortcut && !item.is_folder_stack() {
@@ -404,7 +427,7 @@ pub fn folder_target(item: &Item) -> Option<String> {
 }
 
 /// True if dropping files onto this item should open them with it.
-/// Batch scripts (`.bat` / `.cmd`) are rejected to prevent `cmd.exe` metacharacter injection.
+/// Reject scripts and command hosts before accepting a drop.
 pub fn accepts_files(item: &Item) -> bool {
     if item.kind != ItemKind::Shortcut {
         return false;
@@ -450,8 +473,10 @@ mod tests {
     #[test]
     fn missing_stack_folder_is_not_a_drop_target() {
         let stack = Item::stack("Missing", "");
+        assert!(!folder_candidate(&stack));
         assert_eq!(folder_target(&stack), None);
         let stack = Item::stack("Not a folder", file!());
+        assert!(folder_candidate(&stack));
         assert_eq!(folder_target(&stack), None);
     }
 
@@ -463,7 +488,7 @@ mod tests {
             })
         };
         assert!(command(None).is_none());
-        for path in ["app.bat", "app.CMD", "cmd.exe", "other.lnk", ""] {
+        for path in ["app.bat", "app.CMD", "cmd.exe", "powershell.exe", "other.lnk", ""] {
             assert!(command(Some(path)).is_none());
         }
         assert_eq!(
@@ -471,12 +496,22 @@ mod tests {
             Some(("editor.exe".into(), "--open doc.txt".into(), r"C:\Work".into()))
         );
         let mut web = Item::web("Page", "https://example.org/");
-        for browser in ["cmd.exe", "browser.bat", "browser.cmd"] {
+        for browser in ["cmd.exe", "browser.bat", "browser.cmd", "powershell", "\"PowerShell.exe\""] {
             web.browser = browser.into();
             assert!(command_for(&web, &[]).is_none());
         }
-        web.browser = "browser.exe".into();
-        assert!(command_for(&web, &[]).is_some());
+        for (input, expected) in [
+            ("browser.exe", "browser.exe"),
+            ("firefox", "firefox.exe"),
+            (r#""C:\Program Files\Browser\browser.exe""#, r"C:\Program Files\Browser\browser.exe"),
+        ] {
+            web.browser = input.into();
+            assert_eq!(command_for(&web, &[]).unwrap().0, expected);
+        }
+        let shell = Item::shortcut("PowerShell", "powershell.exe");
+        assert!(!accepts_files(&shell));
+        assert!(command_for(&shell, &["doc.txt".into()]).is_none());
+        assert!(command_for(&shell, &[]).is_some());
     }
 
     #[test]

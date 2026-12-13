@@ -39,7 +39,7 @@ fn unescape(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(end) = rest.find(';').filter(|&e| e < 10) else {
+        let Some(end) = rest.bytes().take(10).position(|b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -550,4 +550,17 @@ pub(crate) fn gradient_colors(tags: &[Tag]) -> HashMap<String, [u8; 3]> {
             }
     }
     map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescape_bounds_entity_lookahead_in_bytes() {
+        assert_eq!(unescape("&#0000065;&#00000065;"), "A&#00000065;");
+        assert_eq!(unescape("&1あいう&amp;"), "&1あいう&");
+        let bare = "&".repeat(64 * 1024);
+        assert_eq!(unescape(&bare), bare);
+    }
 }

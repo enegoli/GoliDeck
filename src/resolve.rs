@@ -252,9 +252,9 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
-            for ext in ["exe", "bat", "cmd"] {
-                let target = dir.join(format!("sample.{ext}"));
-                let path = dir.join(format!("sample-{ext}.lnk"));
+            for name in ["sample.exe", "sample.bat", "sample.cmd", "powershell.exe"] {
+                let target = dir.join(name);
+                let path = dir.join(format!("{name}.lnk"));
                 std::fs::write(&target, []).unwrap();
                 let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
                 link.SetPath(&HSTRING::from(target.as_os_str())).unwrap();
@@ -264,7 +264,7 @@ mod tests {
                 file.Save(&HSTRING::from(path.as_os_str()), true).unwrap();
                 let item = crate::config::Item::shortcut("Sample", path.to_string_lossy());
                 let command = crate::dock::launch::command_for(&item, &["doc.txt".into()]);
-                if ext == "exe" {
+                if name == "sample.exe" {
                     let (program, args, cwd) = command.unwrap();
                     assert_eq!(Path::new(&program), target);
                     assert_eq!(args, "--open doc.txt");

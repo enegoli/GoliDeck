@@ -1,6 +1,6 @@
 [package]
 name = "golideck-core"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 authors = ["enegolin"]
 description = "Platform-independent pure logic and security validators for GoliDeck"

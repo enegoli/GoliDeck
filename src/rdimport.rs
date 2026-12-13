@@ -340,7 +340,7 @@ pub fn import() -> Result<(Config, ImportReport), String> {
         cfg.style.skin_opacity = pct(v);
     }
     if let Some(v) = src.num("", "HideLabels") {
-        cfg.style.show_labels = v == 0;
+        cfg.style.label_mode = if v == 0 { LabelMode::Hover } else { LabelMode::Never };
     }
     if let Some(v) = src.get("", "FontName")
         && !v.trim().is_empty() {

@@ -21,6 +21,7 @@ const RETRY_AFTER: Duration = Duration::from_secs(24 * 3600);
 const PAGE_LIMIT: usize = 2 << 20;
 const ICON_LIMIT: usize = 1 << 20;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+const ICON_RESERVE: Duration = Duration::from_secs(2);
 
 /// What was found out about a page.
 #[derive(Debug, Clone, Default)]
@@ -73,14 +74,25 @@ fn allowed_resource(parent: &str, resource: &str) -> bool {
     }
 }
 
+/// Page and manifest share an earlier cutoff. Icons can use all unused time,
+/// including the reserve, without extending the overall network deadline.
+fn fetch_deadlines(start: Instant) -> (Instant, Instant) {
+    let deadline = start + FETCH_TIMEOUT;
+    (deadline - ICON_RESERVE, deadline)
+}
+
 /// Fetches the page title and icon (blocking: call on a worker thread with COM initialized).
 pub fn fetch(url: &str, loader: &ImageLoader) -> PageInfo {
-    // One network deadline for the page, manifest, redirects and every icon candidate.
-    let deadline = Instant::now() + FETCH_TIMEOUT;
+    let (metadata_deadline, icon_deadline) = fetch_deadlines(Instant::now());
     let mut info = PageInfo { url: url.to_string(), ..Default::default() };
     let mut candidates: Vec<(i32, String)> = Vec::new();
     let mut page_url = url.to_string();
-    match crate::net::get(url, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", PAGE_LIMIT, deadline) {
+    match crate::net::get(
+        url,
+        "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+        PAGE_LIMIT,
+        metadata_deadline,
+    ) {
         Ok(r) if (200..300).contains(&r.status) => {
             page_url = r.final_url.clone();
             if r.content_type.to_ascii_lowercase().contains("html") || r.content_type.is_empty() {
@@ -94,7 +106,7 @@ pub fn fetch(url: &str, loader: &ImageLoader) -> PageInfo {
                 if let Some(m) = manifest_link(head, &base)
                     && allowed_resource(&page_url, &m)
                 {
-                    candidates.extend(manifest_icons(&m, deadline));
+                    candidates.extend(manifest_icons(&m, metadata_deadline));
                 }
             }
         }
@@ -113,7 +125,7 @@ pub fn fetch(url: &str, loader: &ImageLoader) -> PageInfo {
         return info;
     }
     for (_, icon_url) in candidates.iter().take(5) {
-        if let Some(path) = download_icon(icon_url, url, loader, deadline) {
+        if let Some(path) = download_icon(icon_url, url, loader, icon_deadline) {
             info.icon = Some(path);
             break;
         }
@@ -250,7 +262,15 @@ fn manifest_icons(url: &str, deadline: Instant) -> Vec<(i32, String)> {
 
 #[cfg(test)]
 mod resource_tests {
-    use super::allowed_resource;
+    use super::{Duration, Instant, allowed_resource, fetch_deadlines};
+
+    #[test]
+    fn slow_metadata_leaves_time_for_icons_within_the_original_deadline() {
+        let start = Instant::now();
+        let (metadata, icons) = fetch_deadlines(start);
+        assert_eq!(icons - start, Duration::from_secs(8));
+        assert_eq!(icons - metadata, Duration::from_secs(2));
+    }
 
     #[test]
     fn resources_cannot_downgrade_their_parent() {

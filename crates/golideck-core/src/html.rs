@@ -68,7 +68,7 @@ pub fn html_unescape(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let end = rest.find(';').filter(|&e| e > 1 && e < 12);
+        let end = rest.bytes().take(12).position(|b| b == b';').filter(|&e| e > 1);
         let decoded = end.and_then(|e| {
             let ent = &rest[1..e];
             let c = match ent {
@@ -278,6 +278,14 @@ mod tests {
         <link rel=apple-touch-icon href="touch.png">
         <link rel="icon" type="image/svg+xml" href="https://cdn.example.com/i.svg">
         </head><body><link rel="icon" href="/late.png"></body></html>"#;
+
+    #[test]
+    fn unescape_bounds_entity_lookahead_in_bytes() {
+        assert_eq!(html_unescape("&#000000065;&#0000000065;"), "A&#0000000065;");
+        assert_eq!(html_unescape("&あいうえ&amp;"), "&あいうえ&");
+        let bare = "&".repeat(64 * 1024);
+        assert_eq!(html_unescape(&bare), bare);
+    }
 
     #[test]
     fn parses_pages() {

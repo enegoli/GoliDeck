@@ -1,5 +1,7 @@
 //! Scanline fill, distance-field stroke, and premultiplied RGBA compositing.
 
+use std::ops::Range;
+
 use super::Cap;
 use super::path::SubPath;
 
@@ -13,6 +15,52 @@ impl RenderBudget {
     }
 }
 
+/// Clipped device-space bounds of a paint, including any stroke padding.
+pub(super) struct Bounds {
+    x: Range<usize>,
+    y: Range<usize>,
+}
+
+impl Bounds {
+    fn new(
+        points: impl Iterator<Item = (f32, f32)>,
+        w: usize,
+        h: usize,
+        pad: f32,
+        budget: &mut RenderBudget,
+    ) -> Option<Self> {
+        let (mut left, mut top) = (f32::MAX, f32::MAX);
+        let (mut right, mut bottom) = (f32::MIN, f32::MIN);
+        for (x, y) in points {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+        let x = clipped_range(left, right, pad, w);
+        let y = clipped_range(top, bottom, pad, h);
+        budget.charge(x.len().checked_mul(y.len())?)?;
+        Some(Self { x, y })
+    }
+
+    /// Only these pixels can have changed. Reset them as we composite so the
+    /// shared coverage mask is clean for the next paint, even when bounds overlap.
+    pub(super) fn composite(self, out: &mut [u8], cov: &mut [f32], w: usize, rgb: [u8; 3], alpha: f32) {
+        if self.x.is_empty() {
+            return;
+        }
+        for y in self.y {
+            let start = y * w + self.x.start;
+            let end = y * w + self.x.end;
+            composite_row(&mut out[start * 4..end * 4], &mut cov[start..end], rgb, alpha);
+        }
+    }
+}
+
+fn clipped_range(lo: f32, hi: f32, pad: f32, limit: usize) -> Range<usize> {
+    ((lo - pad).floor() as usize).min(limit)..((hi + pad).ceil() as usize).min(limit)
+}
+
 /// Coverage (0..1) of the filled shape, per pixel.
 pub(super) fn fill_coverage(
     subs: &[SubPath],
@@ -21,8 +69,7 @@ pub(super) fn fill_coverage(
     even_odd: bool,
     cov: &mut [f32],
     budget: &mut RenderBudget,
-) -> Option<()> {
-    budget.charge(cov.len())?;
+) -> Option<Bounds> {
     struct Edge {
         x0: f32,
         y0: f32,
@@ -46,28 +93,17 @@ pub(super) fn fill_coverage(
             edges.push(Edge { x0, y0, x1, y1, dir });
         }
     }
-    if edges.is_empty() {
-        return Some(());
+    let points = edges.iter().flat_map(|e| [(e.x0, e.y0), (e.x1, e.y1)]);
+    let bounds = Bounds::new(points, w, h, 0.0, budget)?;
+    if bounds.x.is_empty() || bounds.y.is_empty() {
+        return Some(bounds);
     }
-    let ymin = edges
-        .iter()
-        .map(|e| e.y0)
-        .fold(f32::MAX, f32::min)
-        .floor()
-        .clamp(0.0, h as f32) as usize;
-    let ymax = (edges
-        .iter()
-        .map(|e| e.y1)
-        .fold(f32::MIN, f32::max)
-        .ceil()
-        .clamp(0.0, h as f32) as usize)
-        .min(h);
     const SS: usize = 5;
-    budget.charge((ymax - ymin).checked_mul(SS)?.checked_mul(w + edges.len())?)?;
+    let samples = bounds.y.len().checked_mul(SS)?;
+    budget.charge(samples.checked_mul(bounds.x.len() + edges.len())?)?;
     let mut xs: Vec<(f32, i32)> = Vec::new();
-    let mut row = vec![0f32; w + 1];
-    for y in ymin..ymax {
-        row.iter_mut().for_each(|v| *v = 0.0);
+    for y in bounds.y.clone() {
+        let row = &mut cov[y * w..(y + 1) * w];
         for s in 0..SS {
             let sy = y as f32 + (s as f32 + 0.5) / SS as f32;
             xs.clear();
@@ -91,7 +127,8 @@ pub(super) fn fill_coverage(
                 if !inside {
                     continue;
                 }
-                let (xa, xb) = (xs[k].0.max(0.0), xs[k + 1].0.min(w as f32));
+                let xa = xs[k].0.max(bounds.x.start as f32);
+                let xb = xs[k + 1].0.min(bounds.x.end as f32);
                 if xb <= xa {
                     continue;
                 }
@@ -102,12 +139,11 @@ pub(super) fn fill_coverage(
                 }
             }
         }
-        let line = &mut cov[y * w..(y + 1) * w];
-        for (o, r) in line.iter_mut().zip(row.iter()) {
-            *o = (*o + r / SS as f32).min(1.0);
+        for c in &mut row[bounds.x.clone()] {
+            *c = (*c / SS as f32).min(1.0);
         }
     }
-    Some(())
+    Some(bounds)
 }
 
 /// Coverage of the stroked outline: distance to the polyline, so joins are round.
@@ -119,14 +155,19 @@ pub(super) fn stroke_coverage(
     cap: Cap,
     cov: &mut [f32],
     budget: &mut RenderBudget,
-) -> Option<()> {
-    budget.charge(cov.len())?;
+) -> Option<Bounds> {
     let r = width * 0.5;
     let (r_draw, alpha) = if width < 1.0 {
         (0.5, width.max(0.0))
     } else {
         (r, 1.0)
     };
+    let pad = r_draw + 1.0;
+    let points = subs.iter().flat_map(|s| s.pts.iter().copied());
+    let bounds = Bounds::new(points, w, h, pad, budget)?;
+    if bounds.x.is_empty() || bounds.y.is_empty() {
+        return Some(bounds);
+    }
     for s in subs {
         let mut pts = s.pts.clone();
         if s.closed && pts.len() > 1 && pts.first() != pts.last() {
@@ -167,15 +208,15 @@ pub(super) fn stroke_coverage(
             if len < 1e-6 && cap == Cap::Butt && !s.closed {
                 continue;
             }
-            let pad = r_draw + 1.0;
-            let x0 = ((a.0.min(b.0) - pad).floor().clamp(0.0, w as f32)) as usize;
-            let y0 = ((a.1.min(b.1) - pad).floor().clamp(0.0, h as f32)) as usize;
-            let x1 = ((a.0.max(b.0) + pad).ceil().clamp(0.0, w as f32) as usize).min(w);
-            let y1 = ((a.1.max(b.1) + pad).ceil().clamp(0.0, h as f32) as usize).min(h);
-            budget.charge((x1 - x0) * (y1 - y0))?;
-            for y in y0..y1 {
+            let xs = clipped_range(a.0.min(b.0), a.0.max(b.0), pad, w);
+            let ys = clipped_range(a.1.min(b.1), a.1.max(b.1), pad, h);
+            if xs.is_empty() || ys.is_empty() {
+                continue;
+            }
+            budget.charge(xs.len().checked_mul(ys.len())?)?;
+            for y in ys {
                 let py = y as f32 + 0.5;
-                for x in x0..x1 {
+                for x in xs.clone() {
                     let px = x as f32 + 0.5;
                     let (qx, qy) = (px - a.0, py - a.1);
                     let t = qx * ux + qy * uy;
@@ -201,12 +242,13 @@ pub(super) fn stroke_coverage(
             }
         }
     }
-    Some(())
+    Some(bounds)
 }
 
 /// Source-over of a coverage mask in one color onto premultiplied RGBA.
-pub(crate) fn composite(out: &mut [u8], cov: &[f32], rgb: [u8; 3], alpha: f32) {
-    for (i, &c) in cov.iter().enumerate() {
+fn composite_row(out: &mut [u8], cov: &mut [f32], rgb: [u8; 3], alpha: f32) {
+    for (i, slot) in cov.iter_mut().enumerate() {
+        let c = std::mem::take(slot);
         if c <= 0.0 {
             continue;
         }

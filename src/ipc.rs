@@ -173,11 +173,18 @@ pub fn send_preview(cfg: &crate::config::Config) -> bool {
     }
     let Some(sender) = CONFIRM_WINDOW.with(|window| *window) else { return false };
     let Ok(text) = toml::to_string(cfg) else { return false };
-    PENDING.set(Some(text));
-    let sent = PENDING.with_borrow(|pending| {
-        pending.as_ref().is_some_and(|text| send_data(dock, sender, PREVIEW_MAGIC, text.as_bytes()))
-    });
-    PENDING.set(None);
+    with_pending_preview(text, |bytes| send_data(dock, sender, PREVIEW_MAGIC, bytes))
+}
+
+fn with_pending_preview(text: String, send: impl FnOnce(&[u8]) -> bool) -> bool {
+    if text.is_empty() || text.len() > MAX_PREVIEW_BYTES {
+        return false;
+    }
+    // A synchronous send can dispatch nested messages. Keep its bytes local and
+    // restore any outer preview without borrowing PENDING across the callback.
+    let previous = PENDING.replace(Some(text.clone()));
+    let sent = send(text.as_bytes());
+    PENDING.set(previous);
     sent
 }
 
@@ -219,10 +226,28 @@ pub fn start_dock() {
     }
 }
 
-#[cfg(all(test, feature = "live-os-tests"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn nested_preview_restores_the_outer_confirmation() {
+        let pending = || PENDING.with_borrow(Clone::clone);
+        assert!(with_pending_preview("outer".into(), |outer| {
+            assert_eq!(pending().as_deref(), Some("outer"));
+            assert!(!with_pending_preview("inner".into(), |inner| {
+                assert_eq!(pending().as_deref(), Some("inner"));
+                assert_eq!(inner, b"inner");
+                false
+            }));
+            assert_eq!(outer, b"outer");
+            assert_eq!(pending().as_deref(), Some("outer"));
+            true
+        }));
+        assert_eq!(pending(), None);
+    }
+
+    #[cfg(feature = "live-os-tests")]
     #[test]
     #[ignore = "uses a message-only window; does not contact a running dock"]
     fn preview_requires_the_pending_bytes_and_another_process() {

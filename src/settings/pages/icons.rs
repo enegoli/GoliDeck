@@ -5,7 +5,7 @@ use eframe::egui;
 use egui::TextureHandle;
 
 use super::{lightweight_note, split_preview};
-use crate::config::{ClickEffect, StackEffect, ZoomEffect};
+use crate::config::{ClickEffect, LabelMode, StackEffect, ZoomEffect};
 use crate::i18n::tr;
 use crate::settings::anim_preview;
 use crate::settings::items::style_editor;
@@ -144,16 +144,10 @@ impl SettingsApp {
     fn labels_card(&mut self, ui: &mut egui::Ui, dark: bool) {
         card(ui, tr("Item Labels", "名前のラベル"), |ui| {
             let s = &mut self.cfg.style;
-            toggle_row(
-                ui,
-                tr("Show labels", "名前を表示"),
-                tr(
-                    "Displays the item's name when hovering over an icon.",
-                    "マウスを乗せたアイコンの名前を表示します。",
-                ),
-                &mut s.show_labels,
-            );
-            if !s.show_labels {
+            row(ui, tr("Show labels", "名前を表示"), "", |ui| {
+                segments(ui, &mut s.label_mode, &LabelMode::ALL, LabelMode::label);
+            });
+            if s.label_mode == LabelMode::Never {
                 return;
             }
             ui.add_space(6.0);

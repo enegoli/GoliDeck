@@ -81,6 +81,7 @@ const TWO_COLUMNS_MAX: f32 = 1600.0;
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Confirm {
     Import,
+    Discard,
     ResetAll,
     ResetPage(Page),
 }
@@ -288,6 +289,18 @@ impl SettingsApp {
         v
     }
 
+    fn mark_saved(&mut self) {
+        self.saved = self.cfg.clone();
+        self.file_mtime = mtime();
+        self.changed_at = None;
+        if self.confirm == Some(Confirm::Discard) {
+            self.confirm = None;
+        }
+        if !self.isolated {
+            self.dock_running = crate::ipc::notify_dock_reload();
+        }
+    }
+
     /// Live preview in the dock (at most ~30 times a second), saving a moment after the
     /// last change, and picking up changes made elsewhere (drag & drop in the dock).
     fn sync(&mut self, ctx: &egui::Context) {
@@ -303,21 +316,30 @@ impl SettingsApp {
             }
         }
         if self.cfg != self.saved {
+            let closing = !self.isolated && ctx.input(|i| i.viewport().close_requested());
             let t = *self.changed_at.get_or_insert_with(Instant::now);
-            if t.elapsed() >= Duration::from_millis(300) {
+            if closing || t.elapsed() >= Duration::from_millis(300) {
                 let c = self.cfg.clone().sanitized();
+                let was_blocked = save_blocked();
                 match crate::config::save_config(&c) {
                     Ok(()) => {
-                        self.saved = self.cfg.clone();
-                        self.file_mtime = mtime();
-                        if !self.isolated {
-                            self.dock_running = crate::ipc::notify_dock_reload();
+                        self.mark_saved();
+                        if was_blocked {
+                            self.set_status(crate::i18n::tr("Settings saved.", "設定を保存しました。"));
                         }
                     }
-                    Err(e) => self.set_status(format!(
-                        "{}: {e}",
-                        crate::i18n::tr("Could not save settings", "保存できませんでした")
-                    )),
+                    Err(e) => {
+                        if !save_blocked() {
+                            self.set_status(format!(
+                                "{}: {e}",
+                                crate::i18n::tr("Could not save settings", "保存できませんでした")
+                            ));
+                        }
+                        if closing {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                            self.confirm = Some(Confirm::Discard);
+                        }
+                    }
                 }
                 self.changed_at = None;
             } else {
@@ -327,7 +349,7 @@ impl SettingsApp {
             self.last_file_check = Instant::now();
             self.dock_running = !self.isolated && crate::ipc::dock_running();
             let m = mtime();
-            if m != self.file_mtime {
+            if m != self.file_mtime || save_blocked() {
                 self.file_mtime = m;
                 if let Ok(Some(c)) = crate::config::load_config()
                     && c != self.cfg {
@@ -466,9 +488,16 @@ impl SettingsApp {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        if save_blocked() {
+            ui.colored_label(ui.visuals().warn_fg_color, crate::i18n::tr(
+                "Saving paused: cannot read config.toml. Repair the file to resume saving.",
+                "config.toml を読み込めないため保存を停止中です。修復すると自動で再開します。",
+            ));
+        }
         ui.horizontal(|ui| {
             let msg = match &self.status {
                 Some((s, t)) if t.elapsed() < Duration::from_secs(8) => s.clone(),
+                _ if save_blocked() => return,
                 _ => crate::i18n::tr(
                     "Changes apply to the dock immediately and are saved automatically.",
                     "変更はすぐにドックに反映され、自動で保存されます。",
@@ -494,8 +523,16 @@ impl SettingsApp {
             Confirm::Import => (
                 crate::i18n::tr("Import RocketDock Settings", "RocketDock の設定を取り込む"),
                 crate::i18n::tr(
-                    "Your current items and settings will be replaced with those from RocketDock. Continue?",
-                    "現在のアイテムと設定は RocketDock のものに置き換えられます。よろしいですか？",
+                    "The current config.toml will be backed up to a .bak file and replaced with RocketDock settings. Continue?",
+                    "現在の config.toml を .bak ファイルに退避してから、RocketDock の設定に置き換えます。よろしいですか？",
+                )
+                .to_string(),
+            ),
+            Confirm::Discard => (
+                crate::i18n::tr("Unsaved changes", "未保存の変更"),
+                crate::i18n::tr(
+                    "Could not save settings. Discard changes and close? Cancel to keep editing and retry saving.",
+                    "設定を保存できませんでした。変更を破棄して閉じますか？ キャンセルすると編集を続け、保存を再試行します。",
                 )
                 .to_string(),
             ),
@@ -555,11 +592,28 @@ impl SettingsApp {
         });
         if ok {
             match kind {
+                Confirm::Discard => {
+                    self.cfg = self.saved.clone();
+                    if !self.isolated {
+                        crate::ipc::send_preview(&self.cfg.clone().sanitized());
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 Confirm::Import => match crate::rdimport::import() {
-                    Ok((c, r)) => {
-                        let lang = self.cfg.settings.language;
+                    Ok((mut c, r)) => {
+                        c.settings.language = self.cfg.settings.language;
+                        // Commit before changing the live preview or the autosave candidate.
+                        if let Err(e) = save_imported_config(&c) {
+                            self.set_status(format!("{}: {e}", crate::i18n::tr(
+                                "Backup or save failed. Import cancelled",
+                                "退避または保存に失敗したため、取り込みを中止しました",
+                            )));
+                            self.confirm = None;
+                            return;
+                        }
                         self.cfg = c;
-                        self.cfg.settings.language = lang;
+                        self.previewed = self.cfg.clone();
+                        self.mark_saved();
                         self.refresh_skins(true);
                         self.thumbs.clear();
                         self.selected = if self.cfg.items.is_empty() { None } else { Some(0) };

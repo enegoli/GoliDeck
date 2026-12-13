@@ -297,7 +297,7 @@ impl Dock {
                     && (item.kind == ItemKind::Group
                         || (all_files
                             && (item.kind == ItemKind::RecycleBin
-                                || launch::folder_target(item).is_some()))
+                                || launch::folder_candidate(item)))
                         || (all_files_or_urls && launch::accepts_files(item)));
                 let slot = &l.slots[si];
                 let t = (along - slot.start) / slot.len.max(1.0);
@@ -325,7 +325,7 @@ impl Dock {
                     DROPEFFECT_MOVE
                 } else if item.kind == ItemKind::Group {
                     DROPEFFECT_LINK
-                } else if keys & 0x4 != 0 && launch::folder_target(item).is_some() {
+                } else if keys & 0x4 != 0 && launch::folder_candidate(item) {
                     DROPEFFECT_MOVE
                 } else {
                     DROPEFFECT_COPY

@@ -352,7 +352,8 @@ impl SettingsApp {
                 });
                 if !item.browser.trim().is_empty() {
                     ui.horizontal(|ui| {
-                        if let Some(t) = self.thumbs.file(ctx, item.browser.trim(), 32) {
+                        if let Some(path) = crate::dock::launch::browser_program(&item.browser)
+                            && let Some(t) = self.thumbs.file(ctx, &path, 32) {
                             image(ui, &t, 20.0);
                         }
                         ui.add(
@@ -367,6 +368,12 @@ impl SettingsApp {
                             item.browser = f.to_string_lossy().to_string();
                         }
                     });
+                    if !item.browser.trim().is_empty() && crate::dock::launch::browser_program(&item.browser).is_none() {
+                        ui.colored_label(ui.visuals().warn_fg_color, tr(
+                            "Choose a browser executable without command-line arguments.",
+                            "引数を含めずにブラウザーの実行ファイルを指定してください。",
+                        ));
+                    }
                 }
             },
         );

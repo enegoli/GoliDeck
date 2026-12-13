@@ -410,6 +410,41 @@ impl DockBackground {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelMode {
+    #[default]
+    Hover,
+    Always,
+    Never,
+}
+
+impl LabelMode {
+    pub const ALL: [Self; 3] = [Self::Hover, Self::Always, Self::Never];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hover => tr("On hover", "ホバー時のみ"),
+            Self::Always => tr("Always show", "常に表示"),
+            Self::Never => tr("Never show", "常に非表示"),
+        }
+    }
+
+    fn read<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Setting {
+            Mode(LabelMode),
+            Legacy(bool),
+        }
+        Ok(match Setting::deserialize(de)? {
+            Setting::Mode(mode) => mode,
+            Setting::Legacy(true) => Self::Hover,
+            Setting::Legacy(false) => Self::Never,
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct StyleConfig {
@@ -421,7 +456,8 @@ pub struct StyleConfig {
     pub skin: String,
     /// 0..=100
     pub skin_opacity: u8,
-    pub show_labels: bool,
+    #[serde(alias = "show_labels", deserialize_with = "LabelMode::read")]
+    pub label_mode: LabelMode,
     pub font_family: String,
     /// Label size in pixels (at 100% scaling).
     pub font_size: f32,
@@ -459,7 +495,7 @@ impl Default for StyleConfig {
             background: None,
             skin: String::new(),
             skin_opacity: 100,
-            show_labels: true,
+            label_mode: LabelMode::default(),
             font_family: tr("Segoe UI", "Yu Gothic UI").into(),
             font_size: 14.0,
             font_bold: true,
@@ -490,4 +526,25 @@ pub fn parse_color(s: &str) -> [u8; 3] {
 
 pub fn format_color(c: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_mode_preserves_old_settings_and_round_trips() {
+        for (input, expected) in [
+            ("", LabelMode::Hover),
+            ("show_labels = true", LabelMode::Hover),
+            ("show_labels = false", LabelMode::Never),
+        ] {
+            assert_eq!(toml::from_str::<StyleConfig>(input).unwrap().label_mode, expected);
+        }
+        for label_mode in LabelMode::ALL {
+            let style = StyleConfig { label_mode, ..Default::default() };
+            let saved = toml::to_string(&style).unwrap();
+            assert_eq!(toml::from_str::<StyleConfig>(&saved).unwrap(), style);
+        }
+    }
 }

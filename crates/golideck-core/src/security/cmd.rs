@@ -136,12 +136,16 @@ pub fn is_safe_drop_target_path(target: &str) -> bool {
         return false;
     }
     let name = program_name(target).to_ascii_lowercase();
+    // Quoting a path does not stop a command host from interpreting it as code.
     !name.contains(':')
-        && name != "cmd.exe"
+        && !matches!(
+            name.as_str(),
+            "cmd.exe" | "powershell.exe" | "pwsh.exe" | "wt.exe" | "wsl.exe" | "bash.exe" | "mshta.exe"
+        )
         && (name.ends_with(".exe") || name.ends_with(".com") || name.ends_with(".lnk"))
 }
 
-/// Only direct executables can receive untrusted arguments. Never quote for cmd.exe.
+/// Only direct executables can receive untrusted arguments. Check again after resolving links.
 pub fn is_safe_argument_program(target: &str) -> bool {
     is_safe_drop_target_path(target) && !target.to_ascii_lowercase().ends_with(".lnk")
 }
@@ -192,6 +196,18 @@ mod tests {
         assert!(!is_safe_drop_target_path(r"C:\Scripts\run.CMD"));
         assert!(is_batch_script_path(r"C:\Scripts\run.bat"));
         assert!(is_batch_script_path(r"C:\Scripts\run.CMD"));
+    }
+
+    #[test]
+    fn command_hosts_cannot_receive_dropped_arguments() {
+        for path in [
+            "powershell.exe", r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE",
+            "powershell.exe.", "pwsh.exe", "wt.exe", "wsl.exe", "bash.exe", "mshta.exe",
+        ] {
+            assert!(!is_safe_drop_target_path(path), "{path}");
+            assert!(!is_safe_argument_program(path), "{path}");
+        }
+        assert!(is_safe_argument_program("editor.exe"));
     }
 
     #[test]

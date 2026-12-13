@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, RECT};
@@ -779,8 +780,26 @@ impl Dock {
     }
 
     pub(crate) fn save_config(&self) {
+        static WARNED: AtomicBool = AtomicBool::new(false);
         if let Err(e) = crate::config::save_config(&self.cfg) {
             crate::util::log(&format!("saving config failed: {e}"));
+            // Background updates can also save. Warn once per failure streak,
+            // without running a nested message loop in the dock's window procedure.
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                let message = crate::i18n::tr(
+                    "Dock changes were not saved. Check config.toml and its permissions, then make another change to retry.",
+                    "ドックの変更を保存できませんでした。config.toml の内容とアクセス権を確認してください。次の変更時に保存を再試行します。",
+                );
+                let _ = std::thread::Builder::new().spawn(move || {
+                    rfd::MessageDialog::new()
+                        .set_title("GoliDeck")
+                        .set_level(rfd::MessageLevel::Warning)
+                        .set_description(message)
+                        .show();
+                });
+            }
+        } else {
+            WARNED.store(false, Ordering::Relaxed);
         }
     }
 

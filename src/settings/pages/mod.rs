@@ -155,7 +155,7 @@ impl SettingsApp {
                 e.reorder_ms = de.reorder_ms;
                 c.behavior.click_effect = d.behavior.click_effect;
                 let (s, ds) = (&mut c.style, &d.style);
-                s.show_labels = ds.show_labels;
+                s.label_mode = ds.label_mode;
                 s.font_family = ds.font_family.clone();
                 s.font_size = ds.font_size;
                 s.font_bold = ds.font_bold;

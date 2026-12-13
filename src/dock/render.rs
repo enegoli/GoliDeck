@@ -14,7 +14,7 @@ use windows_numerics::Matrix3x2;
 use super::gfx::{Bitmap, Canvas, Mask, Ramp, RectF, rectf};
 use super::glass::{BlurRegion, BlurShape};
 use super::{Bmp, Dock, DropAt, ScrollDir, SlotRef, ease, shapes};
-use crate::config::{BlurMode, ClickEffect, DockBackground, Edge, IconShape, IconStyle, ItemKind, ShowEffect, ZoomEffect, parse_color, try_parse_color};
+use crate::config::{BlurMode, ClickEffect, DockBackground, Edge, IconShape, IconStyle, ItemKind, LabelMode, ShowEffect, ZoomEffect, parse_color, try_parse_color};
 
 /// The area of an icon's plate (composed into the square at `left`, `top` of `size`
 /// pixels) for the desktop blur, kept a little inside the plate's antialiased edge.
@@ -194,13 +194,20 @@ impl Dock {
         }
         let title = self.cfg.items.get(idx)?.display_title();
         let fmt = self.text_format.as_ref()?;
-        let text: Vec<u16> = title.encode_utf16().collect();
+        let text: Vec<u16> = title.replace(['\r', '\n'], " ").encode_utf16().collect();
+        // Trim at the resting slot width, so zooming never invalidates the cached mask.
+        let g = self.geom;
+        let max_w = if self.cfg.style.label_mode == LabelMode::Always && g.edge.is_horizontal() {
+            (g.size + g.spacing - 4.0 * g.scale).max(1.0)
+        } else {
+            g.label_max_w
+        };
         unsafe {
-            let layout = self.gfx.dwrite.CreateTextLayout(&text, fmt, self.geom.label_max_w, 1000.0).ok()?;
+            let layout = self.gfx.dwrite.CreateTextLayout(&text, fmt, max_w, 1000.0).ok()?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m).ok()?;
             let mask = Rc::new(self.gfx.rasterize(&layout)?);
-            let entry = (mask, m.width.min(self.geom.label_max_w), m.height);
+            let entry = (mask, m.width.min(max_w), m.height);
             self.label_cache.insert(idx, entry.clone());
             Some(entry)
         }
@@ -297,22 +304,15 @@ impl Dock {
         // "Zoom" transition: icons grow out of the screen edge.
         let show_scale = if fx.show_effect == ShowEffect::Zoom { 0.5 + 0.5 * reveal } else { 1.0 };
 
-        // Label to show.
-        let mut label: Option<(usize, f32, f32)> = None; // (item, along center, icon top)
-        let show_label = self.cfg.style.show_labels
-            && self.hovering
-            && self.drag.is_none()
-            && self.reveal > 0.99
-            && self.ext_drag.as_ref().map(|e| matches!(e.at, DropAt::Onto(_))).unwrap_or(true);
         let hovered_slot = if self.hovering { lay.hit(self.mouse_along) } else { None };
-        if show_label
-            && let Some(si) = hovered_slot
-                && let SlotRef::Item(i) = lay.order[si]
-                    && !self.cfg.items[i].kind.is_divider() && !self.effects.contains_key(&i) {
-                        let s = lay.slots[si];
-                        label = Some((i, s.center(), lay.base + g.size * s.scale));
-                    }
-        let label_info = label.and_then(|(i, c, top)| self.label_layout(i).map(|l| (l, c, top)));
+        let mode = self.cfg.style.label_mode;
+        let hover_label = hovered_slot.filter(|&si| {
+            mode == LabelMode::Hover
+                && self.drag.is_none()
+                && self.reveal > 0.99
+                && self.ext_drag.as_ref().is_none_or(|e| matches!(e.at, DropAt::Onto(_)))
+                && matches!(lay.order[si], SlotRef::Item(i) if !self.cfg.items[i].kind.is_divider() && !self.effects.contains_key(&i))
+        });
 
         // Dirty region along the main axis (glows reach a little beyond their icon).
         let glow_reach = if fx.glow_on() || self.cfg.behavior.click_effect == ClickEffect::Flash { g.zoom_size * 0.6 } else { 0.0 };
@@ -323,7 +323,8 @@ impl Dock {
             a0 -= pad;
             a1 += pad;
         }
-        if let Some((_, c, _)) = &label_info {
+        if let Some(si) = hover_label {
+            let c = lay.slots[si].center();
             let half = if g.edge.is_horizontal() { g.label_max_w * 0.5 + 8.0 } else { g.label_h };
             a0 = a0.min(c - half);
             a1 = a1.max(c + half);
@@ -567,8 +568,48 @@ impl Dock {
             }
         }
 
-        // Label.
-        if let Some(((mask, tw, th), c, top)) = label_info {
+        // Persistent labels stay inside their icon's slot and scroll viewport.
+        // A single hover label can use the full width, as in older versions.
+        if mode == LabelMode::Always && self.reveal > 0.0 {
+            for (si, slot) in lay.slots.iter().enumerate() {
+                let SlotRef::Item(i) = lay.order[si] else { continue };
+                if self.cfg.items[i].kind.is_divider() {
+                    continue;
+                }
+                let (mut start, mut end) = (slot.start, slot.end());
+                if lay.is_scrollable_slot(si) && let Some((lo, hi)) = lay.clip {
+                    start = start.max(lo);
+                    end = end.min(hi);
+                }
+                if start >= end || end <= 0.0 || start >= g.along_len {
+                    continue;
+                }
+                cv.set_clip(Some(&self.local_rectf(start, end, 0.0, g.thick)));
+                self.draw_label(&mut cv, i, slot.center(), lay.base + g.size * slot.scale * show_scale);
+            }
+            cv.set_clip(None);
+        } else if let Some(si) = hover_label && let SlotRef::Item(i) = lay.order[si] {
+            let slot = lay.slots[si];
+            self.draw_label(&mut cv, i, slot.center(), lay.base + g.size * slot.scale);
+        }
+
+        self.gfx.surf = surf;
+        self.icon_blur = icon_blur;
+        if !self.offscreen {
+            let pos = POINT { x: g.x, y: g.y };
+            let dirty = if full { None } else { Some(dirty) };
+            if let Err(e) = self.gfx.present(self.hwnd, pos, dirty, alpha) {
+                crate::util::log(&format!("present failed: {e}"));
+            }
+            self.update_backdrop(&lay);
+        }
+        self.last_alpha = alpha;
+        self.full_present = false;
+    }
+
+    fn draw_label(&mut self, cv: &mut Canvas, i: usize, c: f32, top: f32) {
+        if let Some((mask, tw, th)) = self.label_layout(i) {
+            let g = self.geom;
             let gap = 6.0 * g.scale;
             let (lx, ly) = match g.edge {
                 Edge::Bottom | Edge::Top => {
@@ -598,19 +639,6 @@ impl Dock {
             }
             cv.draw_mask(&mask, lx, ly, parse_color(&st.font_color), 1.0);
         }
-
-        self.gfx.surf = surf;
-        self.icon_blur = icon_blur;
-        if !self.offscreen {
-            let pos = POINT { x: g.x, y: g.y };
-            let dirty = if full { None } else { Some(dirty) };
-            if let Err(e) = self.gfx.present(self.hwnd, pos, dirty, alpha) {
-                crate::util::log(&format!("present failed: {e}"));
-            }
-            self.update_backdrop(&lay);
-        }
-        self.last_alpha = alpha;
-        self.full_present = false;
     }
 
     /// Keeps the blur window under the glass (only while the dock is fully shown).

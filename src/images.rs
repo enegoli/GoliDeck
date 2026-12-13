@@ -242,10 +242,13 @@ impl ImageLoader {
                     }
                 }
             }
-            // Icons are never shown larger than 256 px: shrink big pictures right away
-            // (bounded memory, and no oversized buffers further on).
+            // Limit the original frame: downscaling can itself decode the entire source.
             let src: IWICBitmapSource = best.cast()?;
-            let (w, h) = Self::size_of(&src);
+            let (mut w, mut h) = (0, 0);
+            src.GetSize(&mut w, &mut h)?;
+            if crate::util::image_bytes(w, h).is_none() {
+                return Err(err("invalid source image dimensions"));
+            }
             if w.max(h) > 512 {
                 let s = 512.0 / w.max(h) as f32;
                 let scaler = self.wic.CreateBitmapScaler()?;
@@ -457,7 +460,38 @@ impl ImageLoader {
 #[cfg(all(test, feature = "live-os-tests"))]
 mod tests {
     use super::*;
+    use golideck_core::security::cmd::MAX_IMAGE_SIDE;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+
+    #[test]
+    #[ignore = "requires Windows COM/WIC"]
+    fn checks_source_dimensions_before_downscaling() {
+        // A single row or column of 32-bit BMP pixels keeps the fixture small.
+        let bmp = |w: u32, h: u32| {
+            let len = 54 + w * h * 4;
+            let mut bytes = vec![0u8; len as usize];
+            bytes[..2].copy_from_slice(b"BM");
+            bytes[2..6].copy_from_slice(&len.to_le_bytes());
+            bytes[10] = 54;
+            bytes[14] = 40;
+            bytes[18..22].copy_from_slice(&w.to_le_bytes());
+            bytes[22..26].copy_from_slice(&h.to_le_bytes());
+            bytes[26] = 1;
+            bytes[28] = 32;
+            bytes
+        };
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+        {
+            let loader = ImageLoader::new().expect("WIC factory");
+            let src = loader.load_bytes(&bmp(MAX_IMAGE_SIDE, 1)).unwrap();
+            assert_eq!(ImageLoader::size(&src), (512, 1));
+            for (w, h) in [(MAX_IMAGE_SIDE + 1, 1), (1, MAX_IMAGE_SIDE + 1)] {
+                let error = loader.load_bytes(&bmp(w, h)).unwrap_err();
+                assert_eq!(error.message(), "invalid source image dimensions");
+            }
+        }
+        unsafe { CoUninitialize() };
+    }
 
     #[test]
     #[ignore = "requires live Windows Shell AppsFolder and COM/WIC"]

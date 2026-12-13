@@ -5,7 +5,7 @@ mod raster;
 mod xml;
 
 use path::shape;
-use raster::{RenderBudget, composite, fill_coverage, stroke_coverage};
+use raster::{RenderBudget, fill_coverage, stroke_coverage};
 use xml::{Nums, TagKind, gradient_colors, parse_len, tokenize};
 
 const MAX_SVG_DEPTH: usize = 64;
@@ -221,9 +221,8 @@ fn render_with_budget(
                 if let Some(rgb) = resolve(style.fill) {
                     let a = style.fill_opacity * style.opacity;
                     if a.is_finite() && a > 0.0 {
-                        cov.iter_mut().for_each(|c| *c = 0.0);
-                        fill_coverage(&subs, size, size, style.even_odd, &mut cov, &mut budget)?;
-                        composite(&mut out, &cov, rgb, a);
+                        let bounds = fill_coverage(&subs, size, size, style.even_odd, &mut cov, &mut budget)?;
+                        bounds.composite(&mut out, &mut cov, size, rgb, a);
                         drawn = true;
                     }
                 }
@@ -231,9 +230,8 @@ fn render_with_budget(
                     let a = style.stroke_opacity * style.opacity;
                     let wdt = (style.stroke_width * style.xf.scale_factor()).min(size as f32 * 2.0);
                     if a.is_finite() && a > 0.0 && wdt.is_finite() && wdt > 0.0 {
-                        cov.iter_mut().for_each(|c| *c = 0.0);
-                        stroke_coverage(&subs, size, size, wdt, style.cap, &mut cov, &mut budget)?;
-                        composite(&mut out, &cov, rgb, a);
+                        let bounds = stroke_coverage(&subs, size, size, wdt, style.cap, &mut cov, &mut budget)?;
+                        bounds.composite(&mut out, &mut cov, size, rgb, a);
                         drawn = true;
                     }
                 }
@@ -266,6 +264,41 @@ mod tests {
         };
         assert!(render(line).is_some());
         assert!(render(&line.repeat(2)).is_none());
+    }
+
+    #[test]
+    fn narrow_full_height_shapes_fit_the_document_budget() {
+        let mut svg = String::from(r#"<svg viewBox="0 0 1024 1024">"#);
+        for x in (0..1024).step_by(32) {
+            svg.push_str(&format!(r#"<rect x="{x}" width="1" height="1024"/>"#));
+        }
+        svg.push_str("</svg>");
+        let img = render_svg(&svg, 1024, None).unwrap();
+        assert_eq!(alpha(&img, 0, 0), 255);
+        assert_eq!(alpha(&img, 992, 1023), 255);
+        assert_eq!(alpha(&img, 993, 1023), 0);
+    }
+
+    #[test]
+    fn fills_charge_both_pixels_and_scanline_edge_checks() {
+        let svg = r#"<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#;
+        // 100 composite pixels + 10 rows * 5 samples * (10 pixels + 2 edges).
+        assert!(render_with_budget(svg, 10, None, RenderBudget(700)).is_some());
+        assert!(render_with_budget(svg, 10, None, RenderBudget(699)).is_none());
+    }
+
+    #[test]
+    fn clipped_stroke_does_not_leave_coverage_for_the_next_fill() {
+        let svg = r#"<svg viewBox="0 0 100 100">
+            <path fill="none" stroke="red" stroke-width="2" d="M97 50H105"/>
+            <rect x="98.5" y="49" width="2" height="2" fill="blue" opacity="0.5"/>
+        </svg>"#;
+        let img = render_with_budget(svg, 100, None, RenderBudget(200)).unwrap();
+        let pixel = |x: usize, y: usize| &img.pixels[(y * 100 + x) * 4..(y * 100 + x + 1) * 4];
+        assert_eq!(pixel(97, 50), [255, 0, 0, 255]);
+        assert_eq!(pixel(98, 50), [191, 0, 64, 255]);
+        assert_eq!(pixel(99, 50), [128, 0, 128, 255]);
+        assert_eq!(alpha(&img, 99, 51), 0);
     }
 
     #[test]

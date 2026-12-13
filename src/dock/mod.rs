@@ -142,8 +142,8 @@ pub fn load_or_create_config() -> Config {
                     &HSTRING::from(format!(
                         "{}\n{recovery}\n\n{e}",
                         crate::i18n::tr(
-                            "Could not load the configuration file. Starting with default settings.",
-                            "設定ファイルを読み込めませんでした。既定の設定で起動します。",
+                            "Starting with defaults. Automatic saving is paused until config.toml is repaired or moved.",
+                            "設定ファイルを読み込めないため既定の設定で起動します。config.toml を修復するか移動するまで自動保存を停止します。",
                         )
                     )),
                     w!("GoliDeck"),

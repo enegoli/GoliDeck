@@ -44,7 +44,7 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         "グロー",
         "hover light effect 光 発光 ホバー マウスオーバー 視覚効果",
     ),
-    (Page::Icons, "Show labels", "名前を表示", "label title ラベル タイトル"),
+    (Page::Icons, "Show labels", "名前を表示", "label title on hover always show never show ラベル タイトル ホバー時のみ 常に表示 常に非表示"),
     (Page::Icons, "Font", "フォント", "typeface family label 書体 文字 ラベル"),
     (Page::Icons, "Font size", "文字の大きさ", "label size サイズ ラベル"),
     (Page::Icons, "Text color", "文字の色", "label color 色 ラベル"),

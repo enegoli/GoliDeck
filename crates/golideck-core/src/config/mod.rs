@@ -11,7 +11,7 @@ pub use crate::i18n::LanguageMode;
 pub use item::{Item, ItemKind, RunMode, StackPreview, StackView, is_web_url, scroll_bounds};
 pub use style::{
     BlurMode, DockBackground, EffectsConfig, GlassConfig, IconColorMode, IconShape, IconStyle,
-    ShowEffect, StackEffect, StyleConfig, ThemeMode, format_color, parse_color, try_parse_color,
+    LabelMode, ShowEffect, StackEffect, StyleConfig, ThemeMode, format_color, parse_color, try_parse_color,
 };
 
 use crate::i18n::tr;
