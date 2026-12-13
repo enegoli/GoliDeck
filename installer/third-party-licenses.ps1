@@ -12,7 +12,7 @@ $root = Split-Path $PSScriptRoot -Parent
 # Crates linked into the Windows build (normal dependencies only: build tools are not shipped).
 Push-Location $root
 try {
-    $lines = cargo tree --target x86_64-pc-windows-msvc -e normal --prefix none --format '{p}|{l}|{r}'
+    $lines = cargo tree --locked --target x86_64-pc-windows-msvc -e normal --prefix none --format '{p}|{l}|{r}'
     if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
 } finally { Pop-Location }
 

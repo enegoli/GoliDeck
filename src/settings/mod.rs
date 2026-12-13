@@ -792,7 +792,7 @@ impl eframe::App for SettingsApp {
                     });
                 });
             });
-        egui::CentralPanel::no_frame().show(ui, |ui| {
+        let _page_scroll_y = egui::CentralPanel::no_frame().show(ui, |ui| {
             let searching = !self.search.trim().is_empty();
             let margin = egui::Margin { left: 22, right: 22, top: 12, bottom: 16 };
             // Each tab keeps its own scroll position (one opened for the first time starts at the top).
@@ -812,8 +812,8 @@ impl eframe::App for SettingsApp {
                         }
                     });
                 });
-            });
-        });
+            }).state.clamped_offset().y
+        }).inner;
         self.drag_ghost(&ctx);
         self.draft_dialog(&ctx);
         self.icon_picker_dialog(&ctx);
@@ -821,7 +821,7 @@ impl eframe::App for SettingsApp {
         self.confirm_dialog(&ctx);
         #[cfg(debug_assertions)]
         if let Some(s) = &mut self.script {
-            s.after_pass(&ctx);
+            s.after_pass(&ctx, _page_scroll_y);
         }
     }
 }

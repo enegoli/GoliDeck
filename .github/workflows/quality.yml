@@ -26,6 +26,6 @@ jobs:
       - name: Install Rust and Clippy
         shell: powershell
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component clippy --no-self-update
-      - name: Regression tests, Clippy, release binary and offscreen rendering
+      - name: Regressions, offline Windows integration, Clippy, release, rendering and portable ZIP
         shell: powershell
-        run: ./scripts/security-harness.ps1 -RenderSmoke
+        run: ./scripts/security-harness.ps1 -Deep

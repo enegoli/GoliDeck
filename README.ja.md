@@ -181,13 +181,18 @@ cargo test --workspace
 # 開発中：Cargo.lock を固定し、既定テスト・必須回帰テストの実行結果・Clippy を確認
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -Quick
 
-# リリース前：さらにリリースビルド・PE IAT 許可リスト検査・隔離した描画テスト
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -RenderSmoke
+# CI・リリース前：Windows 連携、リリースビルド、PE 検査、隔離描画、配布 ZIP の検査も実行
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -Deep
+
+# 設定画面の反復試験（ローカルの Windows デスクトップと OpenGL が必要）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/settings-soak.ps1 -Cycles 30
 ```
 
 必須テストの削除・除外も失敗になります。`-RenderSmoke` は一時ポータブル環境で、画面の4辺それぞれについて静止時とホバー時のラベル描画を比較します。引数なしでは描画を省き、リリースビルドと PE 検査まで行います。`cargo-audit` は導入済みの場合のみ `-Quick` 以外で実行します。
 
-[Windows CI](.github/workflows/quality.yml) ではプルリクエストと `main` への push 時に `-RenderSmoke` を実行します。実際のウィンドウ操作は別途確認してください。開発時の手順と再現例は [GoliDeck 用スキル](.cursor/skills/golideck-quality/SKILL.md) を参照してください。
+[Windows CI](.github/workflows/quality.yml) はプルリクエストと `main` への push 時に `-Deep` を実行します。`-RenderSmoke` の全工程に加え、WIC、ウィンドウメッセージ、WinHTTP の送信前設定、文字コード変換を実際の Windows API で検証します。既存の配布物には触れず、一時フォルダに ZIP を作り、同梱ファイル・空の `portable`・ライセンス表記・検証済み EXE との SHA-256 一致を確認します。公開用 ZIP 自体の確認には `scripts/verify-portable.ps1 -Zip <ZIP> -Exe <検証済みEXE>` を使います。
+
+設定画面の反復試験は CI とは別です。隔離したデバッグ版の設定画面でリサイズとスクロールを繰り返し、画面幅・設定ファイル・終了状態を確認します。準備後から終了前までにプライベートメモリが 128 MiB またはハンドル数が 128 を超えて増加した場合も失敗とします。これは大きな増加を見つける目安であり、常駐ドックの長期試験ではありません。開発時の独立レビューと実機確認の手順は [GoliDeck 用スキル](.cursor/skills/golideck-quality/SKILL.md) を参照してください。
 
 C ランタイムは静的にリンクし、exe が読み込む DLL は `System32` からだけ探すようにしています（`build.rs`、`.cargo\config.toml`）。exe と同じフォルダに同名の DLL が置かれても読み込みません。また、`scripts\security-harness.ps1` により `GoliDeck.exe` のインポートテーブル（PE IAT）が `security\allowed-imports.txt` の許可リストと一致することを検証できます。
 
