@@ -221,16 +221,16 @@ impl Dock {
             if d.item < self.cfg.items.len() {
                 if let Some(j) = d.onto.filter(|&j| j != d.item && j < self.cfg.items.len()) {
                     // The dragged item leaves no ghost; the gap it had closes smoothly.
+                    let group = if d.item < j { j - 1 } else { j };
                     self.instant_change = true;
                     let wrote_items = self.modify_config(|c| {
                         let it = c.items.remove(d.item);
-                        let j = if d.item < j { j - 1 } else { j };
-                        c.items[j].children.push(it);
+                        c.items[group].children.push(it);
                     });
-                    self.close_gap(d.insert);
+                    self.instant_change = false;
                     if wrote_items {
-                        let j = if d.item < j { j - 1 } else { j };
-                        self.start_effect(j);
+                        self.close_gap(d.insert);
+                        self.start_effect(group);
                     }
                 } else if d.off {
                     self.instant_change = true;
@@ -282,7 +282,6 @@ impl Dock {
 
     /// An empty slot at `at` (the gap of a finished drag) that shrinks away.
     fn close_gap(&mut self, at: usize) {
-        self.instant_change = false;
         if self.cfg.effects.add_remove_on() && self.ghosts.len() < 32 {
             self.ghosts.push(Ghost {
                 icon: None,
@@ -333,6 +332,10 @@ impl Dock {
 
     fn drop_location(&mut self, along: f32, cross: f32) -> DropAt {
         let l = &self.layout;
+        // Don't mistake an invalidated layout for an empty dock.
+        if l.order.is_empty() && !self.cfg.items.is_empty() {
+            return DropAt::None;
+        }
         let in_dock = along >= l.bg_a0 - self.geom.size * 0.5
             && along <= l.bg_a1 + self.geom.size * 0.5
             && cross <= l.hover_top + 4.0;

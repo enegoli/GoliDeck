@@ -6,6 +6,8 @@
 mod anim_preview;
 mod apppick;
 mod backdrop;
+mod diagnostics;
+mod history;
 mod iconpick;
 mod items;
 mod pages;
@@ -108,11 +110,18 @@ pub(crate) const FONT_SUGGESTIONS: [&str; 8] = [
     "Verdana",
 ];
 
+struct PathCheck {
+    exists: Option<bool>,
+    hint: Option<String>,
+}
+
 pub(crate) struct SettingsApp {
     pub cfg: Config,
     saved: Config,
     changed_at: Option<Instant>,
     config_file: ConfigFile,
+    history: Option<Vec<HistoryEntry>>,
+    diagnostics: Option<String>,
     last_file_check: Instant,
     /// Last configuration sent to the dock as a live preview.
     previewed: Config,
@@ -136,8 +145,10 @@ pub(crate) struct SettingsApp {
     autostart: bool,
     rocketdock_autostart: bool,
     status: Option<(String, Instant)>,
-    target_check: Option<(String, JoinHandle<Option<bool>>)>,
+    target_check: Option<(String, JoinHandle<PathCheck>)>,
+    path_hint: Option<(String, String)>,
     confirm: Option<Confirm>,
+    replacement: Option<Replacement>,
     new_ignore: String,
     dock_running: bool,
     pub draft: Option<Draft>,
@@ -204,6 +215,8 @@ impl SettingsApp {
             cfg,
             changed_at: None,
             config_file,
+            history: None,
+            diagnostics: None,
             last_file_check: Instant::now(),
             page: page.and_then(Page::from_arg).unwrap_or(Page::Items),
             col_w: ONE_COLUMN_MAX,
@@ -221,7 +234,9 @@ impl SettingsApp {
             rocketdock_autostart: crate::autostart::rocketdock_registered(),
             status: None,
             target_check: None,
+            path_hint: None,
             confirm: None,
+            replacement: None,
             new_ignore: String::new(),
             dock_running: !isolated && crate::ipc::dock_running(),
             draft: None,
@@ -296,6 +311,7 @@ impl SettingsApp {
         self.changed_at = None;
         if matches!(self.confirm, Some(Confirm::Discard | Confirm::Conflict)) {
             self.confirm = None;
+            self.replacement = None;
         }
         if !self.isolated {
             self.dock_running = crate::ipc::notify_dock_reload();
@@ -303,7 +319,14 @@ impl SettingsApp {
     }
 
     fn accept_file(&mut self, cfg: Config) {
+        if self.history.take().is_some() {
+            self.set_status(crate::i18n::tr(
+                "Settings changed. Open history again.",
+                "設定が変更されました。履歴を開き直してください。",
+            ));
+        }
         if self.cfg.items != cfg.items {
+            self.path_hint = None;
             self.selected = self.selected.filter(|&i| i < cfg.items.len()).or_else(|| cfg.items.len().checked_sub(1));
             self.selected_child = None;
             self.icon_picker = None;
@@ -544,6 +567,19 @@ impl SettingsApp {
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(kind) = self.confirm else { return };
+        if matches!(kind, Confirm::Conflict | Confirm::Import) && self.replacement.is_none() {
+            match self.config_file.before_replacement() {
+                Ok(snapshot) => self.replacement = Some(snapshot),
+                Err(e) => {
+                    self.confirm = None;
+                    self.set_status(format!("{}: {e}", crate::i18n::tr(
+                        "Cannot verify the current file. Replacement cancelled",
+                        "現在のファイルを確認できないため上書きを中止しました",
+                    )));
+                    return;
+                }
+            }
+        }
         let (title, body) = match kind {
             Confirm::Conflict => (
                 crate::i18n::tr("Configuration changed", "設定ファイルが変更されました"),
@@ -629,13 +665,10 @@ impl SettingsApp {
             });
         });
         if reload {
+            self.replacement = None;
             match self.config_file.load(false) {
                 Ok(Some(c)) => self.accept_file(c),
-                Ok(None) => {
-                    self.cfg = self.saved.clone();
-                    self.mark_saved();
-                }
-                Err(_) => {
+                Ok(None) | Err(_) => {
                     self.confirm = None;
                     self.set_status(crate::i18n::tr(
                         "Could not reload config.toml. Your edits are still pending.",
@@ -645,12 +678,19 @@ impl SettingsApp {
             }
         } else if ok {
             match kind {
-                Confirm::Conflict => match self.config_file.replace(&self.cfg.clone().sanitized()) {
-                    Ok(_) => self.mark_saved(),
-                    Err(e) => self.set_status(format!("{}: {e}", crate::i18n::tr(
-                        "Backup or save failed", "退避または保存に失敗しました",
-                    ))),
-                },
+                Confirm::Conflict => {
+                    let Some(original) = self.replacement.take() else { return };
+                    match self.config_file.replace_confirmed(&self.cfg.clone().sanitized(), &original) {
+                        Ok(_) => self.mark_saved(),
+                        Err(e) => {
+                            self.set_status(format!("{}: {e}", crate::i18n::tr(
+                                "File changed or save failed. Edits still pending",
+                                "ファイルが変わったか、保存に失敗しました。変更は未保存です",
+                            )));
+                            self.confirm = None;
+                        }
+                    }
+                }
                 Confirm::Discard => {
                     self.cfg = self.saved.clone();
                     if !self.isolated {
@@ -662,7 +702,8 @@ impl SettingsApp {
                     Ok((mut c, r)) => {
                         c.settings.language = self.cfg.settings.language;
                         // Commit before changing the live preview or the autosave candidate.
-                        if let Err(e) = self.config_file.replace(&c) {
+                        let Some(original) = self.replacement.take() else { return };
+                        if let Err(e) = self.config_file.replace_confirmed(&c, &original) {
                             self.set_status(format!("{}: {e}", crate::i18n::tr(
                                 "Backup or save failed. Import cancelled",
                                 "退避または保存に失敗したため、取り込みを中止しました",
@@ -710,6 +751,7 @@ impl SettingsApp {
         }
         if close || (kind != Confirm::Conflict && resp.should_close()) {
             self.confirm = None;
+            self.replacement = None;
         }
     }
 }
@@ -821,6 +863,7 @@ impl eframe::App for SettingsApp {
         self.draft_dialog(&ctx);
         self.icon_picker_dialog(&ctx);
         self.app_picker_dialog(&ctx);
+        self.history_dialog(&ctx);
         self.confirm_dialog(&ctx);
         #[cfg(debug_assertions)]
         if let Some(s) = &mut self.script {

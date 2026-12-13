@@ -60,6 +60,14 @@ pub(crate) struct FrameLayout {
 }
 
 impl FrameLayout {
+    /// Queued clicks and drops can arrive after a list edit but before render.
+    /// Keep the scroll bounds for animation, never the old item indices.
+    pub(super) fn invalidate_item_hits(&mut self) {
+        self.order.clear();
+        self.slots.clear();
+        self.presence.clear();
+    }
+
     /// True if slot `si` belongs to the clipped scrollable section.
     pub fn is_scrollable_slot(&self, si: usize) -> bool {
         self.scroll_range
@@ -530,7 +538,7 @@ mod tests {
 
     #[test]
     fn frame_layout_hit_separates_fixed_buttons_and_clipped_scroll() {
-        let lay = FrameLayout {
+        let mut lay = FrameLayout {
             order: (0..6).map(SlotRef::Item).collect(),
             slots: vec![
                 Slot { start: 100.0, len: 48.0, scale: 1.0 },
@@ -558,5 +566,9 @@ mod tests {
         assert_eq!(lay.hit(310.0), Some(5));
         assert!(!lay.slot_is_before(1, 135.0));
         assert!(lay.slot_is_before(4, 310.0));
+        lay.invalidate_item_hits();
+        assert_eq!(lay.hit(310.0), None);
+        assert!(lay.order.is_empty());
+        assert_eq!(lay.scroll_max, 96.0);
     }
 }

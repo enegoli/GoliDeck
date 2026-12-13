@@ -2,6 +2,8 @@
 //! to the runtime [`crate::paths::config_path`].
 
 mod history;
+#[cfg(all(test, feature = "live-os-tests"))]
+mod interruption;
 
 use std::fs::{self, File};
 use std::io;
@@ -10,9 +12,39 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+use windows::core::HSTRING;
 
 pub use golideck_core::config::*;
-use golideck_core::fs_util::{backup_before_import, backup_unreadable_config};
+use golideck_core::fs_util::backup_staged;
+pub use history::HistoryEntry;
+
+fn rename_backup(tmp: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(all(test, feature = "live-os-tests"))]
+    interruption::checkpoint("backup");
+    // Same directory, no MOVEFILE_REPLACE_EXISTING and no copy fallback.
+    // Both UTF-16 strings live through the synchronous call.
+    unsafe {
+        MoveFileExW(
+            &HSTRING::from(tmp.as_os_str()),
+            &HSTRING::from(destination.as_os_str()),
+            MOVE_FILE_FLAGS(0),
+        )
+        .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xffff))
+    }
+}
+
+fn backup_before_import(path: &Path) -> io::Result<Option<PathBuf>> {
+    match File::open(path) {
+        Ok(source) => backup_staged(path, source, "bak", rename_backup).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn backup_unreadable_config(path: &Path) -> io::Result<PathBuf> {
+    backup_staged(path, File::open(path)?, "bad", rename_backup)
+}
 
 enum Origin {
     Missing,
@@ -25,6 +57,9 @@ pub struct ConfigFile {
     path: PathBuf,
     origin: Origin,
 }
+
+/// The exact file (including absence) when the replacement prompt opened.
+pub struct Replacement(Option<Vec<u8>>);
 
 #[derive(Debug)]
 pub enum SaveError {
@@ -138,6 +173,8 @@ impl ConfigFile {
     fn write(&mut self, cfg: &Config, expected: Option<&[u8]>, staged: bool) -> io::Result<()> {
         let text = toml::to_string_pretty(cfg).map_err(io::Error::other)?;
         history::publish(&self.path, &text, expected)?;
+        #[cfg(all(test, feature = "live-os-tests"))]
+        interruption::checkpoint("committed");
         self.origin = Origin::Loaded(text);
         if staged && history::finish(&self.path).is_err() {
             // The main file is committed. Report success and keep .pending
@@ -194,14 +231,36 @@ impl ConfigFile {
         Ok((merged, wrote_items))
     }
 
-    /// Explicit replacement only: import or a confirmed conflict resolution.
+    pub fn before_replacement(&self) -> io::Result<Replacement> {
+        history::current(&self.path).map(Replacement)
+    }
+
     pub fn replace(&mut self, cfg: &Config) -> io::Result<Option<PathBuf>> {
+        let original = self.before_replacement()?;
+        self.replace_confirmed(cfg, &original)
+    }
+
+    /// Never hold the writer lock across a modal prompt or an import.
+    pub fn replace_confirmed(
+        &mut self,
+        cfg: &Config,
+        original: &Replacement,
+    ) -> io::Result<Option<PathBuf>> {
         let _lock = writer_lock(&self.path)?;
+        if history::current(&self.path)? != original.0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let backup = backup_before_import(&self.path)?;
         let expected = backup.as_ref().map(fs::read).transpose()?;
+        if expected != original.0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         // Keep malformed originals in .bak only. Never displace a usable
         // restore point with corrupt bytes or a redundant import.
-        let staged = match expected.as_deref().and_then(|b| std::str::from_utf8(b).ok()) {
+        let staged = match expected
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+        {
             Some(text) if Config::from_toml(text).is_ok_and(|old| old != *cfg) => {
                 history::record(&self.path, text)?
             }
@@ -225,7 +284,8 @@ pub fn save_imported_config(cfg: &Config) -> io::Result<Option<PathBuf>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::sync::mpsc;
     use std::sync::{Arc, Barrier};
 
     use windows::Win32::Storage::FileSystem::{
@@ -241,11 +301,60 @@ mod tests {
         dir.join("config.toml")
     }
 
-    pub(super) fn file_at(path: &Path) -> ConfigFile {
+    pub(crate) fn file_at(path: &Path) -> ConfigFile {
         ConfigFile {
             path: path.to_owned(),
             origin: Origin::Missing,
         }
+    }
+
+    #[test]
+    fn confirmed_overwrite_rejects_later_edits_or_deletion() {
+        let path = test_path("stale-confirmation");
+        let mut file = file_at(&path);
+        let cfg = Config::default();
+        let missing = file.before_replacement().unwrap();
+        fs::write(&path, b"items = []").unwrap();
+        assert!(file.replace_confirmed(&cfg, &missing).is_err());
+        let proposal = file.before_replacement().unwrap();
+        fs::write(&path, b"# new\nitems = []").unwrap();
+        assert!(file.replace_confirmed(&cfg, &proposal).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"# new\nitems = []");
+        fs::remove_file(&path).unwrap();
+        assert!(file.replace_confirmed(&cfg, &proposal).is_err());
+        assert!(!path.exists());
+        assert!(!path.with_added_extension("bak").exists());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn readonly_save_and_restore_leave_original_and_retryable_history() {
+        let path = test_path("readonly-recovery");
+        let mut file = file_at(&path);
+        let base = Config::default();
+        file.replace(&base).unwrap();
+        let mut edit = base.clone();
+        edit.items.clear();
+        file.save(&base, &edit).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let perms = path.metadata().unwrap().permissions();
+        let mut readonly = perms.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&path, readonly).unwrap();
+        let candidate = file.recovery().unwrap().unwrap();
+        let previous = fs::read(candidate.source()).unwrap();
+        assert!(file.save(&edit, &base).is_err());
+        assert!(file.restore(candidate).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            fs::read(path.with_added_extension("previous")).unwrap(),
+            previous
+        );
+        fs::set_permissions(&path, perms).unwrap();
+        let candidate = file.recovery().unwrap().unwrap();
+        assert_eq!(file.restore(candidate).unwrap(), base);
+        assert_eq!(fs::read(path.with_added_extension("bak")).unwrap(), bytes);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -298,6 +407,49 @@ mod tests {
         assert_eq!(dock.load(true).unwrap(), None);
         assert!(matches!(dock.save(&edit, &base), Err(SaveError::Conflict)));
         assert!(!path.exists());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn writer_timeout_keeps_history_and_allows_retry() {
+        let path = test_path("writer-timeout");
+        let mut file = file_at(&path);
+        let initial = Config::default();
+        file.replace(&initial).unwrap();
+        let mut saved = initial.clone();
+        saved.icons.size += 1;
+        file.save(&initial, &saved).unwrap();
+        let current = fs::read(&path).unwrap();
+        let previous = path.with_added_extension("previous");
+        let snapshot = fs::read(&previous).unwrap();
+
+        // Bound the test even if a regression removes the writer's timeout.
+        let guard = writer_lock(&path).unwrap();
+        std::thread::scope(|scope| {
+            let (send, receive) = mpsc::channel();
+            let file = &mut file;
+            let (base, edit) = (&saved, &initial);
+            scope.spawn(move || {
+                let start = Instant::now();
+                let result = file.save(base, edit);
+                let _ = send.send((result, start.elapsed()));
+            });
+            let outcome = receive.recv_timeout(Duration::from_secs(5));
+            drop(guard);
+            let (result, elapsed) = outcome.expect("writer did not time out");
+            assert!(matches!(result, Err(SaveError::Io(e))
+                if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32)));
+            assert!(elapsed >= Duration::from_millis(250));
+        });
+        assert_eq!(fs::read(&path).unwrap(), current);
+        assert_eq!(fs::read(&previous).unwrap(), snapshot);
+        assert!(!path.with_added_extension("pending").exists());
+        assert_eq!(file.save(&saved, &initial).unwrap(), initial);
+        assert_eq!(file_at(&path).load(false).unwrap(), Some(initial));
+        assert_eq!(
+            file.restore(file.recovery().unwrap().unwrap()).unwrap(),
+            saved
+        );
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -583,7 +735,10 @@ mod tests {
         let mut reopened = file_at(&path);
         assert_eq!(reopened.load(false).unwrap(), Some(imported));
         let previous = reopened.recovery().unwrap().unwrap();
-        assert_eq!(reopened.restore(previous).unwrap().icons.size, before_import.icons.size);
+        assert_eq!(
+            reopened.restore(previous).unwrap().icons.size,
+            before_import.icons.size
+        );
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(fs::read(&backup).unwrap(), bytes);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();

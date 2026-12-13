@@ -10,6 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR};
 
 use super::state::{Action, Dock, MenuReq, SlotRef};
+use super::undo::ItemChange;
 use super::{key_down, launch, lparam_point, modal, with_dock};
 use crate::config::{Edge, Item, ItemKind};
 use crate::i18n::tr;
@@ -20,6 +21,7 @@ const CMD_ITEM_DELETE: u32 = 2;
 const CMD_ITEM_LOCATE: u32 = 3;
 const CMD_ITEM_OPEN_FOLDER: u32 = 4;
 const CMD_ITEM_UNDO: u32 = 5;
+const CMD_ITEM_REDO: u32 = 6;
 const CMD_ADD_SCROLL_BOUNDARY: u32 = 9;
 const CMD_ADD_FILE: u32 = 10;
 const CMD_ADD_FOLDER: u32 = 11;
@@ -60,12 +62,26 @@ impl MenuEdits {
     }
 
     fn dock_command(&self, cmd: u32, locked_now: bool) -> bool {
-        !matches!(cmd, CMD_ITEM_DELETE | CMD_ITEM_UNDO) || self.allowed(locked_now)
+        !matches!(cmd, CMD_ITEM_DELETE | CMD_ITEM_UNDO | CMD_ITEM_REDO) || self.allowed(locked_now)
+    }
+}
+
+impl MenuReq {
+    fn accepts(&self, cmd: u32, revision: u64, locked: bool) -> bool {
+        self.revision == revision && self.edits.dock_command(cmd, locked)
     }
 }
 
 pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
-    let cfg = with_dock(|d| d.cfg.clone()).unwrap_or_default();
+    let Some((cfg, can_undo, can_redo)) = with_dock(|d| {
+        (
+            d.cfg.clone(),
+            d.item_history.next(ItemChange::Undo).is_some(),
+            d.item_history.next(ItemChange::Redo).is_some(),
+        )
+    }) else {
+        return 0;
+    };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return 0 };
         let add = |m: HMENU, id: u32, text: &str, checked: bool, enabled: bool| {
@@ -94,13 +110,13 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
             sep(menu);
         }
 
-        if let Some(redo) = with_dock(|d| d.item_edit.as_ref().map(|change| change.redo)).flatten() {
-            let label = if redo {
-                tr("Redo Dock Item Change", "ドックの登録変更をやり直す")
-            } else {
-                tr("Undo Dock Item Change", "ドックの登録変更を元に戻す")
-            };
+        if can_undo {
+            let label = tr("Undo Dock Item Change", "ドックの登録変更を元に戻す");
             add(menu, CMD_ITEM_UNDO, label, false, true);
+        }
+        if can_redo {
+            let label = tr("Redo Dock Item Change", "ドックの登録変更をやり直す");
+            add(menu, CMD_ITEM_REDO, label, false, true);
         }
 
         if let Ok(sub) = CreatePopupMenu() {
@@ -185,6 +201,9 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
 
 impl Dock {
     pub(crate) fn menu_request(&mut self, lp: LPARAM) -> Option<MenuReq> {
+        if self.modal_open || (self.layout.order.is_empty() && !self.cfg.items.is_empty()) {
+            return None;
+        }
         let (x, y) = lparam_point(lp);
         let (along, _) = self.local_to_axes(x, y);
         self.close_stack();
@@ -215,14 +234,18 @@ impl Dock {
     }
 
     pub(crate) fn menu_command(&mut self, cmd: u32, req: &MenuReq) -> Option<Action> {
-        if req.revision != self.item_revision || !req.edits.dock_command(cmd, self.cfg.behavior.lock_items) {
+        if !req.accepts(cmd, self.item_revision, self.cfg.behavior.lock_items) {
             return None;
         }
         let pos = req.insert_at.min(self.cfg.items.len());
         match cmd {
             0 => None,
             CMD_ITEM_UNDO => {
-                self.toggle_item_edit();
+                self.replay_item_edit(ItemChange::Undo);
+                None
+            }
+            CMD_ITEM_REDO => {
+                self.replay_item_edit(ItemChange::Redo);
                 None
             }
             CMD_ITEM_SETTINGS => Some(Action::OpenSettings(req.item)),
@@ -333,8 +356,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stale_menu_rejects_undo_and_redo_even_with_ctrl() {
+        let req = MenuReq {
+            revision: 4,
+            edits: MenuEdits {
+                locked: true,
+                ctrl: true,
+            },
+            item: None,
+            insert_at: 0,
+            x: 0,
+            y: 0,
+            monitors: vec![],
+        };
+        for cmd in [CMD_ITEM_UNDO, CMD_ITEM_REDO] {
+            assert!(req.accepts(cmd, 4, true));
+            assert!(!req.accepts(cmd, 5, true));
+        }
+    }
+
+    #[test]
     fn item_lock_covers_removal_and_history_but_not_settings() {
-        for cmd in [CMD_ITEM_DELETE, CMD_ITEM_UNDO] {
+        for cmd in [CMD_ITEM_DELETE, CMD_ITEM_UNDO, CMD_ITEM_REDO] {
             let open = MenuEdits { locked: false, ctrl: false };
             assert!(open.dock_command(cmd, false));
             assert!(!open.dock_command(cmd, true));

@@ -123,6 +123,16 @@ fn reg_default(root: HKEY, sub: &str) -> Option<String> {
     }
 }
 
+/// A display-only hint, without the search path or per-user overrides.
+pub fn machine_app_path(exe: &str) -> Option<String> {
+    if exe.contains(['\\', '/', ':', '\0']) || !exe.to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+    reg_default(HKEY_LOCAL_MACHINE, &format!(
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{exe}"
+    ))
+}
+
 /// Finds a program by name as "Run" does: the search path, then the "App Paths" registry.
 pub fn find_program(name: &str) -> Option<String> {
     let name = name.trim();

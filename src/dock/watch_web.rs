@@ -11,6 +11,7 @@ use windows::core::PCWSTR;
 
 use super::skin::Skin;
 use super::state::Dock;
+use super::undo::ItemChange;
 use super::{MAX_FOLDER_WATCHES, TIMER_SETTINGS, TIMER_WATCH, WEB_DONE_QUEUE, WM_APP_WEB_DONE};
 use crate::config::{Item, ItemKind, Layering};
 
@@ -195,7 +196,7 @@ impl Dock {
                         }
                     }
                 }
-                self.commit_config(edit.sanitized(), None);
+                self.commit_config(edit.sanitized(), ItemChange::External);
             }
         }
         // commit_config above calls fetch_web_info again; keep this URL pending until now.

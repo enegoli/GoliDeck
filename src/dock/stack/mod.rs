@@ -569,6 +569,9 @@ impl Dock {
     }
 
     pub(crate) fn stack_menu_request(&mut self, x: i32, y: i32) -> Option<MenuReq> {
+        if self.modal_open {
+            return None;
+        }
         let i = self.stack_hit(x, y)?;
         let p = self.stack.as_ref()?;
         let e = p.entries.get(i)?;
@@ -630,11 +633,13 @@ impl Dock {
             SCMD_REMOVE => {
                 let k = req.child?;
                 if valid(&self.cfg) && k < self.cfg.items[owner].children.len() {
-                    self.modify_config(|c| {
+                    let removed = self.modify_config(|c| {
                         c.items[owner].children.remove(k);
                     });
-                    // Keep the stack open so several items can be removed in a row.
-                    self.open_stack(owner);
+                    // A conflict reload may put a different stack at this index.
+                    if removed {
+                        self.open_stack(owner);
+                    }
                 }
                 None
             }
