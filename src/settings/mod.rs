@@ -15,6 +15,7 @@ mod thumbs;
 mod ui;
 
 use std::collections::HashMap;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -135,6 +136,7 @@ pub(crate) struct SettingsApp {
     autostart: bool,
     rocketdock_autostart: bool,
     status: Option<(String, Instant)>,
+    target_check: Option<(String, JoinHandle<Option<bool>>)>,
     confirm: Option<Confirm>,
     new_ignore: String,
     dock_running: bool,
@@ -218,6 +220,7 @@ impl SettingsApp {
             autostart: crate::autostart::is_enabled(),
             rocketdock_autostart: crate::autostart::rocketdock_registered(),
             status: None,
+            target_check: None,
             confirm: None,
             new_ignore: String::new(),
             dock_running: !isolated && crate::ipc::dock_running(),

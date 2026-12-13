@@ -1,6 +1,8 @@
 //! Selected item editor: basic fields (shortcut/web/command/stack/group), group child editor,
 //! icon picker card, and per-item style override card.
 
+use std::path::{Component, Path, Prefix};
+
 use eframe::egui;
 use egui::{Color32, RichText, Sense, Vec2};
 
@@ -12,6 +14,21 @@ use crate::config::{
 use crate::i18n::tr;
 use crate::settings::ui::{self, card, combo, glyph, hint, icon_button, row, toggle};
 use crate::settings::{Page, SettingsApp, pick_icon_file};
+
+/// Check only filesystem registrations. A bare program name, protocol or
+/// Shell object is not a missing file. Do not probe UNC or device paths.
+fn registered_path_exists(target: &str) -> Option<bool> {
+    let expanded = crate::util::expand_env(target.trim());
+    let path = Path::new(&expanded);
+    let drive = matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)));
+    if path.is_absolute() && drive {
+        return Some(path.try_exists().unwrap_or(false));
+    }
+    if path.has_root() || expanded.contains(':') || !expanded.contains(['\\', '/']) {
+        return None;
+    }
+    Some(crate::paths::data_dir().join(path).try_exists().unwrap_or(false))
+}
 
 /// Commands that are often wanted, for the "command" item: (en_label, ja_label, command).
 const COMMAND_PRESETS: [(&str, &str, &str); 18] = [
@@ -223,7 +240,7 @@ impl SettingsApp {
                         .desired_width(ui::fit(ui, 340.0, 0.0))
                         .hint_text("C:\\Program Files\\..."),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.small_button(tr("Choose File...", "ファイルを選択...")).clicked()
                         && let Some(f) = rfd::FileDialog::new().pick_file()
                     {
@@ -240,6 +257,25 @@ impl SettingsApp {
                         && let Some(f) = rfd::FileDialog::new().pick_folder()
                     {
                         item.target = f.to_string_lossy().to_string();
+                    }
+                    if self.target_check.as_ref().is_some_and(|(_, job)| job.is_finished())
+                        && let Some((target, job)) = self.target_check.take()
+                        && target == item.target
+                    {
+                        self.set_status(match job.join().unwrap_or(Some(false)) {
+                            Some(true) => tr("Path exists. Shortcut contents were not checked.", "パスは存在します。ショートカットの中身は未確認です。"),
+                            Some(false) => tr("Path unavailable. Check the drive or choose a new location.", "パスを確認できません。ドライブの接続を確認するか、リンク先を選び直してください。"),
+                            None => tr("Only file and folder paths on a drive can be checked.", "ドライブ上のファイル・フォルダのパスのみ確認できます。"),
+                        });
+                    }
+                    if ui.add_enabled(self.target_check.is_none(), egui::Button::new(
+                        tr("Check path", "パスを確認"),
+                    ).small()).clicked() {
+                        let target = item.target.clone();
+                        match std::thread::Builder::new().spawn(move || registered_path_exists(&target)) {
+                            Ok(job) => self.target_check = Some((item.target.clone(), job)),
+                            Err(_) => self.set_status(tr("Check failed.", "確認できませんでした。")),
+                        }
                     }
                 });
             },
@@ -831,5 +867,21 @@ impl SettingsApp {
             ui::set_highlight(ui.ctx(), tr("Background shape", "背景の形"));
         }
         let _ = ctx;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_check_does_not_resolve_programs_or_virtual_targets() {
+        for target in ["app.exe", "shell:AppsFolder\\id", "https://example.org", r"\\server\share\file", r"\\?\C:\device"] {
+            assert_eq!(registered_path_exists(target), None);
+        }
+        let dir = std::env::temp_dir();
+        assert_eq!(registered_path_exists(&dir.to_string_lossy()), Some(true));
+        let missing = dir.join(format!("golideck-missing-東京-{}", std::process::id()));
+        assert_eq!(registered_path_exists(&missing.to_string_lossy()), Some(false));
     }
 }

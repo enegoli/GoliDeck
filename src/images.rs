@@ -115,7 +115,7 @@ impl ImageLoader {
         for spec in specs {
             match self.load_spec_colored(spec, px, color) {
                 Ok(src) => return Some(src),
-                Err(e) => crate::util::log(&format!("icon '{spec}': {e}")),
+                Err(e) => crate::util::log(&format!("icon load failed: HRESULT {:#x}", e.code().0)),
             }
         }
         None

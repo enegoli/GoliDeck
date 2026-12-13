@@ -25,6 +25,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'package-common.ps1')
 
 $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
           "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
@@ -35,21 +36,16 @@ if (-not $iscc) { throw 'Inno Setup 6 が見つかりません（winget install 
 $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
 
-if (-not $SkipBuild) {
-    Push-Location $root
-    try {
-        cargo build --release
-        if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
-    } finally { Pop-Location }
-}
+$exePath = Get-GoliDeckPackageExe -Root $root -SkipBuild:$SkipBuild
 
 # Files that go into the installer.
-$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
 $out = Join-Path $root 'target\installer'
 $stage = Join-Path $out 'stage'
-Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory $stage -Force | Out-Null
-Copy-Item (Join-Path $targetDir 'release\GoliDeck.exe') $stage
+if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+New-Item -ItemType Directory -Path $stage | Out-Null
+$stagedExe = Join-Path $stage 'GoliDeck.exe'
+Copy-Item -LiteralPath $exePath -Destination $stagedExe
+Assert-GoliDeckX64 -Path $stagedExe
 $licensePath = Join-Path $root 'LICENSE'
 if (-not (Test-Path $licensePath)) { throw "LICENSE が見つかりません: $licensePath" }
 Copy-Item $licensePath (Join-Path $stage 'LICENSE.txt')
@@ -109,11 +105,13 @@ if ($suffix) { $defines += "/DOutputSuffix=$suffix" }
 
 # ISCC writes resources into the new setup file; a virus scanner looking at that file at the
 # same moment makes it fail ("EndUpdateResource failed"). Try again a couple of times.
+$setup = Join-Path $out "GoliDeck-Setup-$version$suffix.exe"
+if (Test-Path -LiteralPath "$setup.sha256") { Remove-Item -LiteralPath "$setup.sha256" -Force }
 for ($try = 1; $try -le 3; $try++) {
     & $iscc /Q "/O$out" @defines (Join-Path $PSScriptRoot 'golideck.iss')
     if ($LASTEXITCODE -eq 0) { break }
     if ($try -eq 3) { throw "ISCC failed ($LASTEXITCODE)" }
     Start-Sleep -Seconds 3
 }
-$setup = Join-Path $out "GoliDeck-Setup-$version$suffix.exe"
+Write-GoliDeckChecksums -Package $setup -StagedExe $stagedExe
 "できました: $setup（$('{0:N1}' -f ((Get-Item $setup).Length / 1MB)) MB）"

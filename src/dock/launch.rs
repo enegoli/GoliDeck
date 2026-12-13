@@ -6,7 +6,6 @@ use golideck_core::security::cmd::{is_safe_argument_program, is_safe_drop_target
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-    CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
     AO_NONE, ApplicationActivationManager, FO_COPY, FO_DELETE, FO_MOVE, FOF_ALLOWUNDO,
@@ -21,21 +20,10 @@ use windows::core::PCWSTR;
 
 use crate::config::{Item, ItemKind, RunMode};
 use crate::i18n::tr;
-use crate::util::{expand_env, explorer_exe, quote_arg, wide, wide_multi};
+use crate::util::{ComGuard, expand_env, explorer_exe, quote_arg, wide, wide_multi};
 
-struct ComGuard;
-impl ComGuard {
-    fn new() -> Self {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        }
-        ComGuard
-    }
-}
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() };
-    }
+fn shell_apartment() -> Option<ComGuard> {
+    ComGuard::new(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
 }
 
 type LaunchCommand = (String, String, String);
@@ -342,7 +330,7 @@ pub fn launch(item: &Item, extra_files: Vec<String>) {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
     std::thread::spawn(move || {
-        let _com = ComGuard::new();
+        let _com = shell_apartment();
         let (file, params, dir) = match prepare_launch(&item, &extra_files) {
             Ok(command) => command,
             Err(reason) => {
@@ -371,7 +359,7 @@ pub fn open_path(path: &str) {
         return;
     }
     std::thread::spawn(move || {
-        let _com = ComGuard::new();
+        let _com = shell_apartment();
         let _ = shell_execute(&path, "", "", SW_SHOWNORMAL.0);
     });
 }
@@ -392,7 +380,7 @@ fn file_op(func: u32, files: Vec<String>, to: Option<String>) {
         return;
     }
     std::thread::spawn(move || {
-        let _com = ComGuard::new();
+        let _com = shell_apartment();
         let from = wide_multi(&files);
         let to_w = to.as_ref().map(|t| wide_multi(std::slice::from_ref(t)));
         let mut op = SHFILEOPSTRUCTW {
@@ -442,7 +430,7 @@ pub fn reveal_in_explorer(item: &Item) {
         return;
     }
     std::thread::spawn(move || {
-        let _com = ComGuard::new();
+        let _com = shell_apartment();
         let w = wide(&t);
         unsafe {
             let pidl = ILCreateFromPathW(PCWSTR(w.as_ptr()));
@@ -488,6 +476,31 @@ pub fn accepts_files(item: &Item) -> bool {
         return false;
     }
     is_safe_drop_target_path(&t)
+}
+
+#[cfg(all(test, feature = "live-os-tests"))]
+mod apartment_tests {
+    use super::*;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+
+    #[test]
+    #[ignore = "initializes COM on a private Windows thread"]
+    fn failed_apartment_switch_does_not_release_the_callers_com() {
+        std::thread::spawn(|| unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            assert!(shell_apartment().is_none());
+            // A failed STA request must leave the caller's MTA active.
+            assert!(CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err());
+            CoUninitialize();
+            // Both successful initializations must be balanced, even S_FALSE.
+            let outer = ComGuard::new(COINIT_MULTITHREADED).unwrap();
+            let inner = ComGuard::new(COINIT_MULTITHREADED).unwrap();
+            drop(inner);
+            assert!(shell_apartment().is_none());
+            drop(outer);
+            assert!(shell_apartment().is_some());
+        }).join().unwrap();
+    }
 }
 
 #[cfg(test)]

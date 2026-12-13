@@ -1,13 +1,35 @@
 //! Small helpers shared by the dock and the settings window.
 
 use std::io::Write;
+use std::marker::PhantomData;
+use std::rc::Rc;
 
+use windows::Win32::System::Com::{COINIT, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::core::HSTRING;
 
 pub use golideck_core::security::cmd::{
     file_name_lower, image_bytes, quote_arg, safe_file_name, split_command,
 };
+
+/// Balance each successful COM initialization (including S_FALSE) on its
+/// originating thread. Never release an apartment owned by another caller.
+pub(crate) struct ComGuard(PhantomData<Rc<()>>);
+
+impl ComGuard {
+    pub(crate) fn new(mode: COINIT) -> Option<Self> {
+        if unsafe { CoInitializeEx(None, mode) }.is_err() {
+            return None;
+        }
+        Some(Self(PhantomData))
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
 
 /// Null-terminated UTF-16 buffer.
 pub fn wide(s: &str) -> Vec<u16> {

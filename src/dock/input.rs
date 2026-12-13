@@ -8,7 +8,9 @@ use windows::Win32::Foundation::LPARAM;
 use windows::Win32::System::Ole::{
     DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_CONTROL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_CONTROL, VK_ESCAPE,
+};
 
 use super::frame_layout::{ScrollDir, ScrollHold};
 use super::state::{Action, Dock, Drag, DropAt, ExtDrag, Ghost, Press, SlotRef};
@@ -61,6 +63,36 @@ fn accepts_drop(
 }
 
 impl Dock {
+    /// Hit indices and off-dock deletion decisions belong to the old geometry.
+    pub(super) fn cancel_layout_input(&mut self) {
+        if self.ext_drag.take().is_some() {
+            self.needs_redraw = true;
+        }
+        self.cancel_item_drag();
+    }
+
+    pub(crate) fn cancel_item_drag(&mut self) {
+        if self.drag.is_none() && self.press.is_none() && self.scroll_hold.is_none() {
+            return;
+        }
+        self.drag = None;
+        self.press = None;
+        self.scroll_hold = None;
+        self.needs_redraw = true;
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    pub(crate) fn check_drag_escape(&mut self) {
+        // WS_EX_NOACTIVATE: there may be no WM_KEYDOWN for this window.
+        if self.drag.is_some() && unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0 {
+            self.cancel_item_drag();
+        }
+    }
+
     fn can_edit(&self) -> bool {
         !self.cfg.behavior.lock_items || key_down(VK_CONTROL.0 as i32)
     }
@@ -171,6 +203,7 @@ impl Dock {
     }
 
     pub(crate) fn on_lbutton_up(&mut self, lp: LPARAM) -> Option<Action> {
+        self.check_drag_escape();
         let (x, y) = lparam_point(lp);
         let press = self.press.take();
         let drag = self.drag.take();
@@ -189,14 +222,16 @@ impl Dock {
                 if let Some(j) = d.onto.filter(|&j| j != d.item && j < self.cfg.items.len()) {
                     // The dragged item leaves no ghost; the gap it had closes smoothly.
                     self.instant_change = true;
-                    self.modify_config(|c| {
+                    let wrote_items = self.modify_config(|c| {
                         let it = c.items.remove(d.item);
                         let j = if d.item < j { j - 1 } else { j };
                         c.items[j].children.push(it);
                     });
                     self.close_gap(d.insert);
-                    let j = if d.item < j { j - 1 } else { j };
-                    self.start_effect(j);
+                    if wrote_items {
+                        let j = if d.item < j { j - 1 } else { j };
+                        self.start_effect(j);
+                    }
                 } else if d.off {
                     self.instant_change = true;
                     // Off the dock there was no gap any more: nothing to close.
@@ -283,17 +318,17 @@ impl Dock {
         self.add_dropped(&data, pos);
     }
 
-    fn add_dropped(&mut self, data: &[dragdrop::Dropped], pos: usize) {
+    fn add_dropped(&mut self, data: &[dragdrop::Dropped], pos: usize) -> bool {
         let items: Vec<Item> = data.iter().map(item_from_dropped).collect();
         if items.is_empty() {
-            return;
+            return false;
         }
         self.modify_config(|c| {
             let pos = pos.min(c.items.len());
             for (k, it) in items.into_iter().enumerate() {
                 c.items.insert(pos + k, it);
             }
-        });
+        })
     }
 
     fn drop_location(&mut self, along: f32, cross: f32) -> DropAt {
@@ -398,6 +433,16 @@ impl Dock {
     }
 }
 
+/// The cursor during drag-over is only a proposal. Acknowledge a registration
+/// to the OLE source and play feedback only after the item list was committed.
+fn registration_result(wrote_items: bool, effect: DROPEFFECT, on_saved: impl FnOnce()) -> DROPEFFECT {
+    if !wrote_items {
+        return DROPEFFECT_NONE;
+    }
+    on_saved();
+    effect
+}
+
 impl dragdrop::DropHandler for Dock {
     fn drag_enter(
         &mut self,
@@ -438,15 +483,15 @@ impl dragdrop::DropHandler for Dock {
             DropAt::Insert(pos) => {
                 // Dropped into the open gap: no grow-in animation.
                 self.instant_change = true;
-                self.add_dropped(&e.data, pos);
+                let wrote_items = self.add_dropped(&e.data, pos);
                 self.instant_change = false;
-                effect
+                registration_result(wrote_items, effect, || {})
             }
             DropAt::Onto(i) => {
                 let item = self.cfg.items[i].clone();
                 if item.kind == ItemKind::Group {
-                    self.start_effect(i);
-                    self.drop_into_group(i, &e.data);
+                    let wrote_items = self.drop_into_group(i, &e.data);
+                    return registration_result(wrote_items, effect, || self.start_effect(i));
                 } else if item.kind == ItemKind::RecycleBin {
                     self.start_effect(i);
                     launch::recycle(e.files());
@@ -559,6 +604,18 @@ pub fn item_from_path(p: &str) -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_committed_registrations_acknowledge_the_drop_and_animate() {
+        for source in [DROPEFFECT_LINK, DROPEFFECT_COPY] {
+            let effect = dragdrop::allowed(DROPEFFECT_LINK, source);
+            let mut animated = false;
+            assert_eq!(registration_result(false, effect, || animated = true), DROPEFFECT_NONE);
+            assert!(!animated);
+            assert_eq!(registration_result(true, effect, || animated = true), source);
+            assert!(animated);
+        }
+    }
 
     #[test]
     fn drag_over_does_not_probe_links_or_stacks() {

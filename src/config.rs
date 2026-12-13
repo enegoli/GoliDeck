@@ -1,6 +1,8 @@
 //! Application configuration re-exported from `golideck-core`, plus helpers bound
 //! to the runtime [`crate::paths::config_path`].
 
+mod history;
+
 use std::fs::{self, File};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
@@ -10,7 +12,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 pub use golideck_core::config::*;
-use golideck_core::fs_util::{backup_before_import, backup_unreadable_config, write_atomic};
+use golideck_core::fs_util::{backup_before_import, backup_unreadable_config};
 
 enum Origin {
     Missing,
@@ -118,7 +120,11 @@ impl ConfigFile {
     /// A poll compares the actual file, even on volumes with coarse timestamps.
     pub fn load(&mut self, only_changed: bool) -> io::Result<Option<Config>> {
         let Some(text) = self.read()? else {
-            self.origin = Origin::Missing;
+            // A transient gap during an external replace isn't a first run.
+            // Don't allow a preview to recreate a previously loaded file.
+            if !matches!(self.origin, Origin::Loaded(_)) {
+                self.origin = Origin::Missing;
+            }
             return Ok(None);
         };
         if only_changed && matches!(&self.origin, Origin::Loaded(old) if *old == text) {
@@ -129,36 +135,79 @@ impl ConfigFile {
         Ok(Some(cfg))
     }
 
-    fn write(&mut self, cfg: &Config) -> io::Result<()> {
+    fn write(&mut self, cfg: &Config, expected: Option<&[u8]>, staged: bool) -> io::Result<()> {
         let text = toml::to_string_pretty(cfg).map_err(io::Error::other)?;
-        write_atomic(&self.path, text.as_bytes())?;
+        history::publish(&self.path, &text, expected)?;
         self.origin = Origin::Loaded(text);
+        if staged && history::finish(&self.path).is_err() {
+            // The main file is committed. Report success and keep .pending
+            // available to recovery rather than retrying the user's edit.
+            crate::util::log("history rotation deferred; backup remains in .pending");
+        }
         Ok(())
     }
 
     pub fn save(&mut self, base: &Config, edit: &Config) -> Result<Config, SaveError> {
+        self.save_with_item_status(base, edit).map(|(cfg, _)| cfg)
+    }
+
+    /// The dock may offer Undo only for an item change this writer committed.
+    pub fn save_with_item_status(
+        &mut self,
+        base: &Config,
+        edit: &Config,
+    ) -> Result<(Config, bool), SaveError> {
         let _lock = writer_lock(&self.path)?;
-        let merged = match self.read()? {
+        let current = self.read()?;
+        let (merged, wrote_items, staged) = match current.as_deref() {
             Some(text) => {
-                let disk = self.parse(&text)?;
+                let disk = self.parse(text)?;
                 // A successful probe is NOT a reload. Defaults have no common
                 // ancestor with a repaired file, even if some fields happen to match.
                 if !matches!(self.origin, Origin::Loaded(_)) {
                     return Err(SaveError::Conflict);
                 }
-                merge(base, edit, disk)?
+                let merged = merge(base, edit, disk.clone())?;
+                if merged == disk {
+                    self.origin = Origin::Loaded(current.unwrap());
+                    return Ok((merged, false));
+                }
+                // An older schema, comments or unknown fields may not survive
+                // serialization. Preserve those original bytes outside rotation.
+                if toml::to_string_pretty(&disk).map_err(io::Error::other)? != text {
+                    backup_before_import(&self.path)?;
+                }
+                let staged = history::record(&self.path, text)?;
+                let wrote_items = merged.items != disk.items;
+                (merged, wrote_items, staged)
             }
-            None => edit.clone(),
+            None if matches!(self.origin, Origin::Loaded(_)) => return Err(SaveError::Conflict),
+            None => (edit.clone(), base.items != edit.items, false),
         };
-        self.write(&merged)?;
-        Ok(merged)
+        if let Err(e) = self.write(&merged, current.as_deref().map(str::as_bytes), staged) {
+            return Err(if e.kind() == io::ErrorKind::WouldBlock {
+                SaveError::Conflict
+            } else {
+                SaveError::Io(e)
+            });
+        }
+        Ok((merged, wrote_items))
     }
 
     /// Explicit replacement only: import or a confirmed conflict resolution.
     pub fn replace(&mut self, cfg: &Config) -> io::Result<Option<PathBuf>> {
         let _lock = writer_lock(&self.path)?;
         let backup = backup_before_import(&self.path)?;
-        self.write(cfg)?;
+        let expected = backup.as_ref().map(fs::read).transpose()?;
+        // Keep malformed originals in .bak only. Never displace a usable
+        // restore point with corrupt bytes or a redundant import.
+        let staged = match expected.as_deref().and_then(|b| std::str::from_utf8(b).ok()) {
+            Some(text) if Config::from_toml(text).is_ok_and(|old| old != *cfg) => {
+                history::record(&self.path, text)?
+            }
+            _ => false,
+        };
+        self.write(cfg, expected.as_deref(), staged)?;
         Ok(backup)
     }
 }
@@ -185,18 +234,116 @@ mod tests {
 
     use super::*;
 
-    fn test_path(name: &str) -> PathBuf {
+    pub(super) fn test_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("golideck-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir(&dir).unwrap();
         dir.join("config.toml")
     }
 
-    fn file_at(path: &Path) -> ConfigFile {
+    pub(super) fn file_at(path: &Path) -> ConfigFile {
         ConfigFile {
             path: path.to_owned(),
             origin: Origin::Missing,
         }
+    }
+
+    #[test]
+    fn no_op_keeps_original_bytes_and_real_edits_preserve_history() {
+        let path = test_path("history");
+        let original = b"\xef\xbb\xbf# custom\nitems = []\nfuture = 1\n";
+        fs::write(&path, original).unwrap();
+        let mut file = file_at(&path);
+        let base = file.load(false).unwrap().unwrap();
+        file.save(&base, &base).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!path.with_added_extension("previous").exists());
+        let mut edit = base.clone();
+        edit.icons.size += 1;
+        file.save(&base, &edit).unwrap();
+        assert!(
+            fs::read(path.with_added_extension("previous"))
+                .unwrap()
+                .ends_with(original)
+        );
+        let saved = fs::read(&path).unwrap();
+        file.save(&edit, &base).unwrap();
+        assert!(
+            fs::read(path.with_added_extension("previous"))
+                .unwrap()
+                .ends_with(&saved)
+        );
+        assert_eq!(
+            fs::read(path.with_added_extension("bak")).unwrap(),
+            original
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn another_writers_deletion_does_not_create_an_undo() {
+        let path = test_path("concurrent-delete");
+        Config::default().save_to(&path).unwrap();
+        let mut settings = file_at(&path);
+        let mut dock = file_at(&path);
+        let base = settings.load(false).unwrap().unwrap();
+        dock.load(false).unwrap();
+        let mut edit = base.clone();
+        edit.items.remove(0);
+        assert!(settings.save_with_item_status(&base, &edit).unwrap().1);
+        let saved = fs::read(&path).unwrap();
+        assert!(!dock.save_with_item_status(&base, &edit).unwrap().1);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(dock.load(true).unwrap(), None);
+        assert!(matches!(dock.save(&edit, &base), Err(SaveError::Conflict)));
+        assert!(!path.exists());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn failed_second_save_keeps_previous_history() {
+        let path = test_path("history-retry");
+        let mut file = file_at(&path);
+        Config::default().save_to(&path).unwrap();
+        let original = file.load(false).unwrap().unwrap();
+        let mut first = original.clone();
+        first.items.pop();
+        file.save(&original, &first).unwrap();
+        let previous = path.with_added_extension("previous");
+        let snapshot = fs::read(&previous).unwrap();
+        let locked = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .open(&path)
+            .unwrap();
+        assert!(file.save(&first, &original).is_err());
+        drop(locked);
+        assert_eq!(fs::read(previous).unwrap(), snapshot);
+        assert_eq!(file_at(&path).load(false).unwrap().unwrap(), first);
+        let recovery = file.recovery().unwrap().unwrap();
+        assert_eq!(file.restore(recovery).unwrap(), original);
+        assert_eq!(
+            Config::load_from(&path.with_added_extension("bak")).unwrap(),
+            Some(first)
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn history_failure_prevents_overwrite() {
+        let path = test_path("blocked-history");
+        let mut file = file_at(&path);
+        Config::default().save_to(&path).unwrap();
+        let base = file.load(false).unwrap().unwrap();
+        let mut edit = base.clone();
+        edit.items.clear();
+        let previous = path.with_added_extension("previous");
+        fs::write(&previous, b"unrelated file").unwrap();
+        assert!(matches!(file.save(&base, &edit), Err(SaveError::Io(_))));
+        assert_eq!(fs::read(previous).unwrap(), b"unrelated file");
+        assert_eq!(file_at(&path).load(false).unwrap(), Some(base));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -414,6 +561,58 @@ mod tests {
             other
         );
         assert_eq!(Config::load_from(&path).unwrap().unwrap(), edit);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn import_restores_the_immediate_predecessor_after_restart() {
+        let path = test_path("import-recovery");
+        let mut file = file_at(&path);
+        let first = Config::default();
+        file.replace(&first).unwrap();
+        let mut before_import = first.clone();
+        before_import.icons.size += 1;
+        file.save(&first, &before_import).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let mut imported = before_import.clone();
+        imported.items.clear();
+        let backup = file.replace(&imported).unwrap().unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), bytes);
+        // Importing the same settings twice must not discard the restore point.
+        file.replace(&imported).unwrap();
+        let mut reopened = file_at(&path);
+        assert_eq!(reopened.load(false).unwrap(), Some(imported));
+        let previous = reopened.recovery().unwrap().unwrap();
+        assert_eq!(reopened.restore(previous).unwrap().icons.size, before_import.icons.size);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read(&backup).unwrap(), bytes);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn import_keeps_history_on_failure_and_excludes_invalid_originals() {
+        let path = test_path("import-history-failure");
+        let mut file = file_at(&path);
+        let first = Config::default();
+        file.replace(&first).unwrap();
+        let mut current = first.clone();
+        current.items.clear();
+        file.save(&first, &current).unwrap();
+        let previous = path.with_added_extension("previous");
+        let snapshot = fs::read(&previous).unwrap();
+        let lock = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .open(&path)
+            .unwrap();
+        assert!(file.replace(&first).is_err());
+        drop(lock);
+        assert_eq!(Config::load_from(&path).unwrap(), Some(current));
+        assert_eq!(fs::read(&previous).unwrap(), snapshot);
+        fs::write(&path, b"invalid = [").unwrap();
+        let backup = file.replace(&first).unwrap().unwrap();
+        assert_eq!(fs::read(backup).unwrap(), b"invalid = [");
+        assert_eq!(fs::read(previous).unwrap(), snapshot);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
