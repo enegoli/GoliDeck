@@ -178,9 +178,16 @@ cargo build --release
 # ワークスペース全体のテスト
 cargo test --workspace
 
-# テスト・Clippy・リリースビルド・PE IAT 許可リスト監査を一括実行
-powershell -ExecutionPolicy Bypass -File scripts\security-harness.ps1
+# 開発中：Cargo.lock を固定し、既定テスト・必須回帰テストの実行結果・Clippy を確認
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -Quick
+
+# リリース前：さらにリリースビルド・PE IAT 許可リスト検査・隔離した描画テスト
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/security-harness.ps1 -RenderSmoke
 ```
+
+必須テストの削除・除外も失敗になります。`-RenderSmoke` は一時ポータブル環境で、画面の4辺それぞれについて静止時とホバー時のラベル描画を比較します。引数なしでは描画を省き、リリースビルドと PE 検査まで行います。`cargo-audit` は導入済みの場合のみ `-Quick` 以外で実行します。
+
+[Windows CI](.github/workflows/quality.yml) ではプルリクエストと `main` への push 時に `-RenderSmoke` を実行します。実際のウィンドウ操作は別途確認してください。開発時の手順と再現例は [GoliDeck 用スキル](.cursor/skills/golideck-quality/SKILL.md) を参照してください。
 
 C ランタイムは静的にリンクし、exe が読み込む DLL は `System32` からだけ探すようにしています（`build.rs`、`.cargo\config.toml`）。exe と同じフォルダに同名の DLL が置かれても読み込みません。また、`scripts\security-harness.ps1` により `GoliDeck.exe` のインポートテーブル（PE IAT）が `security\allowed-imports.txt` の許可リストと一致することを検証できます。
 

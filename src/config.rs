@@ -294,6 +294,35 @@ mod tests {
     }
 
     #[test]
+    fn late_web_title_cannot_overwrite_a_manual_rename_from_settings() {
+        let path = test_path("late-web-title");
+        let url = "https://example.org/slow";
+        let mut initial = Config::default();
+        initial.items.push(Item::web(url, url));
+        initial.save_to(&path).unwrap();
+
+        let mut dock = file_at(&path);
+        let mut settings = file_at(&path);
+        let pending = dock.load(false).unwrap().unwrap();
+        let base = settings.load(false).unwrap().unwrap();
+        let mut renamed = base.clone();
+        renamed.items.last_mut().unwrap().title = "My page".into();
+        settings.save(&base, &renamed).unwrap();
+        let saved = fs::read(&path).unwrap();
+
+        // The fetch finished before the dock noticed the other window's save.
+        let mut fetched = pending.clone();
+        fetched.items.last_mut().unwrap().title = "Page title".into();
+        assert!(matches!(
+            dock.save(&pending, &fetched),
+            Err(SaveError::Conflict)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(dock.load(true).unwrap(), Some(renamed));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn same_section_conflict_preserves_disk_and_requires_backup_for_replacement() {
         let path = test_path("save-conflict");
         Config::default().save_to(&path).unwrap();
