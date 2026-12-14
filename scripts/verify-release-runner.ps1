@@ -7,8 +7,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GOLIDECK_TEST_RUNNER -ne 'github-hos
 }
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
 if ($env:GITHUB_HEAD_REF -cne "release/v$version") { throw 'Branch and package versions differ.' }
-$previous = Join-Path $env:RUNNER_TEMP 'GoliDeck-Setup-0.1.4.exe'
-if ((Get-FileHash -LiteralPath $previous).Hash -ne 'f85fbc1f551024b4b3724a2023333d4099c20588342963b6a865cb0d78b54d5f') {
+$previous = Join-Path $env:RUNNER_TEMP 'GoliDeck-Setup-0.1.5.exe'
+if ((Get-FileHash -LiteralPath $previous).Hash -ne 'ff1c973abd4786a00c92086b5957a95a21870c05cbe8846ecb824aa18433ccef') {
     throw 'Unexpected previous installer.'
 }
 $app = Join-Path $env:RUNNER_TEMP 'GoliDeck-Install'
