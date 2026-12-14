@@ -1,6 +1,14 @@
 # GoliDeck
 
-## v0.1.5
+## v0.1.6
+
+- [#11](https://github.com/enegoli/GoliDeck/issues/11) RocketDock スキンの区切り線がホバー時に横に引き伸ばされる不具合を修正しました。
+- [#12](https://github.com/enegoli/GoliDeck/issues/12) 設定画面のリンク先・作業フォルダ・アイコンのパスと記入例で、バックスラッシュが円記号に見える問題を修正しました。保存済みのパスは変わりません。
+- [#13](https://github.com/enegoli/GoliDeck/issues/13) ホイール操作の初動と端での自動スクロールを滑らかにし、マウスを止めるとクリック演出が途中で止まる不具合を修正しました。
+
+Skin separators keep their width during magnification. Settings displays backslashes correctly in item paths and examples without changing saved values. Wheel scrolling starts more smoothly, including during edge scrolling and dragging, and click animations finish even when the pointer stays still.
+
+## [v0.1.5](https://github.com/enegoli/GoliDeck/releases/tag/v0.1.5)
 
 - ドックとアイコンのガラスを、透け感のある中央、細い縁、マウスに追従する反射で統一しました。
 - 「ドック → 背景」と「アイコン → 共通の見た目」にリアルタイム屈折を追加しました。どちらも既定はオフで、ドック上のアイコンには個別設定も使えます。Windows 10 バージョン 2004 以降に対応し、軽量モードでは停止します。

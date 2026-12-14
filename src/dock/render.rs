@@ -13,9 +13,16 @@ use windows_numerics::Matrix3x2;
 
 use super::gfx::{Bitmap, Canvas, Mask, Ramp, RectF, rectf};
 use super::glass::{BlurRegion, BlurShape};
+use super::layout::Slot;
 use lens::IconPose;
 use super::{Bmp, Dock, DropAt, ScrollDir, SlotRef, ease, shapes};
 use crate::config::{BlurMode, ClickEffect, DockBackground, Edge, IconShape, IconStyle, ItemKind, LabelMode, ShowEffect, ZoomEffect, parse_color, try_parse_color};
+
+fn separator_width(image_width: f32, dpi_scale: f32, slot: &Slot) -> f32 {
+    // Keep the moving slot center, but cap even wide skins at the unzoomed slot width.
+    let rest_width = slot.len / slot.scale.max(1.0);
+    (image_width * dpi_scale).min(rest_width).max(1.0)
+}
 
 /// The area of an icon's plate (composed into the square at `left`, `top` of `size`
 /// pixels) for the desktop blur, kept a little inside the plate's antialiased edge.
@@ -452,7 +459,7 @@ impl Dock {
                     let c = slot.center();
                     match (&self.skin.separator, self.skin_bmps.as_ref().and_then(|b| b.1.as_ref())) {
                         (Some(sk), Some(bmp)) if bg_mode == DockBackground::Skin => {
-                            let wdt = (sk.width * g.scale * slot.scale).min(slot.len).max(1.0);
+                            let wdt = separator_width(sk.width, g.scale, slot);
                             let d = self.bottom_space(c - wdt * 0.5, c + wdt * 0.5, sep_center - sep_half, sep_center + sep_half);
                             Self::draw_nine(&mut cv, bmp, [0.0, sk.margins[0], 0.0, sk.margins[1]], d, g.scale, bg_opacity * p);
                         }
@@ -855,6 +862,25 @@ impl Dock {
             d = rectf(d.left.round(), d.top.round(), d.left.round() + bw, d.top.round() + bh);
         }
         cv.draw_bitmap_ramp(&bmp, &d, opacity.clamp(0.0, 1.0), None, ramp);
+    }
+}
+
+#[cfg(test)]
+mod separator_tests {
+    use super::*;
+    use crate::dock::layout::{AxisMap, ZoomParams};
+
+    #[test]
+    fn skin_separator_keeps_rest_width_under_bubble_zoom() {
+        let params = ZoomParams {
+            size: 64.0, zoom_size: 184.0, zoom_width: 4.0, effect: ZoomEffect::Bubble,
+        };
+        let axis = AxisMap::new((0.0, 288.0), &params, Some(144.0), 1.0, 0.5);
+        let slot = axis.map_slot(128.0, 32.0);
+        assert!(slot.scale > 2.0);
+        for (width, dpi, expected) in [(20.0, 1.0, 20.0), (4.0, 1.5, 6.0), (64.0, 1.0, 32.0)] {
+            assert!((separator_width(width, dpi, &slot) - expected).abs() < 0.001);
+        }
     }
 }
 
