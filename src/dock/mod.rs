@@ -383,11 +383,13 @@ fn message_loop() {
         let mut msg = MSG::default();
         let mut handles: Vec<HANDLE> = Vec::new();
         loop {
-            let wants = with_dock(|d| d.wants_frame()).unwrap_or(false);
-            if wants && !armed && !timer.is_invalid() {
-                let interval =
-                    with_dock(|d| d.frame_interval).unwrap_or(Duration::from_millis(16));
-                let due = -(interval.as_nanos() as i64 / 100);
+            // Pace frame starts, not the gap after rendering and dispatching messages.
+            let delay = with_dock(|d| {
+                d.wants_frame().then(|| d.frame_interval.saturating_sub(d.last_update.elapsed()))
+            }).flatten();
+            if let Some(wait) = delay && !armed && !timer.is_invalid() {
+                // A relative wait must be negative, even when the deadline has passed.
+                let due = -(wait.as_nanos() as i64 / 100).max(1);
                 armed = SetWaitableTimer(timer, &due, 0, None, None, false).is_ok();
             }
             // Frame timer first, then the folder change notifications.
@@ -399,7 +401,7 @@ fn message_loop() {
             with_dock(|d| handles.extend(d.watches.iter().map(|w| w.handle())));
             // If the frame timer could not be armed, keep animations moving
             // without changing the idle wait or registering a second timer.
-            let fallback = wants && !armed;
+            let fallback = delay.is_some() && !armed;
             let r = MsgWaitForMultipleObjectsEx(
                 Some(&handles),
                 if fallback { 16 } else { INFINITE },
@@ -582,8 +584,11 @@ impl Dock {
             WM_TIMER => {
                 match wp.0 {
                     TIMER_POLL => {
+                        // Avoid an extra frame between animation ticks. Modal loops
+                        // still need the poll as a fallback if the ticker is unavailable.
+                        let scheduled = !self.modal_open && self.wants_frame();
                         self.needs_redraw |= self.live_glass.refresh(self.hwnd);
-                        if self.needs_redraw || self.wants_poll() {
+                        if !scheduled && (self.needs_redraw || self.wants_poll()) {
                             self.frame();
                         }
                     }
@@ -699,9 +704,9 @@ impl Dock {
                 let notches = self.wheel_accum / 120;
                 self.wheel_accum %= 120;
                 if notches != 0 {
+                    // Accumulate bursts and present once on the next frame tick.
                     let step = self.geom.size + self.geom.spacing;
                     self.scroll_by(notches as f32 * step);
-                    self.frame();
                 }
                 return Some(LRESULT(0));
             }

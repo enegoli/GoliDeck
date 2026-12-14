@@ -15,6 +15,12 @@ use crate::i18n::tr;
 use crate::settings::ui::{self, card, combo, glyph, hint, icon_button, row, toggle};
 use crate::settings::{Page, PathCheck, SettingsApp, pick_icon_file};
 
+fn path_edit(value: &mut String) -> egui::TextEdit<'_> {
+    // The Japanese UI font can draw U+005C as ¥. Monospace uses Latin glyphs
+    // first and falls back to the Japanese font for CJK names.
+    egui::TextEdit::singleline(value).font(egui::TextStyle::Monospace)
+}
+
 /// Check only filesystem registrations. A bare program name, protocol or
 /// Shell object is not a missing file. Do not probe UNC or device paths.
 fn registered_path_exists(target: &str) -> Option<bool> {
@@ -281,9 +287,9 @@ impl SettingsApp {
             ),
             |ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut item.target)
+                    path_edit(&mut item.target)
                         .desired_width(ui::fit(ui, 340.0, 0.0))
-                        .hint_text("C:\\Program Files\\..."),
+                        .hint_text(RichText::new("C:\\Program Files\\...").monospace()),
                 );
                 ui.horizontal_wrapped(|ui| {
                     if ui.small_button(tr("Choose File...", "ファイルを選択...")).clicked()
@@ -342,13 +348,13 @@ impl SettingsApp {
         );
         row(ui, tr("Arguments", "引数"), "", |ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut item.args).desired_width(ui::fit(ui, 340.0, 0.0)),
+                path_edit(&mut item.args).desired_width(ui::fit(ui, 340.0, 0.0)),
             );
         });
         row(ui, tr("Working folder", "作業フォルダ"), "", |ui| {
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut item.workdir)
+                    path_edit(&mut item.workdir)
                         .desired_width(ui::fit(ui, 320.0, 40.0))
                         .hint_text(tr("Blank = target's folder", "空欄 = リンク先のフォルダ")),
                 );
@@ -453,7 +459,7 @@ impl SettingsApp {
                             image(ui, &t, 20.0);
                         }
                         ui.add(
-                            egui::TextEdit::singleline(&mut item.browser)
+                            path_edit(&mut item.browser)
                                 .desired_width(ui::fit(ui, 300.0, 40.0)),
                         );
                         if ui.small_button("...").clicked()
@@ -502,9 +508,7 @@ impl SettingsApp {
             |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut item.target)
-                            .desired_width(ui::fit(ui, 320.0, 150.0))
-                            .font(egui::TextStyle::Monospace),
+                        path_edit(&mut item.target).desired_width(ui::fit(ui, 320.0, 150.0)),
                     );
                     egui::ComboBox::from_id_salt(("presets", salt))
                         .selected_text(tr("Presets", "よく使うもの"))
@@ -546,7 +550,7 @@ impl SettingsApp {
         );
         row(ui, tr("Arguments", "引数"), "", |ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut item.args)
+                path_edit(&mut item.args)
                     .desired_width(ui::fit(ui, 340.0, 0.0))
                     .hint_text(tr("e.g. /k echo hello", "例: /k echo hello")),
             );
@@ -554,7 +558,7 @@ impl SettingsApp {
         row(ui, tr("Working folder", "作業フォルダ"), "", |ui| {
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut item.workdir)
+                    path_edit(&mut item.workdir)
                         .desired_width(ui::fit(ui, 320.0, 40.0))
                         .hint_text(tr("Blank = user profile folder", "空欄 = ユーザーのフォルダ")),
                 );
@@ -572,7 +576,7 @@ impl SettingsApp {
         row(ui, tr("Folder", "フォルダ"), "", |ui| {
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut item.target)
+                    path_edit(&mut item.target)
                         .desired_width(ui::fit(ui, 320.0, 40.0)),
                 );
                 if ui.small_button("...").clicked()
@@ -814,7 +818,7 @@ impl SettingsApp {
                         _ => tr("Blank = target's icon", "空欄 = リンク先のアイコン"),
                     };
                     ui.add(
-                        egui::TextEdit::singleline(&mut item.icon)
+                        path_edit(&mut item.icon)
                             .desired_width(ui::fit(ui, 320.0, 0.0))
                             .hint_text(auto),
                     );
@@ -860,7 +864,7 @@ impl SettingsApp {
                         ));
                         ui.horizontal(|ui| {
                             ui.add(
-                                egui::TextEdit::singleline(&mut item.icon2)
+                                path_edit(&mut item.icon2)
                                     .desired_width(ui::fit(ui, 280.0, 40.0))
                                     .hint_text(tr("Blank = Auto", "空欄 = 自動")),
                             );
@@ -871,13 +875,11 @@ impl SettingsApp {
                             }
                         });
                     }
-                    hint(
-                        ui,
-                        tr(
-                            "To use an icon inside an exe or dll, specify \"path?index\" (e.g. C:\\Windows\\System32\\imageres.dll?-3).",
-                            "exe や dll の中のアイコンは「パス?番号」で指定できます（例: C:\\Windows\\System32\\imageres.dll?-3）。",
-                        ),
-                    );
+                    hint(ui, tr(
+                        "For an icon inside an EXE or DLL, use path?index. Example:",
+                        "exe や dll の中のアイコンは「パス?番号」で指定できます。例:",
+                    ));
+                    ui.label(RichText::new("C:\\Windows\\System32\\imageres.dll?-3").monospace().weak());
                 });
             });
         });
@@ -933,6 +935,22 @@ impl SettingsApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_editor_keeps_backslashes_and_uses_monospace() {
+        let original = "C:\\東京\\tools\\app.exe";
+        let mut path = original.to_owned();
+        let mut frame = egui::Context::default().run_ui(Default::default(), |ui| {
+            let output = path_edit(&mut path).show(ui);
+            assert_eq!(output.galley.text(), original);
+            assert_eq!(
+                output.galley.job.sections[0].format.font_id.family,
+                egui::FontFamily::Monospace
+            );
+        });
+        frame.textures_delta.clear();
+        assert_eq!(path, original);
+    }
 
     #[test]
     fn relocated_exe_is_only_a_hint_in_the_same_install_root() {

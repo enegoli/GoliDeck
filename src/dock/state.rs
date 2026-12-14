@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, w};
 
 use super::animation::display_frame_interval;
-use super::frame_layout::{FrameLayout, ScrollHold, matching_ids};
+use super::frame_layout::{FrameLayout, ScrollDir, ScrollHold, matching_ids};
 use super::gfx::{Bitmap, Bmp, Gfx, Mask, Surface};
 use super::skin::Skin;
 use super::undo::{ItemChange, ItemHistory};
@@ -211,6 +211,8 @@ pub struct Dock {
     /// Scroll offset (px) along the dock and where it is heading.
     pub(crate) scroll: f32,
     pub(crate) scroll_target: f32,
+    pub(crate) scroll_starting: bool,
+    pub(crate) last_edge_scroll: Option<ScrollDir>,
     pub(crate) wheel_accum: i32,
     /// Active scroll button press (for click-and-hold repeat scrolling).
     pub(crate) scroll_hold: Option<ScrollHold>,
@@ -304,6 +306,8 @@ impl Dock {
             instant_change: false,
             scroll: 0.0,
             scroll_target: 0.0,
+            scroll_starting: false,
+            last_edge_scroll: None,
             wheel_accum: 0,
             scroll_hold: None,
             backdrop: glass::Backdrop::new(),

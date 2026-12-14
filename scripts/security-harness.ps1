@@ -91,6 +91,7 @@ try {
             'config::history::tests::restore_rejects_changed_snapshot_header_even_with_identical_payload'
             'settings::history::tests::history_dates_use_utc_including_leap_days'
             'settings::items::editor::tests::relocated_exe_is_only_a_hint_in_the_same_install_root'
+            'settings::items::editor::tests::path_editor_keeps_backslashes_and_uses_monospace'
             'settings::pages::search::tests::search_labels_are_bilingual_and_recovery_is_discoverable'
             'config::style::tests::live_refraction_is_opt_in_and_survives_restart'
             'config::style::tests::icon_refraction_is_opt_in_and_respects_overrides'
@@ -110,6 +111,7 @@ try {
             'dock::menu::tests::stale_menu_rejects_undo_and_redo_even_with_ctrl'
             'dock::menu::tests::item_lock_covers_removal_and_history_but_not_settings'
             'dock::frame_layout::tests::frame_layout_hit_separates_fixed_buttons_and_clipped_scroll'
+            'dock::render::separator_tests::skin_separator_keeps_rest_width_under_bubble_zoom'
             'dock::stack::tests::bounded_folder_selection_preserves_order_and_avoids_placeholder_reads'
             'dock::stack::tests::only_visible_local_entries_reach_the_file_loader'
             'settings::items::editor::tests::path_check_does_not_resolve_programs_or_virtual_targets'
@@ -203,11 +205,16 @@ try {
     }
 
     if ($RenderSmoke -or $Deep) {
-        Invoke-Step "Offscreen drag-off partial redraw" {
-            $test = 'dock::render::tests::drag_off_clears_gliding_icons_and_labels'
+        Invoke-Step "Offscreen drag-off and animation redraw" {
+            $tests = @(
+                'dock::render::tests::drag_off_clears_gliding_icons_and_labels'
+                'dock::animation::tests::stationary_click_redraws_through_the_final_rest_frame'
+                'dock::animation::tests::wheel_burst_does_not_animate_time_before_input'
+                'dock::animation::tests::edge_motion_preserves_wheel_interpolation_during_hover_and_drag'
+            )
             $testArgs = @('-p', 'golideck', '--bin', 'GoliDeck', '--features', 'live-os-tests',
-                '--', '--ignored', '--exact', $test)
-            Invoke-CheckedTests -CargoArgs $testArgs -Required @($test)
+                '--', '--ignored', '--exact') + $tests
+            Invoke-CheckedTests -CargoArgs $testArgs -Required $tests
         }
         Invoke-Step "Offscreen portable render smoke" {
             & "$PSScriptRoot/render-smoke.ps1" -Exe $releaseExe

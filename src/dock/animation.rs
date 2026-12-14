@@ -93,12 +93,38 @@ impl Dock {
         }
     }
 
+    /// Direction and speed in slots per second, including drag-to-scroll.
+    fn edge_scroll_motion(&self) -> Option<(ScrollDir, f32)> {
+        let dragging = self.drag.is_some()
+            || self.ext_drag.as_ref().is_some_and(|e| matches!(e.at, DropAt::Insert(_)));
+        if !dragging {
+            return self.cursor_scroll_dir().map(|(dir, strength)| (dir, 1.8 + 4.5 * strength));
+        }
+        let (c0, c1) = self.layout.clip?;
+        let zone = self.geom.size * 0.6;
+        if self.mouse_along < c0 + zone && self.layout.more.0 {
+            Some((ScrollDir::Prev, 6.0))
+        } else if self.mouse_along > c1 - zone && self.layout.more.1 {
+            Some((ScrollDir::Next, 6.0))
+        } else {
+            None
+        }
+    }
+
     /// Moves the gliding items, the scroll position and the grow / shrink animations on.
     fn update_animations(&mut self, dt: f32, now: Instant) {
-        // Scrolling.
+        // Request the last frame too: after expiry the icon and its label return to rest.
+        self.needs_redraw |= !self.effects.is_empty();
+        let launch = Duration::from_millis(self.launch_total_ms());
+        self.effects.retain(|_, t| now.duration_since(*t) < launch);
+
+        // Neither input should consume idle time before it started.
+        let starting = std::mem::take(&mut self.scroll_starting);
+        let first_dt = dt.min(self.frame_interval.as_secs_f32());
         let max = self.layout.scroll_max;
         self.scroll_target = self.scroll_target.clamp(0.0, max);
         if (self.scroll - self.scroll_target).abs() > 0.25 {
+            let dt = if starting { first_dt } else { dt };
             let tau = (self.cfg.icons.scroll_ms.max(1) as f32 / 1000.0) / 4.0;
             self.scroll += (self.scroll_target - self.scroll) * (1.0 - (-dt / tau).exp());
             self.needs_redraw = true;
@@ -128,37 +154,20 @@ impl Dock {
                 self.scroll_by(delta);
             }
         }
-        // While dragging near the ends of a scrolled dock, scroll toward them.
-        let dragging = self.drag.is_some()
-            || self
-                .ext_drag
-                .as_ref()
-                .map(|e| matches!(e.at, DropAt::Insert(_)))
-                .unwrap_or(false);
-        if dragging {
-            if let Some((c0, c1)) = self.layout.clip {
-                let zone = self.geom.size * 0.6;
-                let speed = (self.geom.size + self.geom.spacing) * 6.0 * dt;
-                if self.mouse_along < c0 + zone && self.layout.more.0 {
-                    self.scroll_target = (self.scroll_target - speed).max(0.0);
-                    self.scroll = self.scroll_target;
-                    self.needs_redraw = true;
-                } else if self.mouse_along > c1 - zone && self.layout.more.1 {
-                    self.scroll_target = (self.scroll_target + speed).min(max);
-                    self.scroll = self.scroll_target;
-                    self.needs_redraw = true;
-                }
-            }
-        } else if let Some((dir, strength)) = self.cursor_scroll_dir() {
-            // Cursor edge-hover scrolling.
-            let speed = (self.geom.size + self.geom.spacing) * (1.8 + 4.5 * strength) * dt;
-            match dir {
-                ScrollDir::Prev => self.scroll_target = (self.scroll_target - speed).max(0.0),
-                ScrollDir::Next => self.scroll_target = (self.scroll_target + speed).min(max),
-            }
-            self.scroll = self.scroll_target;
+        // Translate both positions, preserving any unfinished wheel movement.
+        let edge = self.edge_scroll_motion();
+        if let Some((dir, speed)) = edge {
+            let elapsed = if starting || self.last_edge_scroll != Some(dir) { first_dt } else { dt };
+            let distance = (self.geom.size + self.geom.spacing) * speed * elapsed;
+            let delta = match dir {
+                ScrollDir::Prev => -distance,
+                ScrollDir::Next => distance,
+            };
+            self.scroll = (self.scroll + delta).clamp(0.0, max);
+            self.scroll_target = (self.scroll_target + delta).clamp(0.0, max);
             self.needs_redraw = true;
         }
+        self.last_edge_scroll = edge.map(|(dir, _)| dir);
         // Grow in / shrink away.
         let dur = Duration::from_millis(self.cfg.effects.add_remove_ms as u64);
         if !self.appear.is_empty() || !self.ghosts.is_empty() {
@@ -208,7 +217,12 @@ impl Dock {
         let step = self.geom.size + self.geom.spacing;
         // Land on whole icons so none is left cut in half.
         let target = ((self.scroll_target + delta) / step).round() * step;
-        self.scroll_target = target.clamp(0.0, max);
+        let target = target.clamp(0.0, max);
+        if target == self.scroll_target {
+            return;
+        }
+        self.scroll_starting |= self.scroll == self.scroll_target;
+        self.scroll_target = target;
         self.needs_redraw = true;
     }
 
@@ -268,9 +282,9 @@ impl Dock {
             || self.gliding
             || !self.appear.is_empty()
             || !self.ghosts.is_empty()
-            || (self.scroll - self.scroll_target).abs() > 0.01
+            || self.scroll != self.scroll_target
             || self.scroll_hold.is_some()
-            || self.cursor_scroll_dir().is_some()
+            || self.edge_scroll_motion().is_some()
     }
 
     /// Updates state based on time and the cursor position.
@@ -352,11 +366,14 @@ impl Dock {
             0.0
         };
         let zoom_dur = self.cfg.icons.zoom_duration_ms.max(1) as f32 / 1000.0;
-        if approach(&mut self.zoom, target_zoom, dt / zoom_dur) {
+        let zoom_dt = if was_hovering != self.hovering {
+            dt.min(self.frame_interval.as_secs_f32())
+        } else {
+            dt
+        };
+        if approach(&mut self.zoom, target_zoom, zoom_dt / zoom_dur) {
             self.needs_redraw = true;
         }
-        let launch = Duration::from_millis(self.launch_total_ms());
-        self.effects.retain(|_, t| now.duration_since(*t) < launch);
         self.update_animations(dt, now);
 
         // Window visibility.
@@ -494,6 +511,103 @@ impl Dock {
                 self.reveal_state = true;
             }
             self.needs_redraw = true;
+        }
+    }
+}
+
+#[cfg(all(test, feature = "live-os-tests"))]
+mod tests {
+    use std::path::Path;
+
+    use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
+
+    use super::*;
+    use crate::config::{Config, DockBackground, Item, ItemKind, tests::file_at};
+    use crate::dock::state::Drag;
+    use crate::util::ComGuard;
+
+    fn test_dock() -> Dock {
+        let mut cfg = Config::default();
+        cfg.style.background = Some(DockBackground::None);
+        cfg.items = vec![Item { kind: ItemKind::Settings, ..Default::default() }; 4];
+        cfg.icons.max_visible = 1;
+        let mut dock = Dock::new(HWND::default(), cfg, file_at(Path::new("")), true).unwrap();
+        dock.layout = dock.compute_layout();
+        dock
+    }
+
+    #[test]
+    #[ignore = "Offscreen Windows dock with WIC"]
+    fn stationary_click_redraws_through_the_final_rest_frame() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        let mut dock = test_dock();
+        let start = Instant::now();
+        let end = dock.launch_total_ms();
+        dock.effects.insert(0, start);
+        for ms in [16, end / 2, end - 1, end, end + 16] {
+            dock.needs_redraw = false;
+            dock.update_animations(0.016, start + Duration::from_millis(ms));
+            assert_eq!(dock.needs_redraw, ms <= end, "at {ms}ms");
+            assert_eq!(dock.effects.contains_key(&0), ms < end);
+        }
+    }
+
+    #[test]
+    #[ignore = "Offscreen Windows dock with WIC"]
+    fn wheel_burst_does_not_animate_time_before_input() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        let mut dock = test_dock();
+        dock.frame_interval = Duration::from_millis(8);
+        let step = dock.geom.size + dock.geom.spacing;
+        dock.scroll_by(step);
+        dock.scroll_by(step);
+        assert_eq!(dock.scroll_target, step * 2.0);
+        let now = Instant::now();
+        dock.update_animations(0.1, now);
+        assert!(dock.scroll > 0.0 && dock.scroll < step * 0.4, "first offset: {}", dock.scroll);
+        for i in 1..=60 {
+            dock.update_animations(0.008, now + Duration::from_millis(i * 8));
+        }
+        assert_eq!(dock.scroll, step * 2.0);
+    }
+
+    #[test]
+    #[ignore = "Offscreen Windows dock with WIC"]
+    fn edge_motion_preserves_wheel_interpolation_during_hover_and_drag() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        for dragging in [true, false] {
+            for direction in [1.0, -1.0] {
+                let mut dock = test_dock();
+                dock.cfg.icons.scroll_cursor = true;
+                dock.hovering = true;
+                dock.frame_interval = Duration::from_millis(8);
+                let step = dock.geom.size + dock.geom.spacing;
+                let start = if direction > 0.0 { 0.0 } else { dock.layout.scroll_max };
+                dock.scroll = start;
+                dock.scroll_target = start;
+                dock.drag = dragging.then_some(Drag { item: 0, insert: 0, off: false, onto: None });
+                dock.layout = dock.compute_layout();
+                let (lo, hi) = dock.layout.clip.unwrap();
+                dock.mouse_along = if direction > 0.0 { hi - 1.0 } else { lo + 1.0 };
+                dock.scroll_by(step * direction);
+                let now = Instant::now();
+                dock.update_animations(0.1, now);
+                let progress = |x: f32| (x - start) * direction / step;
+                assert!((0.1..0.4).contains(&progress(dock.scroll)), "drag={dragging}: {}", dock.scroll);
+                assert!((1.01..1.1).contains(&progress(dock.scroll_target)));
+                let first = progress(dock.scroll);
+                dock.update_animations(0.008, now + Duration::from_millis(8));
+                assert!(progress(dock.scroll) > first && progress(dock.scroll) < 0.7);
+
+                // Leaving the edge must not discard the rest of the wheel movement.
+                dock.mouse_along = (lo + hi) * 0.5;
+                dock.drag = None;
+                let target = dock.scroll_target;
+                for i in 2..=60 {
+                    dock.update_animations(0.008, now + Duration::from_millis(i * 8));
+                }
+                assert_eq!(dock.scroll, target);
+            }
         }
     }
 }
