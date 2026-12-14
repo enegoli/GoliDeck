@@ -6,6 +6,7 @@
 //! One step per line (coordinates in points of the window):
 //! `wait 500`, `move x y`, `click x y`, `dclick x y`, `scroll dy`, `type text`,
 //! `key Enter`, `size w h` (window size), `expect-scroll top|down` (main page),
+//! `backdrop C:\bg.png` (test synthetic translucent backdrop), `backdrop off`,
 //! `shot C:\out.png`, `quit`; `#` starts a comment.
 
 use std::sync::Arc;
@@ -13,7 +14,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{Event, Modifiers, Pos2, PointerButton};
+use egui::{Color32, ColorImage, Event, Modifiers, Pos2, PointerButton, Rect, TextureHandle, TextureOptions, pos2};
+
+use windows::Win32::Foundation::GENERIC_READ;
+use windows::Win32::Graphics::Imaging::WICDecodeMetadataCacheOnDemand;
+use windows::core::HSTRING;
+
+use crate::dock::gfx::Bitmap;
+use crate::images::ImageLoader;
 
 enum Step {
     Wait(u64),
@@ -24,6 +32,7 @@ enum Step {
     ExpectScroll { at_top: bool },
     Text(String),
     Key(egui::Key),
+    Backdrop(Option<String>),
     Shot(String),
     Size(f32, f32),
     Quit,
@@ -35,6 +44,8 @@ pub struct Script {
     resume: Instant,
     pos: Pos2,
     page_scroll_y: f32,
+    /// Optional synthetic backdrop image for testing translucent rendering without desktop capture.
+    backdrop: Option<(String, Option<TextureHandle>)>,
     /// A screenshot asked for in the next pass.
     shot: Option<String>,
     /// True until the screenshot that was asked for has been saved.
@@ -81,6 +92,15 @@ impl Script {
                         steps.extend([Step::Key(k), Step::Wait(200)]);
                     }
                 }
+                "backdrop" => {
+                    let arg = rest.trim();
+                    let next = if arg.is_empty() || arg.eq_ignore_ascii_case("off") {
+                        None
+                    } else {
+                        Some(arg.to_string())
+                    };
+                    steps.extend([Step::Backdrop(next), Step::Wait(150)]);
+                }
                 "shot" => steps.push(Step::Shot(rest.trim().to_string())),
                 "size" => {
                     let (w, h) = xy();
@@ -96,9 +116,63 @@ impl Script {
             resume: Instant::now() + Duration::from_millis(800),
             pos: Pos2::ZERO,
             page_scroll_y: 0.0,
+            backdrop: None,
             shot: None,
             saving: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// Tiles the synthetic backdrop PNG behind the window when requested by the script.
+    /// Returns true when the window should render in translucent glass mode over it.
+    pub fn paint_backdrop(&mut self, ctx: &egui::Context) -> bool {
+        let Some((path, tex_slot)) = &mut self.backdrop else {
+            return false;
+        };
+        if tex_slot.is_none()
+            && let Some(bmp) = load_png_exact(path)
+        {
+            let mut rgba = Vec::with_capacity((bmp.width * bmp.height * 4) as usize);
+            for &p in bmp.pixels() {
+                let a = (p >> 24) as u8;
+                let (r, g, b) = if a > 0 && a < 255 {
+                    let k = 255.0 / a as f32;
+                    (
+                        (((p >> 16) & 0xFF) as f32 * k).round().min(255.0) as u8,
+                        (((p >> 8) & 0xFF) as f32 * k).round().min(255.0) as u8,
+                        ((p & 0xFF) as f32 * k).round().min(255.0) as u8,
+                    )
+                } else {
+                    (((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8)
+                };
+                rgba.extend_from_slice(&[r, g, b, a]);
+            }
+            let img = ColorImage::from_rgba_unmultiplied([bmp.width as usize, bmp.height as usize], &rgba);
+            *tex_slot = Some(ctx.load_texture("script-backdrop", img, TextureOptions::LINEAR));
+        }
+        let Some(tex) = tex_slot.as_ref() else {
+            return false;
+        };
+        let rect = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let sz = tex.resolution_vec2();
+        if sz.x > 0.0 && sz.y > 0.0 {
+            let mut y = rect.top();
+            while y < rect.bottom() {
+                let mut x = rect.left();
+                while x < rect.right() {
+                    let tile = Rect::from_min_size(pos2(x, y), sz);
+                    painter.image(
+                        tex.id(),
+                        tile,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    x += sz.x;
+                }
+                y += sz.y;
+            }
+        }
+        true
     }
 
     /// Keeps the hidden window painting (from `App::logic`, which runs even then).
@@ -148,6 +222,9 @@ impl Script {
                         input.events.push(Event::Key { key: *k, physical_key: None, pressed, repeat: false, modifiers: m });
                     }
                 }
+                Step::Backdrop(path) => {
+                    self.backdrop = path.clone().map(|p| (p, None));
+                }
                 Step::Shot(path) => {
                     self.shot = Some(path.clone());
                     break;
@@ -175,5 +252,22 @@ impl Script {
             }
             saving.store(false, Ordering::SeqCst);
         });
+    }
+}
+
+fn load_png_exact(path: &str) -> Option<Bitmap> {
+    let loader = ImageLoader::new().ok()?;
+    unsafe {
+        let dec = loader
+            .wic
+            .CreateDecoderFromFilename(
+                &HSTRING::from(path),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )
+            .ok()?;
+        let frame = dec.GetFrame(0).ok()?;
+        Bitmap::from_wic(&frame.into())
     }
 }

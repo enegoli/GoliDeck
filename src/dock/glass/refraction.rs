@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::config::{BlurMode, Config, DockBackground};
 use crate::dock::gfx::{Bitmap, BlurSample, Desktop, Surface, blend_px, color, fade_px, rectf};
-use crate::dock::shapes::coverage;
+use crate::dock::shapes::{bevel_bend, coverage};
 
 #[cfg(all(test, feature = "live-os-tests"))]
 mod live;
@@ -113,7 +113,7 @@ impl Pane {
             scene.pixel(self.bounds.left + x as i32, self.bounds.top + y as i32)
         });
         let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
-        let band = (cx.min(cy) * 0.42).min(36.0);
+        let band = (cx.min(cy) * 0.45).min(36.0);
         let radius = self.radius;
         let distance = |x: f32, y: f32| {
             let qx = (x - cx).abs() - (cx - radius);
@@ -131,7 +131,7 @@ impl Pane {
             |x, y| {
                 let (d, qx, qy, arc) = distance(x, y);
                 // Follow the normal of the circular corners and the nearest straight
-                // edge elsewhere. Displacement and its derivative vanish at the seam.
+                // edge elsewhere. Monotonic bevel displacement vanishes cleanly at the seam.
                 let offset = if d <= -band || d >= 0.5 {
                     (0.0, 0.0)
                 } else {
@@ -142,7 +142,7 @@ impl Pane {
                     } else {
                         (0.0, 1.0)
                     };
-                    let bend = band * 1.35 * (1.0 + d.min(0.0) / band).powi(2);
+                    let bend = bevel_bend((-d).max(0.0), band, true);
                     (nx * bend.copysign(cx - x), ny * bend.copysign(cy - y))
                 };
                 BlurSample {
@@ -320,7 +320,19 @@ impl LiveGlass {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::time::Instant;
+
+    use windows::Win32::Foundation::GENERIC_READ;
+    use windows::Win32::Graphics::Imaging::WICDecodeMetadataCacheOnDemand;
+    use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
+    use windows::core::HSTRING;
+
     use super::*;
+    use crate::config::{IconShape, IconStyle};
+    use crate::dock::shapes::{self, GlassLook};
+    use crate::images::ImageLoader;
+    use crate::util::ComGuard;
 
     #[test]
     fn only_visible_glass_with_explicit_opt_in_is_sampled() {
@@ -461,5 +473,419 @@ mod tests {
             assert!(red(1) > 20 && red(126) < 235);
             assert!(green(1) > 40 && green(62) < 215);
         }
+    }
+
+    #[test]
+    fn dock_live_refraction_is_monotonic_without_foldover_and_preserves_flat_bg() {
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 200,
+            bottom: 64,
+        };
+        let pane = Pane::new(bounds, bounds, 20.0, BlurMode::Blur, false).unwrap();
+
+        // Linear ramp along both axes: refracted brightness must never fold back.
+        let mut ramp = Vec::with_capacity(200 * 64 * 4);
+        for y in 0..64u32 {
+            for x in 0..200u32 {
+                ramp.extend_from_slice(&[0, (y * 4).min(255) as u8, ((x * 255) / 199) as u8, 0]);
+            }
+        }
+        let img = pane.filter(Desktop {
+            bounds,
+            pixels: &ramp,
+        });
+        let p = |x: usize, y: usize| img.pixels()[y * 200 + x];
+        let mut prev_g = (p(100, 0) >> 8) & 0xFF;
+        for y in 1..64 {
+            let g = (p(100, y) >> 8) & 0xFF;
+            assert!(g + 1 >= prev_g, "vertical fold-over at y={y}: {g} < {prev_g}");
+            prev_g = g;
+        }
+        let mut prev_r = (p(0, 32) >> 16) & 0xFF;
+        for x in 1..200 {
+            let r = (p(x, 32) >> 16) & 0xFF;
+            assert!(r + 1 >= prev_r, "horizontal fold-over at x={x}: {r} < {prev_r}");
+            prev_r = r;
+        }
+
+        // Flat solid backdrop stays uniform in Blur mode (no false rim darkening/color shift).
+        let flat: Vec<u8> = [110u8, 150, 190, 0].repeat(200 * 64);
+        let flat_img = pane.filter(Desktop {
+            bounds,
+            pixels: &flat,
+        });
+        let center = flat_img.pixels()[32 * 200 + 100];
+        let top = flat_img.pixels()[200 + 100];
+        assert_eq!(top, center, "flat background must remain uniform across the bevel");
+    }
+
+    #[test]
+    #[ignore = "Manual synthetic glass rendering and benchmark comparison"]
+    fn live_glass_eval_and_bench() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        let loader = ImageLoader::new().unwrap();
+
+        let load_bgra = |path: &Path| -> (u32, u32, Vec<u8>) {
+            let bmp = unsafe {
+                let dec = loader
+                    .wic
+                    .CreateDecoderFromFilename(
+                        &HSTRING::from(path.to_str().unwrap()),
+                        None,
+                        GENERIC_READ,
+                        WICDecodeMetadataCacheOnDemand,
+                    )
+                    .unwrap();
+                let frame = dec.GetFrame(0).unwrap();
+                Bitmap::from_wic(&frame.into()).unwrap()
+            };
+            let mut out = Vec::with_capacity((bmp.width * bmp.height * 4) as usize);
+            for &p in bmp.pixels() {
+                out.extend_from_slice(&[
+                    (p & 0xFF) as u8,
+                    ((p >> 8) & 0xFF) as u8,
+                    ((p >> 16) & 0xFF) as u8,
+                    (p >> 24) as u8,
+                ]);
+            }
+            (bmp.width, bmp.height, out)
+        };
+
+        let save_bmp = |path: &Path, bmp: &Bitmap| {
+            let mut out = Vec::with_capacity((bmp.width * bmp.height * 4) as usize);
+            for &p in bmp.pixels() {
+                out.extend_from_slice(&[
+                    (p & 0xFF) as u8,
+                    ((p >> 8) & 0xFF) as u8,
+                    ((p >> 16) & 0xFF) as u8,
+                    (p >> 24) as u8,
+                ]);
+            }
+            loader
+                .save_png(path.to_str().unwrap(), bmp.width, bmp.height, &out)
+                .unwrap();
+        };
+
+        let compose_scene = |bg_w: u32,
+                             bg_h: u32,
+                             bg_bgra: &[u8],
+                             dark: bool,
+                             blur: BlurMode,
+                             scale: f32,
+                             with_icons: bool,
+                             dock_bg: bool,
+                             hover: Option<f32>|
+         -> Bitmap {
+            let bounds = RECT {
+                left: 0,
+                top: 0,
+                right: bg_w as i32,
+                bottom: bg_h as i32,
+            };
+            let scene = Desktop {
+                bounds,
+                pixels: bg_bgra,
+            };
+            let mut canvas_bmp =
+                Bitmap::from_fn(bg_w, bg_h, |x, y| scene.pixel(x as i32, y as i32));
+
+            let bar_w = (bg_w as f32 * 0.78).round() as i32;
+            let bar_h = (64.0 * scale).round().min(bg_h as f32 - 24.0) as i32;
+            let bar_l = (bg_w as i32 - bar_w) / 2;
+            let bar_t = bg_h as i32 - bar_h - (16.0 * scale).round() as i32;
+            let bar_rect = RECT {
+                left: bar_l,
+                top: bar_t,
+                right: bar_l + bar_w,
+                bottom: bar_t + bar_h,
+            };
+            let radius = (24.0 * scale).min(bar_h as f32 * 0.5);
+
+            let mut cv = canvas_bmp.canvas();
+            if dock_bg {
+                let pane = Pane::new(bar_rect, bounds, radius, blur, dark).unwrap();
+                let refracted = pane.filter(scene);
+                let dst = rectf(
+                    bar_l as f32,
+                    bar_t as f32,
+                    (bar_l + bar_w) as f32,
+                    (bar_t + bar_h) as f32,
+                );
+                cv.draw_bitmap(&refracted, &dst, 1.0, None);
+
+                let look = GlassLook {
+                    tint: if dark { [28, 34, 48] } else { [242, 247, 255] },
+                    custom_tint: false,
+                    tint_alpha: 0.20,
+                    highlight: 0.76,
+                    border: 0.72,
+                    shadow: 0.35,
+                    dark,
+                };
+                let pad = (12.0 * scale).ceil() as u32;
+                let glass =
+                    shapes::glass_background(&look, bar_w as u32, bar_h as u32, radius, pad, scale);
+                let gd = rectf(
+                    bar_l as f32 - pad as f32,
+                    bar_t as f32 - pad as f32,
+                    (bar_l + bar_w) as f32 + pad as f32,
+                    (bar_t + bar_h) as f32 + pad as f32,
+                );
+                cv.draw_bitmap(&glass, &gd, 1.0, None);
+                if let Some(hx) = hover {
+                    shapes::glass_glint(&mut cv, dst, radius, hx, scale, 0.76);
+                }
+            }
+
+            if with_icons {
+                let shapes_list = [
+                    IconShape::Rounded,
+                    IconShape::Squircle,
+                    IconShape::Circle,
+                    IconShape::Hexagon,
+                    IconShape::Diamond,
+                ];
+                let icon_px = (52.0 * scale).round();
+                let gap = (16.0 * scale).round();
+                let total =
+                    shapes_list.len() as f32 * icon_px + (shapes_list.len() - 1) as f32 * gap;
+                let start_x = (bg_w as f32 - total) * 0.5;
+                let top_y = bar_t as f32 + (bar_h as f32 - icon_px) * 0.5 - 4.0 * scale;
+
+                let glyph = Bitmap::from_fn(48, 48, |x, y| {
+                    let dx = x - 24.0;
+                    let dy = y - 24.0;
+                    let r = (dx * dx + dy * dy).sqrt();
+                    if r < 14.0 && r > 7.5 {
+                        color([255, 255, 255], 1.0)
+                    } else if r <= 7.5 {
+                        color([64, 168, 255], 1.0)
+                    } else {
+                        0
+                    }
+                });
+
+                for (idx, &shape) in shapes_list.iter().enumerate() {
+                    let left = start_x + idx as f32 * (icon_px + gap);
+                    let dst = rectf(left, top_y, left + icon_px, top_y + icon_px);
+                    let style = IconStyle {
+                        shape,
+                        bg_color: if dark { "#1E2430".into() } else { "#FFFFFF".into() },
+                        bg_opacity: 26,
+                        glass: true,
+                        blur: true,
+                        live_refraction: true,
+                        shadow: true,
+                        shadow_strength: 30,
+                        padding: 18,
+                        ..IconStyle::default()
+                    };
+                    let radius_px = (icon_px * 0.08).round().clamp(2.0, 14.0) as usize;
+                    let glint = hover.map(|hx| (true, hx, 0.92));
+                    let lens = shapes::plate_lens(&style, dst.left, dst.top, icon_px, true, glint);
+                    cv.blur_plate(&dst, radius_px, Some(scene), lens);
+                    let icon_bmp = shapes::compose_icon(Some(&glyph), &style, icon_px as u32, scale);
+                    cv.draw_bitmap(&icon_bmp, &dst, 1.0, None);
+                }
+            }
+            canvas_bmp
+        };
+
+        let fix_dir = std::env::var("LG_EVAL_FIX").ok();
+        let out_dir = std::env::var("LG_EVAL_OUT").ok();
+
+        let (gw, gh, gdata) = if let Some(ref fdir) = fix_dir {
+            load_bgra(&Path::new(fdir).join("grid.png"))
+        } else {
+            let mut d = Vec::with_capacity(640 * 160 * 4);
+            for y in 0..160u32 {
+                for x in 0..640u32 {
+                    let line = x % 16 == 0 || y % 16 == 0;
+                    let c = if line { [85, 57, 36, 255] } else { [235, 220, 202, 255] };
+                    d.extend_from_slice(&c);
+                }
+            }
+            (640, 160, d)
+        };
+
+        if let (Some(fdir), Some(odir)) = (fix_dir.as_deref(), out_dir.as_deref()) {
+            let fix = Path::new(fdir);
+            let out = Path::new(odir);
+            std::fs::create_dir_all(out).unwrap();
+            for bg_name in ["grid", "bars-0", "bars-4", "light", "dark"] {
+                let (w, h, data) = load_bgra(&fix.join(format!("{bg_name}.png")));
+                for (dark, tname) in [(true, "dark"), (false, "light")] {
+                    let bmp = compose_scene(w, h, &data, dark, BlurMode::Blur, 1.0, false, true, None);
+                    save_bmp(&out.join(format!("live-dock-{bg_name}-{tname}-blur.png")), &bmp);
+
+                    let bmp_acr = compose_scene(w, h, &data, dark, BlurMode::Acrylic, 1.0, false, true, None);
+                    save_bmp(&out.join(format!("live-dock-{bg_name}-{tname}-acrylic.png")), &bmp_acr);
+
+                    let bmp_both = compose_scene(
+                        w,
+                        h,
+                        &data,
+                        dark,
+                        BlurMode::Blur,
+                        1.0,
+                        true,
+                        true,
+                        Some(w as f32 * 0.5),
+                    );
+                    save_bmp(&out.join(format!("live-both-{bg_name}-{tname}-hover.png")), &bmp_both);
+
+                    let bmp_icons = compose_scene(
+                        w,
+                        h,
+                        &data,
+                        dark,
+                        BlurMode::Blur,
+                        1.0,
+                        true,
+                        false,
+                        Some(w as f32 * 0.5),
+                    );
+                    save_bmp(&out.join(format!("live-iconsonly-{bg_name}-{tname}-hover.png")), &bmp_icons);
+                }
+            }
+
+            let w2 = gw * 2;
+            let h2 = gh * 2;
+            let mut g2 = Vec::with_capacity((w2 * h2 * 4) as usize);
+            for y in 0..h2 {
+                for x in 0..w2 {
+                    let i = (((y / 2) * gw + (x / 2)) * 4) as usize;
+                    g2.extend_from_slice(&gdata[i..i + 4]);
+                }
+            }
+            for (scale, sname) in [(1.5f32, "150"), (2.0f32, "200")] {
+                let bmp = compose_scene(
+                    w2,
+                    h2,
+                    &g2,
+                    true,
+                    BlurMode::Blur,
+                    scale,
+                    true,
+                    true,
+                    Some(w2 as f32 * 0.5),
+                );
+                save_bmp(&out.join(format!("live-both-grid-dark-dpi{sname}.png")), &bmp);
+            }
+        }
+
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: gw as i32,
+            bottom: gh as i32,
+        };
+        let scene = Desktop {
+            bounds,
+            pixels: &gdata,
+        };
+        let bar_rect = RECT {
+            left: 70,
+            top: 76,
+            right: 570,
+            bottom: 140,
+        };
+        let pane_blur = Pane::new(bar_rect, bounds, 24.0, BlurMode::Blur, true).unwrap();
+        let pane_acrylic = Pane::new(bar_rect, bounds, 24.0, BlurMode::Acrylic, true).unwrap();
+        let look = GlassLook {
+            tint: [28, 34, 48],
+            custom_tint: false,
+            tint_alpha: 0.20,
+            highlight: 0.76,
+            border: 0.72,
+            shadow: 0.35,
+            dark: true,
+        };
+        let style = IconStyle {
+            shape: IconShape::Squircle,
+            bg_color: "#FFFFFF".into(),
+            bg_opacity: 26,
+            glass: true,
+            blur: true,
+            live_refraction: true,
+            shadow: true,
+            ..IconStyle::default()
+        };
+
+        let run_bench = |label: &str, iters: usize, mut f: Box<dyn FnMut()>| {
+            for _ in 0..8 {
+                f();
+            }
+            let mut times = Vec::with_capacity(iters);
+            for _ in 0..iters {
+                let t0 = Instant::now();
+                f();
+                times.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            times.sort_by(|a, b| a.total_cmp(b));
+            let mean = times.iter().sum::<f64>() / times.len() as f64;
+            let p50 = times[times.len() / 2];
+            let p95 = times[((times.len() as f64 * 0.95) as usize).min(times.len() - 1)];
+            println!("BENCH {label}: mean={mean:.3} ms p50={p50:.3} ms p95={p95:.3} ms (n={iters})");
+        };
+
+        run_bench(
+            "pane_filter_blur_500x64",
+            120,
+            Box::new(move || {
+                let b = pane_blur.filter(scene);
+                std::hint::black_box(b.pixels()[0]);
+            }),
+        );
+        run_bench(
+            "pane_filter_acrylic_500x64",
+            120,
+            Box::new(move || {
+                let b = pane_acrylic.filter(scene);
+                std::hint::black_box(b.pixels()[0]);
+            }),
+        );
+        run_bench(
+            "glass_background_176x64",
+            120,
+            Box::new(move || {
+                let b = shapes::glass_background(&look, 176, 64, 24.0, 12, 1.0);
+                std::hint::black_box(b.pixels()[0]);
+            }),
+        );
+        let style_c = style.clone();
+        run_bench(
+            "live_5_icon_plates_52px",
+            120,
+            Box::new(move || {
+                let mut buf = Bitmap::from_fn(640, 160, |_, _| 0);
+                let mut cv = buf.canvas();
+                for i in 0..5 {
+                    let x = 140.0 + i as f32 * 68.0;
+                    let dst = rectf(x, 60.0, x + 52.0, 112.0);
+                    let lens = shapes::plate_lens(
+                        &style_c,
+                        dst.left,
+                        dst.top,
+                        52.0,
+                        true,
+                        Some((true, 320.0, 0.92)),
+                    );
+                    cv.blur_plate(&dst, 4, Some(scene), lens);
+                }
+                std::hint::black_box(buf.pixels()[0]);
+            }),
+        );
+        let style_i = style.clone();
+        run_bench(
+            "compose_icon_glass_96px",
+            120,
+            Box::new(move || {
+                let b = shapes::compose_icon(None, &style_i, 96, 2.0);
+                std::hint::black_box(b.pixels()[0]);
+            }),
+        );
     }
 }

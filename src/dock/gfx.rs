@@ -743,7 +743,7 @@ impl<'a> Canvas<'a> {
                 let ch = |v: f32| (v.round() as u32).min(a);
                 let mut blurred = (a << 24) | (ch(b[1]) << 16) | (ch(b[2]) << 8) | ch(b[3]);
                 if sample.glint > 0.0 {
-                    blurred = blend(blurred, color([236, 249, 255], sample.glint));
+                    blurred = blend(blurred, color(super::shapes::GLINT_RGB, sample.glint));
                 }
                 row[x as usize] = lerp_px(row[x as usize], blurred, cover_256(m));
             }
