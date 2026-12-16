@@ -330,8 +330,8 @@ impl SettingsApp {
             IconTarget::Child(i, k) => self.cfg.items.get(i).and_then(|it| it.children.get(k)),
             IconTarget::Draft => self.draft.as_ref().map(|d| &d.item),
         };
-        let c = item.map(|it| it.style_or(common).color.clone()).unwrap_or_default();
-        if c.trim().is_empty() { [255, 255, 255] } else { parse_color(&c) }
+        let c = item.map(|it| it.custom_image().unwrap_or(common).color.as_str()).unwrap_or_default();
+        if c.trim().is_empty() { [255, 255, 255] } else { parse_color(c) }
     }
 
     pub(super) fn icon_picker_dialog(&mut self, ctx: &egui::Context) {

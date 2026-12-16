@@ -133,7 +133,8 @@ impl Dock {
         for (si, &slot) in lay.order.iter().enumerate() {
             let SlotRef::Item(i) = slot else { continue };
             let item = &self.cfg.items[i];
-            if item.kind.is_divider() || !item.style_or(&self.cfg.icon_style).wants_refraction() {
+            let background = item.custom_background().unwrap_or(&self.cfg.icon_style);
+            if item.kind.is_divider() || !background.wants_refraction() {
                 continue;
             }
             // Fully revealed, so the transition scale is exactly one.

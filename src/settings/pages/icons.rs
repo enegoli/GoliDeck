@@ -196,14 +196,14 @@ impl SettingsApp {
             hint(
                 ui,
                 tr(
-                    "Applied to all icons by default. To customize an individual item, configure its \"Appearance\" on the \"Items\" tab.",
-                    "すべてのアイコンに使われます。アイテムごとに変えたいときは「アイテム」タブで、そのアイテムの「見た目」を設定します。",
+                    "Applies to all icons by default. Under Items → Appearance, you can customize the image and background separately.",
+                    "すべてのアイコンに共通の設定です。「アイテム」→「見た目」で画像と背景を別々に変更できます。",
                 ),
             );
             ui.add_space(6.0);
             anim_preview::icons_preview(ui, sample, dark);
             ui.add_space(8.0);
-            style_editor(ui, &mut self.cfg.icon_style, self.cfg.effects.lightweight, true);
+            style_editor(ui, &mut self.cfg.icon_style, self.cfg.effects.lightweight);
         });
     }
 

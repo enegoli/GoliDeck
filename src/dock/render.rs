@@ -543,7 +543,7 @@ impl Dock {
                     }
                     let fade = if clipped_pass { self.edge_fade(&lay, slot) } else { None };
                     if let (Pic::Item(i), false) = (&pic, fx.lightweight) {
-                        let style = self.cfg.items[*i].style_or(&self.cfg.icon_style);
+                        let style = self.cfg.items[*i].custom_background().unwrap_or(&self.cfg.icon_style);
                         if style.wants_blur() && op > 0.0 {
                             let hover = if hovered_slot == Some(si) { hover_amount } else { 0.0 };
                             let region = self.draw_plate_lens(&mut cv, style, &pose, fade, hover);

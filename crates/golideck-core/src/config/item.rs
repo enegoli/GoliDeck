@@ -1,5 +1,7 @@
 //! Dock item model, stack/group options, and item migration helpers.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use super::style::IconStyle;
@@ -147,6 +149,16 @@ impl RunMode {
     }
 }
 
+/// Existing `[items.style]` tables override both parts unless explicitly scoped.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StyleScope {
+    #[default]
+    Both,
+    Background,
+    Image,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Item {
@@ -176,6 +188,8 @@ pub struct Item {
     /// Own look of this icon; None = the dock's common look (`Config::icon_style`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<IconStyle>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub style_scope: StyleScope,
     /// Group only: the items in the group.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Item>,
@@ -261,9 +275,41 @@ impl Item {
             _ => None,
         }
     }
-    /// The style this item is drawn with.
-    pub fn style_or<'a>(&'a self, common: &'a IconStyle) -> &'a IconStyle {
-        self.style.as_ref().unwrap_or(common)
+    pub fn custom_background(&self) -> Option<&IconStyle> {
+        self.style.as_ref().filter(|_| self.style_scope != StyleScope::Image)
+    }
+
+    pub fn custom_image(&self) -> Option<&IconStyle> {
+        self.style.as_ref().filter(|_| self.style_scope != StyleScope::Background)
+    }
+
+    /// Resolve both parts when composing a bitmap. Per-frame lens drawing only
+    /// needs the background and can borrow it directly without cloning colors.
+    pub fn style_or<'a>(&'a self, common: &'a IconStyle) -> Cow<'a, IconStyle> {
+        let (background, image) = match (self.custom_background(), self.custom_image()) {
+            (None, None) => return Cow::Borrowed(common),
+            (Some(style), Some(_)) => return Cow::Borrowed(style),
+            (Some(background), None) => (background, common),
+            (None, Some(image)) => (common, image),
+        };
+        Cow::Owned(IconStyle {
+            scale: image.scale,
+            opacity: image.opacity,
+            color_mode: image.color_mode,
+            color: image.color.clone(),
+            ..background.clone()
+        })
+    }
+
+    /// Start newly enabled controls at the current shared values, preserving
+    /// the other part even when switching from a legacy full override.
+    pub fn set_style_overrides(&mut self, common: &IconStyle, background: bool, image: bool) {
+        self.style = (background || image).then(|| self.style_or(common).into_owned());
+        self.style_scope = match (background, image) {
+            (true, false) => StyleScope::Background,
+            (false, true) => StyleScope::Image,
+            _ => StyleScope::Both,
+        };
     }
 }
 

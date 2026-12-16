@@ -64,10 +64,13 @@ impl Thumbs {
             return None;
         }
         let px = physical(ctx, px);
-        let style = item.style_or(common).clone();
+        let style = item.style_or(common);
         let mini = item.kind == ItemKind::Group && item.preview == StackPreview::Mini;
         let children = if mini {
-            item.children.iter().take(9).map(|c| format!("{}|{}|{:?}", c.icon, c.target, c.kind)).collect::<Vec<_>>().join(";")
+            item.children.iter().take(9).map(|c| {
+                let color = &c.custom_image().unwrap_or(common).color;
+                format!("{}|{}|{:?}|{}", c.icon, c.target, c.kind, color)
+            }).collect::<Vec<_>>().join(";")
         } else {
             String::new()
         };
@@ -81,7 +84,10 @@ impl Thumbs {
                         .children
                         .iter()
                         .take(9)
-                        .filter_map(|c| me.picture(&ImageLoader::item_specs(c, false), small, &c.style_or(common).color))
+                        .filter_map(|c| {
+                            let color = &c.custom_image().unwrap_or(common).color;
+                            me.picture(&ImageLoader::item_specs(c, false), small, color)
+                        })
                         .collect();
                     Some(shapes::mini_preview(&pics, px, ctx.theme() == egui::Theme::Dark))
                 } else {

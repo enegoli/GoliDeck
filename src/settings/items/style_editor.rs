@@ -6,8 +6,14 @@ use crate::config::{IconColorMode, IconShape, IconStyle};
 use crate::i18n::tr;
 use crate::settings::ui::{self, color_field, row, segments, toggle, toggle_row};
 
-/// Editor of an icon's look: shape, background, border, shadow, glass, the picture.
-pub fn style_editor(ui: &mut egui::Ui, s: &mut IconStyle, lightweight: bool, dock_icon: bool) {
+/// Shared look. Item overrides expose the same two editors independently.
+pub fn style_editor(ui: &mut egui::Ui, s: &mut IconStyle, lightweight: bool) {
+    background_editor(ui, s, lightweight, true);
+    ui::divider(ui);
+    image_editor(ui, s);
+}
+
+pub(super) fn background_editor(ui: &mut egui::Ui, s: &mut IconStyle, lightweight: bool, dock_icon: bool) {
     let had_plate = s.shape != IconShape::None;
     row(ui, tr("Background shape", "背景の形"), "", |ui| {
         segments(ui, &mut s.shape, &IconShape::ALL, IconShape::label);
@@ -84,7 +90,6 @@ pub fn style_editor(ui: &mut egui::Ui, s: &mut IconStyle, lightweight: bool, doc
             0..=40,
             " %",
         );
-        ui::divider(ui);
     }
     row(
         ui,
@@ -103,6 +108,9 @@ pub fn style_editor(ui: &mut egui::Ui, s: &mut IconStyle, lightweight: bool, doc
             });
         },
     );
+}
+
+pub(super) fn image_editor(ui: &mut egui::Ui, s: &mut IconStyle) {
     ui::slider_row(
         ui,
         tr("Image scale", "画像の大きさ"),

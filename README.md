@@ -94,6 +94,8 @@ The settings window is organized into four tabs (switching to a two-column layou
 | Dock | Monitor and screen edge, visible item count and scrolling, background (glass / skin / none), theme and reflection, z-order / auto-hide / hotkey, fullscreen suppression |
 | General | Language (Match Windows / English / Japanese), settings theme (light/dark/system, optional translucent backdrop on Windows 11 22H2+), start with Windows, lightweight mode, RocketDock import, config folder, licenses |
 
+Under **Items → Appearance**, turn on **Customize icon image** and leave **Customize icon background** off to recolor one icon while keeping its background in sync with **Icons → Shared Icon Look**. You can also override just the background. Existing per-item styles keep both switches on.
+
 **Dock → Background → Live refraction** (off by default, Windows 10 version 2004 or later) bends moving windows and video along the glass rim. Select **Glass (default)** with **Blur** or **Acrylic** and turn off Lightweight mode. It works independently of Windows transparency effects.
 
 **Icons → Shared Icon Look → Live icon refraction** (off by default) bends the scene at each icon's rim and adds a moving reflection on hover. Select a background shape, set its opacity below 100%, and enable **Glass finish** and **Background blur**. Override it per item under **Items → Appearance**. It works even with no dock background.
