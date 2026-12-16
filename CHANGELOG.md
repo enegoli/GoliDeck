@@ -1,6 +1,14 @@
 # GoliDeck
 
-## v0.1.6
+## v0.1.7
+
+- 「アイテム」→「見た目」でアイコン画像と背景を別々に設定できるようになりました。画像の色だけ変えて背景を共通にしたり、背景だけを変えたりできます。
+- 従来の個別設定は両方オンで引き継ぎます。オフにした側は「アイコン」タブの共通設定に合わせて更新されます。
+- ドックとアイコンのガラスの縁での屈折と、設定画面のガラス越しに見える背景の位置合わせを改善しました。
+
+Under Items → Appearance, customize the icon image and background independently. Keep a shared background and recolor individual icons, or override just the background. Existing overrides keep both switches on. This release also refines glass refraction along dock and icon edges and improves backdrop alignment in Settings.
+
+## [v0.1.6](https://github.com/enegoli/GoliDeck/releases/tag/v0.1.6)
 
 - [#11](https://github.com/enegoli/GoliDeck/issues/11) RocketDock スキンの区切り線がホバー時に横に引き伸ばされる不具合を修正しました。
 - [#12](https://github.com/enegoli/GoliDeck/issues/12) 設定画面のリンク先・作業フォルダ・アイコンのパスと記入例で、バックスラッシュが円記号に見える問題を修正しました。保存済みのパスは変わりません。

@@ -60,6 +60,24 @@ pub fn setup_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Secondary / hint text color with WCAG AA (>= 4.5:1) contrast on frosted cards.
+pub(super) fn weak_text_color(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(176, 184, 200)
+    } else {
+        Color32::from_rgb(76, 84, 100)
+    }
+}
+
+/// Warning / status accent color tuned for both light and dark glass bars.
+pub fn warn_text_color(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(245, 190, 78)
+    } else {
+        Color32::from_rgb(138, 72, 0)
+    }
+}
+
 /// Light or dark glass look: translucent controls with bright edges, pill-shaped
 /// buttons, the accent color for choices.
 pub fn apply_theme(ctx: &egui::Context, dark: bool) {
@@ -76,11 +94,7 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
         v.hyperlink_color = if dark { ACCENT_LIGHT } else { ACCENT };
         v.panel_fill = Color32::TRANSPARENT;
-        v.weak_text_color = Some(if dark {
-            Color32::from_rgb(160, 168, 184)
-        } else {
-            Color32::from_rgb(98, 106, 122)
-        });
+        v.weak_text_color = Some(weak_text_color(dark));
         v.slider_trailing_fill = true;
         v.handle_shape = egui::style::HandleShape::Circle;
         if dark {

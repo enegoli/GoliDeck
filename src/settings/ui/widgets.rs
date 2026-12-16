@@ -222,7 +222,7 @@ pub fn divider(ui: &mut Ui) {
     let dark = look(ui.ctx()).dark;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     if ui.is_rect_visible(rect) {
-        let col = if dark { white(18) } else { ink(16) };
+        let col = if dark { white(22) } else { ink(20) };
         ui.painter()
             .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, col));
     }

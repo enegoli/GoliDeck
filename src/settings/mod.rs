@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{Color32, RichText, Vec2};
+use egui::{RichText, Vec2};
 
 use crate::config::*;
 use crate::monitors::Monitor;
@@ -555,10 +555,11 @@ impl SettingsApp {
             ui.label(RichText::new(msg).small());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.dock_running {
+                    let dark = ui::look(ui.ctx()).dark;
                     ui.label(
                         RichText::new(crate::i18n::tr("Dock not running", "ドック停止中"))
                             .small()
-                            .color(Color32::from_rgb(220, 160, 60)),
+                            .color(ui::warn_text_color(dark)),
                     );
                 }
             });
@@ -799,7 +800,14 @@ impl eframe::App for SettingsApp {
         self.update_theme(&ctx);
         self.sync(&ctx);
 
-        let look = ui::Look { dark: self.dark.unwrap_or(false), translucent: self.backdrop_on };
+        #[cfg(debug_assertions)]
+        let script_backdrop = self.script.as_mut().is_some_and(|s| s.paint_backdrop(&ctx));
+        #[cfg(not(debug_assertions))]
+        let script_backdrop = false;
+        let look = ui::Look {
+            dark: self.dark.unwrap_or(false),
+            translucent: self.backdrop_on || script_backdrop,
+        };
         ui::set_look(&ctx, look);
         ui::paint_background(&ctx, look);
 

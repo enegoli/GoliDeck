@@ -561,8 +561,8 @@ impl Dock {
         let alt = item.kind == ItemKind::RecycleBin && self.recycle_full;
         let style = item.style_or(&self.cfg.icon_style);
         let preview = if item.kind.is_container() && item.preview == StackPreview::Mini {
-            // The preview shows the contents.
-            format!("{:?}{}", item.children, self.dark)
+            // Children can inherit the library color even if the group overrides it.
+            format!("{:?}{}|{}", item.children, self.dark, self.cfg.icon_style.color)
         } else {
             String::new()
         };
@@ -595,9 +595,9 @@ impl Dock {
         if item.kind.is_divider() {
             return None;
         }
-        let color = item.style_or(&self.cfg.icon_style).color.clone();
+        let image = item.custom_image().unwrap_or(&self.cfg.icon_style);
         self.loader
-            .load_first(&ImageLoader::item_specs(item, alt), px, &color)
+            .load_first(&ImageLoader::item_specs(item, alt), px, &image.color)
     }
 
     /// Pictures shown by the dock icon of a group or folder stack (its first items).
@@ -616,7 +616,7 @@ impl Dock {
         let size = self.geom.size.max(16.0);
         let zoom = self.geom.zoom_size.max(size);
         let scale = self.geom.scale.max(0.5);
-        let style = item.style_or(&self.cfg.icon_style).clone();
+        let style = item.style_or(&self.cfg.icon_style);
         let plain = style.is_plain();
         let load_px = zoom.max(64.0) as u32;
         let mini = item.kind.is_container() && item.preview == StackPreview::Mini;

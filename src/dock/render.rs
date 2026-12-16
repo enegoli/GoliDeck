@@ -129,7 +129,7 @@ impl Dock {
             let gc = &self.cfg.glass;
             let radius = self.glass_radius();
             let thick = g.bg_thick.round().max(2.0) as u32;
-            let key = format!("{:?}|{}|{}|{}|{}", gc, self.dark, thick, radius, g.scale);
+            let key = format!("{:?}|{}|{}|{}|{}|{:?}", gc, self.dark, thick, radius, g.scale, g.edge);
             if self.glass_bmp.as_ref().map(|(k, _, _)| *k != key).unwrap_or(true) {
                 let custom = try_parse_color(&gc.tint_color);
                 let default_tint = if self.dark { [28, 34, 48] } else { [242, 247, 255] };
@@ -145,7 +145,7 @@ impl Dock {
                 let pad = (12.0 * g.scale).ceil();
                 // Wide middle strip so horizontal liquid-glass tone shifts stretch smoothly across the dock.
                 let len = (radius.ceil() as u32) * 2 + 128;
-                let bmp = shapes::glass_background(&look, len, thick, radius, pad as u32, g.scale);
+                let bmp = shapes::glass_background_for_edge(&look, len, thick, radius, pad as u32, g.scale, g.edge);
                 self.glass_bmp = Some((key, Rc::new(bmp), pad));
             }
         }
@@ -543,7 +543,7 @@ impl Dock {
                     }
                     let fade = if clipped_pass { self.edge_fade(&lay, slot) } else { None };
                     if let (Pic::Item(i), false) = (&pic, fx.lightweight) {
-                        let style = self.cfg.items[*i].style_or(&self.cfg.icon_style);
+                        let style = self.cfg.items[*i].custom_background().unwrap_or(&self.cfg.icon_style);
                         if style.wants_blur() && op > 0.0 {
                             let hover = if hovered_slot == Some(si) { hover_amount } else { 0.0 };
                             let region = self.draw_plate_lens(&mut cv, style, &pose, fade, hover);

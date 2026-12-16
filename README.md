@@ -31,7 +31,7 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 > - To run the downloaded installer or executable, click **"More info"** → **"Run anyway"**.
 > - You can verify file integrity against `SHA256SUMS.txt` attached to each release:
 >   ```powershell
->   Get-FileHash .\GoliDeck-Setup-0.1.6.exe -Algorithm SHA256
+>   Get-FileHash .\GoliDeck-Setup-0.1.7.exe -Algorithm SHA256
 >   ```
 > - If you prefer not to run prebuilt binaries, you can build from source yourself (see [Building & Verification](#building--verification)) and run `scripts\security-harness.ps1` to audit the compiled binary's Win32 PE import table against `security\allowed-imports.txt`.
 
@@ -93,6 +93,8 @@ The settings window is organized into four tabs (switching to a two-column layou
 | Icons | Size, spacing, opacity, hover zoom and glow, labels, shared icon styling, click and stack/group animations, add/remove/reorder animations |
 | Dock | Monitor and screen edge, visible item count and scrolling, background (glass / skin / none), theme and reflection, z-order / auto-hide / hotkey, fullscreen suppression |
 | General | Language (Match Windows / English / Japanese), settings theme (light/dark/system, optional translucent backdrop on Windows 11 22H2+), start with Windows, lightweight mode, RocketDock import, config folder, licenses |
+
+Under **Items → Appearance**, turn on **Customize icon image** and leave **Customize icon background** off to recolor one icon while keeping its background in sync with **Icons → Shared Icon Look**. You can also override just the background. Existing per-item styles keep both switches on.
 
 **Dock → Background → Live refraction** (off by default, Windows 10 version 2004 or later) bends moving windows and video along the glass rim. Select **Glass (default)** with **Blur** or **Acrylic** and turn off Lightweight mode. It works independently of Windows transparency effects.
 

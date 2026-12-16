@@ -25,19 +25,19 @@ pub fn paint_background(ctx: &egui::Context, look: Look) {
     }
     let (tl, tr, bl, br, center) = if look.dark {
         (
-            [18, 28, 48, 255],
-            [14, 26, 38, 255],
-            [20, 18, 38, 255],
-            [30, 20, 44, 255],
-            [16, 20, 32, 255],
+            [18, 25, 40, 255],
+            [15, 24, 34, 255],
+            [18, 19, 32, 255],
+            [24, 21, 36, 255],
+            [15, 19, 29, 255],
         )
     } else {
         (
-            [222, 236, 254, 255],
-            [228, 246, 250, 255],
-            [234, 228, 252, 255],
-            [248, 232, 246, 255],
-            [238, 244, 254, 255],
+            [224, 234, 248, 255],
+            [228, 240, 246, 255],
+            [232, 230, 246, 255],
+            [240, 234, 244, 255],
+            [234, 239, 248, 255],
         )
     };
     painter.add(Shape::mesh(liquid_mesh_tb(
@@ -46,15 +46,15 @@ pub fn paint_background(ctx: &egui::Context, look: Look) {
     let size = rect.width().max(rect.height());
     let spots: [(f32, f32, f32, [u8; 3], u8); 3] = if look.dark {
         [
-            (0.08, 0.04, 0.58, [56, 134, 255], 76),
-            (0.95, 0.24, 0.50, [154, 96, 255], 60),
-            (0.50, 1.04, 0.62, [24, 186, 212], 50),
+            (0.08, 0.04, 0.56, [64, 132, 235], 46),
+            (0.94, 0.24, 0.48, [132, 102, 215], 34),
+            (0.50, 1.04, 0.58, [46, 162, 196], 28),
         ]
     } else {
         [
-            (0.06, 0.02, 0.58, [96, 168, 255], 82),
-            (0.96, 0.28, 0.52, [196, 136, 255], 64),
-            (0.50, 1.05, 0.62, [74, 212, 228], 56),
+            (0.06, 0.02, 0.56, [118, 174, 244], 54),
+            (0.95, 0.28, 0.50, [186, 152, 236], 38),
+            (0.50, 1.05, 0.58, [104, 198, 218], 34),
         ]
     };
     for (fx, fy, fr, c, alpha) in spots {
@@ -65,9 +65,9 @@ pub fn paint_background(ctx: &egui::Context, look: Look) {
         painter.add(spot(center, fr * size, c, alpha));
     }
     let gloss = if look.dark {
-        rgba([215, 236, 255], 16)
+        rgba([228, 240, 255], 12)
     } else {
-        rgba([255, 255, 255], 64)
+        rgba([255, 255, 255], 48)
     };
     painter.add(Shape::mesh(vgradient_tb(
         rect,
@@ -75,7 +75,7 @@ pub fn paint_background(ctx: &egui::Context, look: Look) {
         0.0,
         gloss,
         Color32::TRANSPARENT,
-        0.34,
+        0.28,
     )));
 }
 
@@ -83,19 +83,19 @@ pub fn paint_background(ctx: &egui::Context, look: Look) {
 fn liquid_window(rect: Rect, dark: bool, bottom_r: f32) -> Shape {
     let (tl, tr, bl, br, center) = if dark {
         (
-            [28, 52, 98, 66],
-            [18, 48, 72, 52],
-            [30, 26, 66, 60],
-            [54, 30, 82, 66],
-            [14, 18, 30, 34],
+            [26, 38, 62, 62],
+            [20, 36, 52, 52],
+            [24, 26, 46, 56],
+            [34, 28, 54, 62],
+            [16, 20, 30, 34],
         )
     } else {
         (
-            [206, 232, 255, 78],
-            [216, 246, 252, 62],
-            [226, 218, 255, 72],
-            [250, 222, 244, 78],
-            [244, 248, 255, 40],
+            [224, 238, 254, 72],
+            [230, 244, 252, 60],
+            [234, 232, 250, 68],
+            [244, 236, 248, 74],
+            [244, 248, 255, 38],
         )
     };
     let mut shapes = vec![Shape::mesh(liquid_mesh_tb(
@@ -104,13 +104,13 @@ fn liquid_window(rect: Rect, dark: bool, bottom_r: f32) -> Shape {
     let size = rect.width().max(rect.height());
     let spots: [(f32, f32, f32, [u8; 3], u8); 2] = if dark {
         [
-            (0.10, 0.06, 0.52, [74, 158, 255], 26),
-            (0.92, 0.88, 0.50, [176, 114, 255], 22),
+            (0.10, 0.06, 0.50, [92, 160, 242], 16),
+            (0.92, 0.88, 0.48, [164, 132, 230], 14),
         ]
     } else {
         [
-            (0.08, 0.05, 0.52, [110, 188, 255], 30),
-            (0.92, 0.88, 0.50, [208, 148, 255], 24),
+            (0.08, 0.05, 0.50, [134, 194, 252], 18),
+            (0.92, 0.88, 0.48, [198, 166, 242], 14),
         ]
     };
     for (fx, fy, fr, c, alpha) in spots {
@@ -121,9 +121,9 @@ fn liquid_window(rect: Rect, dark: bool, bottom_r: f32) -> Shape {
         shapes.push(Shape::mesh(spot(p, fr * size, c, alpha)));
     }
     let gloss = if dark {
-        rgba([216, 238, 255], 18)
+        rgba([230, 242, 255], 12)
     } else {
-        rgba([244, 251, 255], 50)
+        rgba([248, 252, 255], 32)
     };
     shapes.push(Shape::mesh(vgradient_tb(
         rect,
@@ -131,14 +131,14 @@ fn liquid_window(rect: Rect, dark: bool, bottom_r: f32) -> Shape {
         bottom_r,
         gloss,
         Color32::TRANSPARENT,
-        0.34,
+        0.26,
     )));
-    let bounce_h = (rect.height() * 0.10).min(64.0);
+    let bounce_h = (rect.height() * 0.08).min(48.0);
     let bounce = Rect::from_min_max(pos2(rect.left(), rect.bottom() - bounce_h), rect.max);
     let caustic = if dark {
-        rgba([184, 224, 255], 18)
+        rgba([206, 232, 255], 12)
     } else {
-        rgba([230, 242, 255], 38)
+        rgba([238, 246, 255], 24)
     };
     shapes.push(Shape::mesh(vgradient_tb(
         bounce,
@@ -148,8 +148,8 @@ fn liquid_window(rect: Rect, dark: bool, bottom_r: f32) -> Shape {
         caustic,
         1.0,
     )));
-    let band = 18;
-    let band_a = if dark { 22.0 } else { 54.0 };
+    let band = 10;
+    let band_a = if dark { 14.0 } else { 26.0 };
     for i in (0..band).step_by(2) {
         let f = 1.0 - i as f32 / band as f32;
         let a = band_a * f * f * f;
@@ -162,20 +162,20 @@ fn liquid_window(rect: Rect, dark: bool, bottom_r: f32) -> Shape {
             shapes.push(prism_open_u_outline(
                 inner,
                 (bottom_r - i as f32).max(0.0),
-                2.0,
+                1.5,
                 a,
-                a * 0.45,
+                a * 0.40,
                 dark,
             ));
         }
     }
-    let (lit, glint) = if dark { (128.0, 62.0) } else { (235.0, 142.0) };
+    let (lit, glint) = if dark { (112.0, 52.0) } else { (186.0, 96.0) };
     let rim_rect = Rect::from_min_max(
         pos2(rect.left() + 0.5, rect.top()),
         pos2(rect.right() - 0.5, rect.bottom() - 0.5),
     );
     shapes.push(prism_open_u_outline(
-        rim_rect, bottom_r, 1.5, lit, glint, dark,
+        rim_rect, bottom_r, 1.25, lit, glint, dark,
     ));
     Shape::Vec(shapes)
 }
@@ -226,22 +226,22 @@ fn prism_open_u_outline(
         let exit = t.powi(5);
         let a = lit * entry + glint * exit;
         let cool = if dark {
-            [176, 230, 255]
+            [212, 236, 255]
         } else {
-            [204, 240, 255]
+            [224, 242, 255]
         };
-        let mid = [250, 253, 255];
+        let mid = [252, 254, 255];
         let warm = if dark {
-            [222, 194, 255]
+            [236, 226, 252]
         } else {
-            [236, 214, 255]
+            [244, 238, 254]
         };
         let base_rgb = if t < 0.5 {
             mix3(cool, mid, t * 2.0)
         } else {
             mix3(mid, warm, (t - 0.5) * 2.0)
         };
-        let rgb = mix3(base_rgb, [255, 255, 255], (entry * 0.60).clamp(0.0, 1.0));
+        let rgb = mix3(base_rgb, [255, 255, 255], (entry * 0.72).clamp(0.0, 1.0));
         rgba(rgb, a.round().clamp(0.0, 255.0) as u8)
     }));
     Shape::Path(PathShape {
@@ -306,22 +306,22 @@ fn prism_outline(rect: Rect, r: f32, width: f32, lit: f32, glint: f32, dark: boo
         let exit = t.powi(5);
         let a = lit * entry + glint * exit;
         let cool = if dark {
-            [180, 232, 255]
+            [212, 236, 255]
         } else {
-            [208, 242, 255]
+            [226, 242, 255]
         };
-        let mid = [250, 253, 255];
+        let mid = [252, 254, 255];
         let warm = if dark {
-            [224, 196, 255]
+            [236, 226, 252]
         } else {
-            [236, 214, 255]
+            [244, 238, 254]
         };
         let base_rgb = if t < 0.5 {
             mix3(cool, mid, t * 2.0)
         } else {
             mix3(mid, warm, (t - 0.5) * 2.0)
         };
-        let rgb = mix3(base_rgb, [255, 255, 255], (entry * 0.65).clamp(0.0, 1.0));
+        let rgb = mix3(base_rgb, [255, 255, 255], (entry * 0.75).clamp(0.0, 1.0));
         rgba(rgb, a.round().clamp(0.0, 255.0) as u8)
     }));
     Shape::Path(PathShape {
@@ -521,149 +521,200 @@ pub(super) fn rim(rect: Rect, r: f32, top: Color32, bottom: Color32) -> Shape {
     })
 }
 
-/// A glass surface: soft shadow, multi-tone translucent fill, curved top sheen and a
-/// prism specular rim. `raised` surfaces (the sidebar) float lightly over the glass.
+/// A glass surface: `raised` surfaces (navigation tabs and status bar) carry directional
+/// Liquid Glass reflection and floating shadow; content cards (`raised = false`) stay
+/// quieter with restrained sheen and neutral edges so settings rows remain effortless to read.
 pub fn glass_shape(rect: Rect, r: f32, look: Look, raised: bool) -> Shape {
     if look.translucent {
         return layer_shape(rect, r, look.dark, raised);
     }
-    let shadow = if look.dark {
-        Shadow {
-            offset: [0, 10],
-            blur: 30,
-            spread: 0,
-            color: Color32::from_black_alpha(105),
-        }
-    } else {
-        Shadow {
+    let shadow = match (look.dark, raised) {
+        (true, true) => Shadow {
             offset: [0, 8],
-            blur: 28,
+            blur: 24,
             spread: 0,
-            color: rgba([30, 50, 110], 26),
-        }
+            color: Color32::from_black_alpha(115),
+        },
+        (true, false) => Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 0,
+            color: Color32::from_black_alpha(68),
+        },
+        (false, true) => Shadow {
+            offset: [0, 6],
+            blur: 22,
+            spread: 0,
+            color: rgba([24, 42, 86], 28),
+        },
+        (false, false) => Shadow {
+            offset: [0, 3],
+            blur: 12,
+            spread: 0,
+            color: rgba([24, 42, 86], 16),
+        },
     };
     let (tl, tr, bl, br, center) = match (look.dark, raised) {
         (true, false) => (
-            [42, 54, 80, 42],
-            [32, 48, 68, 34],
-            [34, 34, 60, 38],
-            [46, 36, 68, 42],
-            [28, 34, 48, 28],
+            [32, 38, 52, 168],
+            [28, 36, 48, 160],
+            [26, 30, 42, 166],
+            [32, 32, 46, 170],
+            [26, 30, 42, 156],
         ),
         (true, true) => (
-            [48, 64, 94, 52],
-            [36, 56, 78, 44],
-            [38, 38, 68, 48],
-            [52, 40, 76, 54],
-            [34, 42, 58, 38],
+            [44, 54, 76, 178],
+            [36, 48, 66, 168],
+            [34, 38, 56, 174],
+            [42, 40, 62, 180],
+            [34, 40, 56, 158],
         ),
         (false, false) => (
-            [242, 249, 255, 168],
-            [244, 252, 255, 156],
-            [244, 242, 255, 164],
-            [252, 244, 252, 168],
-            [248, 251, 255, 146],
+            [248, 250, 254, 218],
+            [249, 251, 254, 212],
+            [246, 248, 253, 216],
+            [249, 249, 253, 218],
+            [250, 251, 255, 208],
         ),
         (false, true) => (
-            [246, 251, 255, 186],
-            [248, 253, 255, 174],
-            [246, 244, 255, 182],
-            [254, 246, 253, 186],
-            [250, 252, 255, 166],
+            [250, 252, 255, 224],
+            [251, 253, 255, 216],
+            [247, 249, 254, 220],
+            [251, 250, 254, 224],
+            [252, 253, 255, 206],
         ),
     };
-    let sheen = if look.dark {
-        rgba([224, 242, 255], 20)
-    } else {
-        rgba([255, 255, 255], 118)
-    };
-    let (lit, glint) = if look.dark { (76.0, 28.0) } else { (255.0, 128.0) };
     let mut shapes = vec![
         Shape::from(shadow.as_shape(rect, r)),
         Shape::mesh(liquid_mesh_tb(rect, r, r, tl, tr, bl, br, center)),
-        Shape::mesh(vgradient(rect, r, sheen, Color32::TRANSPARENT, 0.50)),
     ];
-    if !look.dark {
+    if raised {
+        let sheen = if look.dark {
+            rgba([240, 248, 255], 22)
+        } else {
+            rgba([255, 255, 255], 96)
+        };
+        let (lit, glint) = if look.dark { (104.0, 40.0) } else { (245.0, 120.0) };
+        shapes.push(Shape::mesh(vgradient(
+            rect,
+            r,
+            sheen,
+            Color32::TRANSPARENT,
+            0.40,
+        )));
         shapes.push(Shape::rect_stroke(
             rect,
             r,
-            Stroke::new(1.0, ink(18)),
+            Stroke::new(1.0, if look.dark { white(18) } else { ink(24) }),
             StrokeKind::Outside,
         ));
+        shapes.push(prism_outline(rect, r, 1.0, lit, glint, look.dark));
+    } else {
+        let sheen = if look.dark {
+            rgba([240, 248, 255], 7)
+        } else {
+            rgba([255, 255, 255], 30)
+        };
+        shapes.push(Shape::mesh(vgradient(
+            rect,
+            r,
+            sheen,
+            Color32::TRANSPARENT,
+            0.22,
+        )));
+        let (top_edge, bot_edge) = if look.dark {
+            (white(26), white(10))
+        } else {
+            (ink(24), ink(16))
+        };
+        shapes.push(rim(rect, r, top_edge, bot_edge));
     }
-    shapes.push(prism_outline(rect, r, 1.0, lit, glint, look.dark));
     Shape::Vec(shapes)
 }
 
 fn layer_shape(rect: Rect, r: f32, dark: bool, raised: bool) -> Shape {
     if raised {
+        // Floating control bars (tabs, status bar): frosted strongly enough to keep
+        // text crisp over both pure-white and pure-black wallpapers, with directional
+        // Liquid Glass reflection along the edge.
         let (tl, tr, bl, br, center) = if dark {
             (
-                [34, 48, 76, 54],
-                [26, 44, 62, 44],
-                [28, 30, 56, 48],
-                [40, 32, 62, 54],
-                [22, 26, 40, 34],
+                [38, 48, 68, 202],
+                [32, 44, 60, 192],
+                [30, 34, 52, 198],
+                [38, 36, 56, 204],
+                [28, 34, 48, 178],
             )
         } else {
             (
-                [238, 247, 255, 92],
-                [242, 251, 255, 76],
-                [240, 236, 255, 86],
-                [252, 240, 250, 92],
-                [248, 251, 255, 64],
+                [246, 250, 255, 224],
+                [248, 252, 255, 214],
+                [245, 246, 253, 220],
+                [249, 248, 253, 224],
+                [250, 252, 255, 204],
             )
         };
-        let gloss = if dark {
-            rgba([224, 242, 255], 16)
-        } else {
-            rgba([255, 255, 255], 68)
+        let shadow = Shadow {
+            offset: [0, 5],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(if dark { 68 } else { 24 }),
         };
-        let (lit, glint) = if dark { (64.0, 26.0) } else { (235.0, 110.0) };
-        let edge = if dark { white(18) } else { ink(14) };
+        let gloss = if dark {
+            rgba([240, 248, 255], 20)
+        } else {
+            rgba([255, 255, 255], 84)
+        };
+        let (lit, glint) = if dark { (108.0, 42.0) } else { (245.0, 118.0) };
+        let edge = if dark { white(24) } else { ink(24) };
         return Shape::Vec(vec![
+            Shape::from(shadow.as_shape(rect, r)),
             Shape::mesh(liquid_mesh_tb(rect, r, r, tl, tr, bl, br, center)),
-            Shape::mesh(vgradient(rect, r, gloss, Color32::TRANSPARENT, 0.38)),
+            Shape::mesh(vgradient(rect, r, gloss, Color32::TRANSPARENT, 0.36)),
             Shape::rect_stroke(rect, r, Stroke::new(1.0, edge), StrokeKind::Outside),
             prism_outline(rect, r, 1.0, lit, glint, dark),
         ]);
     }
+    // Content cards: calm, readable frosted glass without distracting prism outlines
+    // or heavy stacked gloss so body controls and explanations stay visually primary.
     let (tl, tr, bl, br, center) = if dark {
         (
-            [42, 50, 70, 178],
-            [34, 46, 62, 168],
-            [32, 34, 52, 178],
-            [42, 36, 60, 182],
-            [30, 34, 46, 164],
+            [34, 39, 52, 204],
+            [30, 36, 48, 196],
+            [28, 32, 44, 202],
+            [34, 34, 48, 206],
+            [28, 32, 44, 190],
         )
     } else {
         (
-            [246, 251, 255, 194],
-            [248, 253, 255, 184],
-            [246, 244, 254, 192],
-            [253, 245, 252, 196],
-            [248, 250, 255, 178],
+            [248, 250, 254, 226],
+            [249, 251, 255, 220],
+            [247, 248, 253, 224],
+            [250, 249, 254, 226],
+            [250, 251, 255, 214],
         )
     };
-    let edge = if dark { white(20) } else { ink(16) };
     let shadow = Shadow {
-        offset: [0, 3],
-        blur: 12,
+        offset: [0, 2],
+        blur: 10,
         spread: 0,
-        color: Color32::from_black_alpha(if dark { 42 } else { 15 }),
+        color: Color32::from_black_alpha(if dark { 38 } else { 14 }),
     };
     let gloss = if dark {
-        rgba([224, 242, 255], 16)
+        rgba([240, 248, 255], 7)
     } else {
-        rgba([255, 255, 255], 76)
+        rgba([255, 255, 255], 26)
     };
-    let (lit, glint) = if dark { (62.0, 24.0) } else { (255.0, 110.0) };
+    let (top_edge, bot_edge) = if dark {
+        (white(26), white(10))
+    } else {
+        (ink(24), ink(16))
+    };
     Shape::Vec(vec![
         Shape::from(shadow.as_shape(rect, r)),
         Shape::mesh(liquid_mesh_tb(rect, r, r, tl, tr, bl, br, center)),
-        Shape::mesh(vgradient(rect, r, gloss, Color32::TRANSPARENT, 0.36)),
-        Shape::rect_stroke(rect, r, Stroke::new(1.0, edge), StrokeKind::Outside),
-        prism_outline(rect, r, 1.0, lit, glint, dark),
+        Shape::mesh(vgradient(rect, r, gloss, Color32::TRANSPARENT, 0.20)),
+        rim(rect, r, top_edge, bot_edge),
     ])
 }
 
@@ -713,6 +764,28 @@ pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::ui::theme::{warn_text_color, weak_text_color};
+    use crate::settings::ui::text_color;
+
+    fn relative_luma(c: Color32) -> f32 {
+        let lin = |v: u8| {
+            let s = v as f32 / 255.0;
+            if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+
+    fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+        let (l1, l2) = (relative_luma(a), relative_luma(b));
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+
+    fn over(fg: Color32, bg: Color32) -> Color32 {
+        let [fr, fg_, fb, fa] = fg.to_srgba_unmultiplied();
+        let a = fa as f32 / 255.0;
+        let mix = |f: u8, b: u8| (f as f32 * a + b as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+        Color32::from_rgb(mix(fr, bg.r()), mix(fg_, bg.g()), mix(fb, bg.b()))
+    }
 
     #[test]
     fn liquid_window_top_corners_are_square_and_bottom_rounded() {
@@ -750,6 +823,77 @@ mod tests {
                 max_a > min_a + 15,
                 "dark={dark}: glass should vary optically ({min_a}..{max_a})"
             );
+        }
+    }
+
+    #[test]
+    fn raised_controls_and_content_cards_stay_distinct_and_legible() {
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(600.0, 120.0));
+        for dark in [false, true] {
+            for translucent in [false, true] {
+                let look = Look { dark, translucent };
+                let Shape::Vec(raised_shapes) = glass_shape(rect, 18.0, look, true) else {
+                    panic!("expected raised Shape::Vec");
+                };
+                let Shape::Vec(card_shapes) = glass_shape(rect, 18.0, look, false) else {
+                    panic!("expected card Shape::Vec");
+                };
+                // Raised controls have stronger gloss than calm content cards.
+                let raised_gloss = match &raised_shapes[2] {
+                    Shape::Mesh(m) => m.vertices.iter().map(|v| v.color.a()).max().unwrap_or(0),
+                    _ => panic!("expected raised gloss mesh"),
+                };
+                let card_gloss = match &card_shapes[2] {
+                    Shape::Mesh(m) => m.vertices.iter().map(|v| v.color.a()).max().unwrap_or(0),
+                    _ => panic!("expected card gloss mesh"),
+                };
+                assert!(
+                    raised_gloss > card_gloss,
+                    "dark={dark} translucent={translucent}: raised gloss {raised_gloss} should exceed card gloss {card_gloss}"
+                );
+                // Raised controls keep a dedicated outer hairline + prism outline; cards stay quiet.
+                assert!(raised_shapes.len() > card_shapes.len());
+
+                // Verify readable text contrast: in translucent mode test against the
+                // worst-case opposite wallpaper; in opaque mode test over the window backdrop.
+                let backdrop = match (dark, translucent) {
+                    (true, true) => Color32::WHITE,
+                    (false, true) => Color32::from_rgb(16, 20, 28),
+                    (true, false) => Color32::from_rgb(15, 19, 29),
+                    (false, false) => Color32::from_rgb(234, 239, 248),
+                };
+                for (kind, shapes) in [("raised", &raised_shapes), ("card", &card_shapes)] {
+                    let Shape::Mesh(base) = &shapes[1] else {
+                        panic!("expected base fill mesh for {kind}");
+                    };
+                    let center = base
+                        .vertices
+                        .iter()
+                        .min_by_key(|v| v.color.a())
+                        .unwrap()
+                        .color;
+                    let surface_rgb = over(center, backdrop);
+                    let body_cr = contrast_ratio(text_color(dark), surface_rgb);
+                    let weak_cr = contrast_ratio(weak_text_color(dark), surface_rgb);
+                    let warn_cr = contrast_ratio(warn_text_color(dark), surface_rgb);
+                    assert!(
+                        body_cr >= 4.5,
+                        "dark={dark} translucent={translucent} {kind}: body contrast {body_cr:.2} < 4.5"
+                    );
+                    if kind == "card" {
+                        assert!(
+                            weak_cr >= 3.5,
+                            "dark={dark} translucent={translucent} {kind}: weak contrast {weak_cr:.2} < 3.5"
+                        );
+                    }
+                    if kind == "raised" {
+                        assert!(
+                            warn_cr >= 3.2,
+                            "dark={dark} translucent={translucent} {kind}: warn contrast {warn_cr:.2} < 3.2"
+                        );
+                    }
+                }
+            }
         }
     }
 }

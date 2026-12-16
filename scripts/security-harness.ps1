@@ -95,6 +95,8 @@ try {
             'settings::pages::search::tests::search_labels_are_bilingual_and_recovery_is_discoverable'
             'config::style::tests::live_refraction_is_opt_in_and_survives_restart'
             'config::style::tests::icon_refraction_is_opt_in_and_respects_overrides'
+            'config::tests::icon_overrides_follow_the_other_shared_part_after_restart'
+            'config::tests::legacy_icon_style_can_return_to_shared_one_part_at_a_time'
             'dock::shapes::tests::live_icon_lens_tracks_the_desktop_and_masks_each_shape'
             'dock::glass::refraction::tests::shared_capture_keeps_the_dock_crop_and_limits_icon_reads'
             'dock::glass::refraction::tests::only_visible_glass_with_explicit_opt_in_is_sampled'

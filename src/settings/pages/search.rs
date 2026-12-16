@@ -20,9 +20,15 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
     ),
     (
         Page::Items,
-        "Customize look for this icon",
-        "このアイコンだけ見た目を変える",
-        "per-item custom override appearance 個別 アイテムごと 見た目",
+        "Customize icon image",
+        "アイコン画像を個別に設定",
+        "Customize look for this icon per-item override appearance color scale opacity このアイコンだけ見た目を変える アイテムごと 色 大きさ 不透明度",
+    ),
+    (
+        Page::Items,
+        "Customize icon background",
+        "アイコン背景を個別に設定",
+        "per-item override appearance shape color glass padding shadow アイテムごと 見た目 形 色 ガラス 余白 影",
     ),
     // Icons: size, hover, labels, common look, click, motion
     (Page::Icons, "Icon size", "アイコンのサイズ", "size 大きさ"),

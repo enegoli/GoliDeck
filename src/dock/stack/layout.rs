@@ -36,7 +36,7 @@ impl Dock {
         if self.stack_icons.len() > 400 {
             self.stack_icons.clear();
         }
-        let style = item.style_or(&self.cfg.icon_style).clone();
+        let style = item.style_or(&self.cfg.icon_style);
         let bmp = if style.is_plain() {
             self.load_picture(item, false, px.max(64.0) as u32)
                 .and_then(|src| self.make_bitmap(&src, px))

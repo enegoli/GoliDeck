@@ -10,7 +10,7 @@ use eframe::egui;
 use egui::{Color32, FontFamily, RichText, Ui, Vec2};
 
 pub use self::glass::{dialog_frame, paint_background, surface};
-pub use self::theme::{apply_theme, setup_fonts};
+pub use self::theme::{apply_theme, setup_fonts, warn_text_color};
 pub use self::widgets::{
     card, centered, color_field, columns, combo, divider, fit, optional_color, primary_button, row,
     segments, set_highlight, slider_row, tab, toggle, toggle_row,

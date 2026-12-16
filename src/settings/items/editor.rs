@@ -6,7 +6,7 @@ use std::path::{Component, Path, Prefix};
 use eframe::egui;
 use egui::{Color32, RichText, Sense, Vec2};
 
-use super::style_editor::style_editor;
+use super::style_editor::{background_editor, image_editor};
 use super::{Place, RowDrag, image, kind_hint};
 use crate::config::{
     IconShape, Item, ItemKind, RunMode, StackPreview, StackView, is_web_url, parse_color,
@@ -159,7 +159,7 @@ impl SettingsApp {
                 }
             } else if !item.kind.is_divider() {
                 self.icon_card(ui, ctx, item, place);
-                self.look_card(ui, ctx, item, place);
+                self.look_card(ui, item, place);
             }
         });
     }
@@ -885,50 +885,47 @@ impl SettingsApp {
         });
     }
 
-    fn look_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        item: &mut Item,
-        place: Place,
-    ) {
+    fn look_card(&mut self, ui: &mut egui::Ui, item: &mut Item, place: Place) {
         let mut open_common = false;
         card(ui, tr("Appearance", "見た目"), |ui| {
-            let mut own = item.style.is_some();
-            let changed = row(
-                ui,
-                tr("Customize look for this icon", "このアイコンだけ見た目を変える"),
-                tr(
-                    "When off, uses the shared look from the \"Icons\" tab.",
-                    "オフのときは「アイコン」タブの共通の見た目になります。",
-                ),
-                |ui| {
-                    let changed = toggle(ui, &mut own).changed();
-                    if place != Place::Draft
-                        && ui.link(tr("Open Shared Look", "共通の見た目を開く")).clicked()
-                    {
-                        open_common = true;
-                    }
-                    changed
-                },
-            );
-            if changed {
-                item.style = if own {
-                    Some(self.cfg.icon_style.clone())
-                } else {
-                    None
-                };
+            hint(ui, tr(
+                "Each part follows the shared look on the Icons tab when off.",
+                "オフの項目は「アイコン」タブの共通の見た目に合わせます。",
+            ));
+            if place != Place::Draft {
+                open_common = ui.link(tr("Open Shared Look", "共通の見た目を開く")).clicked();
             }
-            if let Some(style) = &mut item.style {
-                ui.add_space(4.0);
-                style_editor(ui, style, self.cfg.effects.lightweight, !matches!(place, Place::Child(..)));
+            let common = &self.cfg.icon_style;
+            let mut image = item.custom_image().is_some();
+            let mut background = item.custom_background().is_some();
+            if ui::toggle_row(
+                ui,
+                tr("Customize icon image", "アイコン画像を個別に設定"),
+                tr("Color, scale and opacity", "色・大きさ・不透明度"),
+                &mut image,
+            ) {
+                item.set_style_overrides(common, background, image);
+            }
+            if image && let Some(style) = &mut item.style {
+                image_editor(ui, style);
+            }
+            ui::divider(ui);
+            if ui::toggle_row(
+                ui,
+                tr("Customize icon background", "アイコン背景を個別に設定"),
+                tr("Shape, color, glass, padding and shadow", "形・色・ガラス・余白・影"),
+                &mut background,
+            ) {
+                item.set_style_overrides(common, background, image);
+            }
+            if background && let Some(style) = &mut item.style {
+                background_editor(ui, style, self.cfg.effects.lightweight, !matches!(place, Place::Child(..)));
             }
         });
         if open_common {
             self.page = Page::Icons;
             ui::set_highlight(ui.ctx(), tr("Background shape", "背景の形"));
         }
-        let _ = ctx;
     }
 }
 

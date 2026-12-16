@@ -450,6 +450,77 @@ mod tests {
     }
 
     #[test]
+    fn icon_overrides_follow_the_other_shared_part_after_restart() {
+        let cfg = Config::from_toml(
+            r##"
+            [[items]]
+            style_scope = "image"
+            [items.style]
+            color_mode = "mono"
+            color = "#112233"
+            scale = 72
+            opacity = 65
+            [[items]]
+            kind = "group"
+            [[items.children]]
+            style_scope = "background"
+            [items.children.style]
+            shape = "circle"
+            shadow = true
+            padding = 7
+            "##,
+        ).unwrap();
+        let mut back = Config::from_toml(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        back.icon_style = IconStyle {
+            shape: IconShape::Rounded,
+            bg_color: "#123456".into(),
+            live_refraction: true,
+            color: "#ABCDEF".into(),
+            scale: 85,
+            opacity: 80,
+            ..Default::default()
+        };
+        let common = &back.icon_style;
+        let image = back.items[0].style_or(common);
+        assert!(image.wants_refraction());
+        assert_eq!(image.bg_color, common.bg_color);
+        assert_eq!((image.scale, image.opacity), (72, 65));
+        assert_eq!(image.color_mode, IconColorMode::Mono);
+        assert_eq!(image.color, "#112233");
+        let background = back.items[1].children[0].style_or(common);
+        assert_eq!(background.shape, IconShape::Circle);
+        assert!(background.shadow && !background.wants_refraction());
+        assert_eq!(background.padding, 7);
+        assert_eq!((background.scale, background.opacity), (85, 80));
+        assert_eq!(background.color, common.color);
+    }
+
+    #[test]
+    fn legacy_icon_style_can_return_to_shared_one_part_at_a_time() {
+        let mut item: Item = toml::from_str("[style]\nshape = 'circle'\ncolor = '#123456'").unwrap();
+        assert_eq!(item.custom_background().unwrap().shape, IconShape::Circle);
+        assert_eq!(item.custom_image().unwrap().color, "#123456");
+        assert!(!toml::to_string(&item).unwrap().contains("style_scope"));
+
+        let mut common = IconStyle::default();
+        item.set_style_overrides(&common, false, true);
+        assert!(item.custom_background().is_none());
+        assert_eq!(item.custom_image().unwrap().color, "#123456");
+        common.shape = IconShape::Diamond;
+        item.set_style_overrides(&common, true, true);
+        assert_eq!(item.custom_background().unwrap().shape, IconShape::Diamond);
+        assert_eq!(item.custom_image().unwrap().color, "#123456");
+        item.set_style_overrides(&common, true, false);
+        common.shape = IconShape::Square;
+        assert_eq!(item.style_or(&common).shape, IconShape::Diamond);
+        assert_eq!(item.style_or(&common).color, common.color);
+        item.set_style_overrides(&common, false, false);
+        assert_eq!(item, Item::default());
+        assert!(!toml::to_string(&item).unwrap().contains("style"));
+        assert!(toml::from_str::<Item>("style_scope = 'invalid'").is_err());
+    }
+
+    #[test]
     fn group_roundtrip() {
         let mut c = Config::default();
         let mut s = Item::group("Browsers");

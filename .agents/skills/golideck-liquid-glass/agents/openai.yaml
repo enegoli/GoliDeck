@@ -1,0 +1,4 @@
+interface:
+  display_name: "GoliDeck Liquid Glass"
+  short_description: "Rust製ドックのガラス表現を改善し、Windowsでの描画負荷と視認性を検証"
+  default_prompt: "$golideck-liquid-glass を使い、ドックとアイコンのガラス表現を軽量性を保って改善し、変更前後を検証してください。"

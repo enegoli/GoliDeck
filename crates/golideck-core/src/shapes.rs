@@ -59,8 +59,49 @@ pub fn shape_sdf(
 }
 
 /// Linear edge coverage (0..=1) for signed distance `d`.
+#[inline]
 pub fn coverage(d: f32) -> f32 {
     (0.5 - d).clamp(0.0, 1.0)
+}
+
+/// Monotonic inward refraction displacement (px) at distance `depth` inside a rounded
+/// glass bevel of width `band`.
+///
+/// The resulting sample coordinate `depth + bevel_bend(depth, band, live)` is
+/// monotonically non-decreasing across `0..=band` (preventing fold-over / mirror
+/// inversion artifacts at the rim) and meets the flat center (`depth >= band`) with
+/// zero displacement and zero slope.
+#[inline]
+pub fn bevel_bend(depth: f32, band: f32, live: bool) -> f32 {
+    if !depth.is_finite() || !band.is_finite() || band <= 0.0 || depth <= 0.0 || depth >= band {
+        return 0.0;
+    }
+    let u = depth / band;
+    if live {
+        // s_sample(u) = band * (0.80 + 0.20 * u^5), ds_sample/d(depth) = u^4 >= 0.
+        let u2 = u * u;
+        band * (0.80 - u + 0.20 * u2 * u2 * u)
+    } else {
+        // Gentle C1 bevel for static dock-under-icon bending: max slope <= 1.0.
+        let amp = (band * 0.5).min(10.0);
+        let t = 1.0 - u;
+        amp * t * t
+    }
+}
+
+/// Schlick Fresnel reflection weight for glass (n ≈ 1.5, F0 = 0.04) across a curved
+/// bevel where `z = 0` at the outer rim (grazing) and `z = 1` on the flat center.
+#[inline]
+pub fn fresnel_weight(z: f32) -> f32 {
+    if !z.is_finite() {
+        return 0.04;
+    }
+    let z = z.clamp(0.0, 1.0);
+    let tilt = 1.0 - z;
+    let nz = (1.0 - tilt * tilt).max(0.0).sqrt();
+    let m = 1.0 - nz;
+    let m2 = m * m;
+    0.04 + 0.96 * m2 * m2 * m
 }
 
 /// Where the plate lies in a composed icon, as fractions of its size: center x, center
@@ -118,5 +159,44 @@ mod tests {
         };
         assert!(plate_coverage(&style, 10.0, 20.0, 64.0, 42.0, 52.0) > 0.99);
         assert!(plate_coverage(&style, 10.0, 20.0, 64.0, 11.0, 21.0) < 0.01);
+    }
+
+    #[test]
+    fn bevel_bend_is_monotonic_bounded_and_safe() {
+        for live in [false, true] {
+            for band in [0.0, -4.0, 1.0, 14.0, 36.0, f32::NAN] {
+                assert_eq!(bevel_bend(0.0, band, live), 0.0);
+                assert_eq!(bevel_bend(-2.0, band, live), 0.0);
+                if band.is_finite() && band > 0.0 {
+                    assert_eq!(bevel_bend(band, band, live), 0.0);
+                    assert_eq!(bevel_bend(band + 5.0, band, live), 0.0);
+                    let mut prev_sample = 0.0f32;
+                    for step in 1..=200 {
+                        let depth = band * (step as f32 / 200.0);
+                        let bend = bevel_bend(depth, band, live);
+                        assert!(bend.is_finite() && bend >= 0.0);
+                        let sample = depth + bend;
+                        assert!(
+                            sample + 1e-4 >= prev_sample,
+                            "fold-over at depth={depth}, band={band}, live={live}: {sample} < {prev_sample}"
+                        );
+                        assert!(sample <= band + 1e-4, "sample {sample} exceeded band {band}");
+                        prev_sample = sample;
+                    }
+                } else {
+                    assert_eq!(bevel_bend(1.0, band, live), 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fresnel_weight_matches_glass_boundary_values() {
+        assert!((fresnel_weight(1.0) - 0.04).abs() < 1e-5);
+        assert!((fresnel_weight(0.0) - 1.0).abs() < 1e-5);
+        // nz = 0.5 occurs when 1 - (1 - z)^2 = 0.25 => 1 - z = sqrt(0.75)
+        let z_half = 1.0 - 0.75f32.sqrt();
+        assert!((fresnel_weight(z_half) - 0.07).abs() < 1e-4);
+        assert!(fresnel_weight(f32::NAN).is_finite());
     }
 }
