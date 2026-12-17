@@ -539,7 +539,7 @@ pub(super) mod tests {
 #[cfg(all(test, feature = "live-os-tests"))]
 mod live {
     use super::*;
-    use crate::shortcuts::inspect;
+    use crate::shortcuts::{inspect, link_test_temp_dir};
     use crate::util::ComGuard;
     use std::fs;
     use windows::Win32::System::Com::{
@@ -562,7 +562,7 @@ mod live {
     #[ignore = "reads synthetic Windows Shell links without launching anything"]
     fn reads_offline_link_without_modifying_it() {
         let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
-        let dir = std::env::temp_dir().join(format!("golideck-link-{:?}", GUID::new().unwrap()));
+        let dir = link_test_temp_dir().join(format!("golideck-link-{:?}", GUID::new().unwrap()));
         fs::create_dir(&dir).unwrap();
         let _cleanup = Scratch(dir.clone());
         let target = dir.join("offline.exe");

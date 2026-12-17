@@ -223,7 +223,7 @@ mod live {
     fn resolved_link_launches_only_the_test_binary() {
         let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
         let exe = std::env::current_exe().unwrap();
-        let dir = std::env::temp_dir().join(format!("gd-launch 日本語-{:?}", GUID::new().unwrap()));
+        let dir = link_test_temp_dir().join(format!("gd-launch 日本語-{:?}", GUID::new().unwrap()));
         fs::create_dir(&dir).unwrap();
         let source = dir.join("Probe.lnk");
         let args = "--ignored --exact shortcuts::tests::live::launch_probe";

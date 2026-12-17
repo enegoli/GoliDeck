@@ -259,7 +259,8 @@ mod tests {
     #[test]
     #[ignore = "reads temporary Windows Shell links without executing them"]
     fn checks_link_destination_before_building_a_drop_command() {
-        let dir = std::env::temp_dir().join(format!("golideck-link-{}", std::process::id()));
+        let dir = crate::shortcuts::link_test_temp_dir()
+            .join(format!("golideck-link-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();

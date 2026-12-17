@@ -11,6 +11,8 @@ use std::io::Read;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 
+#[cfg(all(test, feature = "live-os-tests"))]
+use windows::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, GetDriveTypeW,
 };
@@ -26,6 +28,17 @@ use windows::core::HSTRING;
 use crate::config::{Item, ItemKind, RunMode, ShortcutMode, is_web_url};
 use crate::i18n::tr;
 use crate::util::{ComGuard, expand_env, take_co_string};
+
+/// ShellLink expands 8.3 aliases in TEMP. Build fixtures with the same long
+/// parent name so exact path assertions also work after deleting the target.
+#[cfg(all(test, feature = "live-os-tests"))]
+pub(crate) fn link_test_temp_dir() -> PathBuf {
+    let temp = HSTRING::from(std::env::temp_dir().as_os_str());
+    let mut path = vec![0u16; 32768];
+    let len = unsafe { GetLongPathNameW(&temp, Some(&mut path)) } as usize;
+    assert!((1..path.len()).contains(&len), "Cannot expand test TEMP");
+    PathBuf::from(String::from_utf16(&path[..len]).unwrap())
+}
 
 #[derive(Default, Debug)]
 struct Details {
