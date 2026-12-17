@@ -309,7 +309,8 @@ pub fn preserve_failed_config() -> io::Result<PathBuf> {
 
 impl Replacement {
     pub fn shortcut_mode(&self) -> ShortcutMode {
-        self.0.as_deref()
+        self.0
+            .as_deref()
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .and_then(|text| Config::from_toml(text).ok())
             .map(|cfg| cfg.settings.shortcut_mode)
