@@ -87,8 +87,11 @@ function Read-Tree([string]$Relative, [int]$Depth) {
         if (++$plan.Visited -gt 4096) { throw 'Entry limit exceeded (4096).' }
         if (!$Depth) {
             $selected = $name -eq 'config.toml' -or
-                (($restore -or !$ConfigOnly) -and $name -in 'iconlib.toml','icons','skins')
-            if ($selected -and $folder -ne ($name -in 'icons','skins')) { throw "Wrong file type: $path" }
+                (($restore -or !$ConfigOnly) -and $name -in 'iconlib.toml','icons','skins','shortcuts')
+            if ($selected -and $folder -ne ($name -in 'icons','skins','shortcuts')) { throw "Wrong file type: $path" }
+        } elseif ($Relative -eq 'shortcuts') {
+            # Only GoliDeck's flat, generated filenames. Never follow an imported shortcut.
+            $selected = !$folder -and $name -cmatch '^import-[a-f0-9]{16}-(?:[0-9]|[1-5][0-9]|6[0-3])\.(?:lnk|url)$'
         } elseif ($folder) {
             $selected = $name -notin 'cache','history','logs','log'
         } else {
@@ -125,6 +128,22 @@ function Open-Source([string]$Path) {
     return $stream
 }
 
+# Preserve the Windows download warning across transfers. Refuse other streams
+# rather than silently dropping them or copying data outside the manifest.
+function Get-ZoneDigest([string]$File) {
+    $streams = @(Get-Item -LiteralPath $File -Force -Stream '*' | Where-Object { $_.Stream -ne ':$DATA' })
+    if (!$streams.Count) { return '' }
+    if ($streams.Count -ne 1 -or $streams[0].Stream -ne 'Zone.Identifier' -or $streams[0].Length -gt 64KB) {
+        throw "Unsupported shortcut streams: $File"
+    }
+    $options = if ($PSVersionTable.PSVersion.Major -ge 6) { @{AsByteStream=$true} } else { @{Encoding='Byte'} }
+    [byte[]]$zone = Get-Content -LiteralPath $File -Stream Zone.Identifier -ReadCount 0 @options
+    if (!$zone) { throw "Empty shortcut zone information: $File" }
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { return ':' + [BitConverter]::ToString($hash.ComputeHash($zone)).Replace('-','') }
+    finally { $hash.Dispose() }
+}
+
 function Get-Digest([string]$Path) {
     $stream = Open-Source $Path
     try {
@@ -138,7 +157,9 @@ function Get-Digest([string]$Path) {
             }
             $stream.Position = 0
         }
-        return (Get-FileHash -Algorithm SHA256 -InputStream $stream).Hash
+        $digest = (Get-FileHash -Algorithm SHA256 -InputStream $stream).Hash
+        if ($Path -like 'shortcuts\*') { $digest += Get-ZoneDigest $stream.Name }
+        return $digest
     } finally { $stream.Dispose() }
 }
 
@@ -147,6 +168,12 @@ function Copy-Verified([string]$Path) {
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
     $inputFile = Open-Source $Path
     try {
+        if ($Path -like 'shortcuts\*') {
+            [IO.File]::Copy($inputFile.Name, $target, $false)
+            $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash + (Get-ZoneDigest $target)
+            if ($digest -cne $hashes[$Path]) { throw "Shortcut copy verification failed: $Path" }
+            return
+        }
         $outputFile = [IO.File]::Open($target, 'CreateNew', 'ReadWrite', 'None')
         try {
             $inputFile.CopyTo($outputFile)

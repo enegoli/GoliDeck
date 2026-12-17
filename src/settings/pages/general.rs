@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use eframe::egui;
 use egui::{Color32, RichText};
 
-use crate::config::{LanguageMode, ThemeMode};
+use crate::config::{LanguageMode, ShortcutMode, ThemeMode};
 use crate::i18n::tr;
 use crate::settings::ui::{self, card, glyph, hint, icon_button, row, segments, toggle_row};
 use crate::settings::{Confirm, SettingsApp};
@@ -43,6 +43,7 @@ impl SettingsApp {
                     );
                 });
             } else {
+                self.shortcuts_card(ui);
                 self.files_card(ui);
                 self.license_card(ui);
             }
@@ -131,6 +132,42 @@ impl SettingsApp {
                     });
                 }
             });
+        });
+    }
+
+    fn shortcuts_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, tr("Shortcuts (.lnk, .url)", "ショートカット（.lnk、.url）"), |ui| {
+            row(
+                ui,
+                tr("Automatic Shortcut Resolution", "ショートカットの自動解決"),
+                tr("New registrations only.", "新規登録時のみ適用します。"),
+                |ui| {
+                    ui::combo(
+                        ui,
+                        "shortcut-mode",
+                        &mut self.cfg.settings.shortcut_mode,
+                        &ShortcutMode::ALL,
+                        ShortcutMode::label,
+                    );
+                    hint(ui, tr(
+                        "Automatic registers the target directly when possible. For special shortcuts it tries to save a copy, then falls back to the original. Existing items stay unchanged.",
+                        "自動判定では参照先を直接登録します。特殊なショートカットはコピーし、コピーできない場合は元のファイルを参照します。既存の登録は変わりません。",
+                    ));
+                },
+            );
+            row(
+                ui,
+                tr("Convert existing shortcuts", "既存ショートカットの一括変換"),
+                tr("Includes group items.", "グループ内も対象です。"),
+                |ui| {
+                    let ready = self.cfg == self.saved && !self.config_file.blocked() && self.shortcut_job.is_none();
+                    if ui.add_enabled(ready, egui::Button::new(tr(
+                        "Preview conversion...", "変換内容をプレビュー...",
+                    ))).clicked() {
+                        self.start_shortcut_preview();
+                    }
+                },
+            );
         });
     }
 

@@ -27,6 +27,7 @@ mod paths;
 mod rdimport;
 mod resolve;
 mod settings;
+mod shortcuts;
 mod util;
 mod vector;
 mod watch;
@@ -77,12 +78,15 @@ fn main() {
         return;
     }
     if arg("--import-rocketdock").is_some() {
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-        }
-        match rdimport::import() {
+        let mut file = config::ConfigFile::new();
+        let Ok(original) = file.before_replacement() else {
+            util::log("RocketDock import: cannot verify current configuration");
+            std::process::exit(1);
+        };
+        let mode = original.shortcut_mode();
+        match rdimport::import(mode) {
             Ok((cfg, _)) => {
-                match config::save_imported_config(&cfg) {
+                match file.replace_confirmed(&cfg, &original) {
                     Ok(Some(_)) => util::log("configuration backed up before import"),
                     Ok(None) => {}
                     Err(e) => {

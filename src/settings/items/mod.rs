@@ -6,12 +6,14 @@ mod draft;
 mod editor;
 mod strip;
 mod style_editor;
+mod target;
 
 use eframe::egui;
 use egui::{TextureHandle, Vec2};
 
 pub use self::draft::WebFetcher;
 pub use self::style_editor::style_editor;
+pub(super) use self::target::TargetEdit;
 use crate::config::{Item, ItemKind};
 use crate::i18n::tr;
 use crate::settings::iconpick::IconTarget;
@@ -216,23 +218,22 @@ impl SettingsApp {
             return;
         }
         let n = items.len();
+        let note = items.iter().find(|it| !it.shortcut_note.is_empty()).map(|it| it.shortcut_note.clone());
         match group {
             None => {
                 let pos = pos.min(self.cfg.items.len());
-                for (j, it) in items.into_iter().enumerate() {
-                    self.cfg.items.insert(pos + j, it);
-                }
+                self.cfg.items.splice(pos..pos, items);
                 self.selected = Some(pos);
                 self.selected_child = None;
             }
             Some(g) => {
-                let Some(group) = self.cfg.items.get_mut(g) else {
+                let Some(group) = self.cfg.items.get_mut(g).filter(|it| it.kind == ItemKind::Group) else {
+                    self.set_status(tr("Group no longer available.", "追加先のグループが見つかりません。"));
                     return;
                 };
                 let pos = pos.min(group.children.len());
-                for (j, it) in items.into_iter().enumerate() {
-                    group.children.insert(pos + j, it);
-                }
+                group.children.splice(pos..pos, items);
+                self.selected = Some(g);
                 self.selected_child = Some(pos);
             }
         }
@@ -243,7 +244,10 @@ impl SettingsApp {
         } else {
             format!("Added {n} items.")
         };
-        self.set_status(msg);
+        self.set_status(match note {
+            Some(note) => format!("{msg} {note}"),
+            None => msg,
+        });
     }
 
     /// The "add" menu of a list (the dock's, or a group's).
@@ -256,19 +260,12 @@ impl SettingsApp {
         let mut add: Option<Vec<Item>> = None;
         let mut draft: Option<Item> = None;
         if ui.button(tr("App / File...", "アプリ・ファイル...")).clicked() {
-            if let Some(files) = rfd::FileDialog::new().pick_files() {
-                add = Some(
-                    files
-                        .iter()
-                        .map(|p| crate::dock::item_from_path(&p.to_string_lossy()))
-                        .collect(),
-                );
-            }
+            self.register_files(crate::shortcuts::pick_files(true), group, pos);
             ui.close();
         }
         if ui.button(tr("Folder...", "フォルダ...")).clicked() {
             if let Some(f) = rfd::FileDialog::new().pick_folder() {
-                add = Some(vec![crate::dock::item_from_path(&f.to_string_lossy())]);
+                self.register_files(vec![f], group, pos);
             }
             ui.close();
         }
@@ -311,6 +308,8 @@ impl SettingsApp {
                             .unwrap_or_default();
                         add = Some(vec![Item::stack(title, path)]);
                     }
+                } else if kind == ItemKind::Shortcut {
+                    draft = Some(new_item(kind));
                 } else {
                     add = Some(vec![new_item(kind)]);
                 }

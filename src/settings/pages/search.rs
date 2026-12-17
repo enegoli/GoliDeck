@@ -14,6 +14,12 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
     ),
     (
         Page::Items,
+        "Resolve Shortcut Target",
+        "ショートカットの参照先を直接登録",
+        "lnk shortcut target arguments description copy リンク先 引数 説明 コピー",
+    ),
+    (
+        Page::Items,
         "Lock on dock",
         "ドック上でロック",
         "lock fix prevent drag delete ロック アイテムのロック 固定 誤操作 移動 削除",
@@ -206,6 +212,18 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
     (Page::General, "Settings theme", "設定画面のテーマ", "light dark ライト ダーク"),
     (
         Page::General,
+        "Automatic Shortcut Resolution",
+        "ショートカットの自動解決",
+        "lnk resolve target copy reference original automatic リンク先 参照先 コピー 元ファイル 自動判定",
+    ),
+    (
+        Page::General,
+        "Convert existing shortcuts",
+        "既存ショートカットの一括変換",
+        "lnk preview conversion batch group backup プレビュー グループ 退避",
+    ),
+    (
+        Page::General,
         "Translucent window (glass effect)",
         "背景を透過する（ガラス効果）",
         "settings window transparent blur acrylic 設定画面 透明 透過 ぼかし ブラー アクリル",
@@ -252,6 +270,20 @@ pub fn search(query: &str) -> Vec<(Page, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_actions_are_discoverable_in_both_languages() {
+        for (query, tab) in [
+            ("Automatic Shortcut Resolution", Page::General),
+            ("ショートカットの自動解決", Page::General),
+            ("Resolve Shortcut Target", Page::Items),
+            ("参照先を直接登録", Page::Items),
+            ("convert existing shortcuts", Page::General),
+            ("一括変換", Page::General),
+        ] {
+            assert!(search(query).iter().any(|(page, _)| *page == tab), "{query}");
+        }
+    }
 
     #[test]
     fn search_labels_are_bilingual_and_recovery_is_discoverable() {

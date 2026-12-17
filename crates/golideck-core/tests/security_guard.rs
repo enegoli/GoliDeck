@@ -59,9 +59,11 @@ fn strip_rust_comments(src: &str) -> String {
         }
         if in_string {
             if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                out.push(bytes[i] as char);
-                out.push(bytes[i + 1] as char);
-                i += 2;
+                // In a raw Windows path the character after '\' can be multibyte.
+                let next = src[i + 1..].chars().next().unwrap();
+                out.push('\\');
+                out.push(next);
+                i += 1 + next.len_utf8();
                 continue;
             }
             if bytes[i] == b'"' {
@@ -94,6 +96,12 @@ fn strip_rust_comments(src: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+#[test]
+fn unicode_paths_keep_the_following_code_visible() {
+    let line = r#"let path = r"C:\絵\日本語.lnk"; inspect(path);"#;
+    assert_eq!(strip_rust_comments(line), line);
 }
 
 /// Extracts `#[cfg(test)]` blocks (not gated by `live-os-tests`) from a Rust source file.

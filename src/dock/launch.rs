@@ -108,18 +108,23 @@ fn argument_command(
     Some((program, preset, dir))
 }
 
-/// What will actually be executed for an item: (file, parameters, working dir).
-pub fn command_for(item: &Item, extra_files: &[String]) -> Option<(String, String, String)> {
-    if !extra_files.is_empty() && !accepts_files(item) {
-        return None;
-    }
-    let mut args = expand_env(&item.args);
+fn launch_args(item: &Item, extra_files: &[String]) -> String {
+    let mut args = if item.literal_args { item.args.clone() } else { expand_env(&item.args) };
     for f in extra_files {
         if !args.is_empty() {
             args.push(' ');
         }
         args.push_str(&quote_arg(f));
     }
+    args
+}
+
+/// What will actually be executed for an item: (file, parameters, working dir).
+pub fn command_for(item: &Item, extra_files: &[String]) -> Option<(String, String, String)> {
+    if !extra_files.is_empty() && !accepts_files(item) {
+        return None;
+    }
+    let mut args = launch_args(item, extra_files);
     match item.kind {
         ItemKind::RecycleBin => Some((
             explorer_exe(),
@@ -185,7 +190,7 @@ pub fn command_for(item: &Item, extra_files: &[String]) -> Option<(String, Strin
             Some((file, params, dir))
         }
         ItemKind::Shortcut => {
-            let mut target = expand_env(item.target.trim());
+            let mut target = crate::util::item_target(item);
             if target.is_empty() {
                 return None;
             }
@@ -297,17 +302,23 @@ fn apps_folder_launch_id(item: &Item, extra_files: &[String]) -> Option<(String,
     if !matches!(item.kind, ItemKind::Shortcut | ItemKind::Command) {
         return None;
     }
-    let raw = expand_env(item.target.trim());
+    let raw = crate::util::item_target(item);
     let target = raw.trim().trim_matches('"');
     let id = crate::resolve::apps_folder_id(target)?;
-    let mut args = expand_env(&item.args);
-    for f in extra_files {
-        if !args.is_empty() {
-            args.push(' ');
-        }
-        args.push_str(&quote_arg(f));
+    Some((id.to_string(), launch_args(item, extra_files)))
+}
+
+/// Explorer can open a parsing name but cannot forward app arguments.
+fn try_app_activation(
+    id: &str,
+    args: &str,
+    activate: impl FnOnce(&str, &str) -> windows::core::Result<()>,
+) -> windows::core::Result<bool> {
+    match activate(id, args) {
+        Ok(()) => Ok(true),
+        Err(_) if args.is_empty() => Ok(false),
+        Err(e) => Err(e),
     }
-    Some((id.to_string(), args))
 }
 
 fn prepare_launch(item: &Item, extra_files: &[String]) -> Result<LaunchCommand, Refusal> {
@@ -339,10 +350,16 @@ pub fn launch(item: &Item, extra_files: Vec<String>) {
             }
         };
         let verb = runs_elevated(&item, &file).then_some("runas");
-        if let Some((aumid, app_args)) = apps_folder_launch_id(&item, &extra_files)
-            && activate_app(&aumid, &app_args).is_ok() {
-                return;
+        if let Some((aumid, app_args)) = apps_folder_launch_id(&item, &extra_files) {
+            match try_app_activation(&aumid, &app_args, activate_app) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(e) => {
+                    crate::util::log(&format!("app activation failed: HRESULT {:#x}", e.code().0));
+                    return;
+                }
             }
+        }
         if let Err(e) = shell_execute_verb(verb, &file, &params, &dir, show) {
             // ERROR_CANCELLED: the user declined the elevation prompt.
             if e.code().0 as u32 != 0x800704C7 {
@@ -418,14 +435,14 @@ pub fn locatable(item: &Item) -> bool {
     if !matches!(item.kind, ItemKind::Shortcut | ItemKind::Command) {
         return false;
     }
-    let t = expand_env(item.target.trim());
+    let t = crate::util::item_target(item);
     !t.is_empty() && !t.starts_with("::") && Path::new(&t).exists()
 }
 
 /// Opens Explorer with the item's target selected using the standard Shell API
 /// `SHOpenFolderAndSelectItems` (avoids spawning `explorer.exe /select,...` command strings).
 pub fn reveal_in_explorer(item: &Item) {
-    let t = expand_env(item.target.trim());
+    let t = crate::util::item_target(item);
     if t.is_empty() || t.contains('\0') || !Path::new(&t).exists() {
         return;
     }
@@ -452,7 +469,7 @@ pub(super) fn folder_candidate(item: &Item) -> Option<String> {
     if !item.is_folder_stack() && (item.kind != ItemKind::Shortcut || accepts_files(item)) {
         return None;
     }
-    let t = expand_env(item.target.trim());
+    let t = crate::util::item_target(item);
     if t.is_empty()
         || t.contains('\0')
         || t.starts_with("::")
@@ -470,7 +487,7 @@ pub fn accepts_files(item: &Item) -> bool {
     if item.kind != ItemKind::Shortcut {
         return false;
     }
-    let t = expand_env(item.target.trim());
+    let t = crate::util::item_target(item);
     let lower = t.to_ascii_lowercase();
     if lower.starts_with("shell:") || lower.starts_with("::") {
         return false;
@@ -519,6 +536,17 @@ mod tests {
         let (file, params, _) = command_for(&cmd, &[]).expect("command target");
         assert_eq!(file, explorer_exe());
         assert_eq!(params, format!("\"{target}\""));
+    }
+
+    #[test]
+    fn only_argumentless_apps_can_fall_back_after_activation_failure() {
+        let fail = |_: &str, _: &str| Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+        assert!(try_app_activation("Test!App", "--flag", fail).is_err());
+        assert!(!try_app_activation("Test!App", "", fail).unwrap());
+        assert!(try_app_activation("Test!App", "--flag", |_, args| {
+            assert_eq!(args, "--flag");
+            Ok(())
+        }).unwrap());
     }
 
     #[test]

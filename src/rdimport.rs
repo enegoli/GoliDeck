@@ -95,9 +95,13 @@ fn parse_ini(text: &str) -> HashMap<String, HashMap<String, String>> {
         if line.starts_with('[') && line.ends_with(']') {
             section = line[1..line.len() - 1].trim().to_lowercase();
         } else if let Some((k, v)) = line.split_once('=') {
-            map.entry(section.clone())
-                .or_default()
-                .insert(k.trim().to_lowercase(), v.trim().trim_matches('"').to_string());
+            let key = k.trim().to_lowercase();
+            let value = if section == "icons" && key.ends_with("-arguments") {
+                v.trim()
+            } else {
+                v.trim().trim_matches('"')
+            };
+            map.entry(section.clone()).or_default().insert(key, value.to_string());
         }
     }
     map
@@ -232,6 +236,7 @@ fn guess_full_recycle_icon(empty: &str) -> String {
     String::new()
 }
 
+#[derive(Default)]
 pub struct ImportReport {
     pub items: usize,
     pub skipped_docklets: usize,
@@ -239,7 +244,7 @@ pub struct ImportReport {
 }
 
 /// Builds a GoliDeck config from RocketDock's settings. Copies icons and skins.
-pub fn import() -> Result<(Config, ImportReport), String> {
+pub fn import(mode: ShortcutMode) -> Result<(Config, ImportReport), String> {
     let rd_dir = find_install_dir();
     let src = if reg_string(REG_KEY, "IconMin").is_some() {
         Source::Registry
@@ -256,7 +261,8 @@ pub fn import() -> Result<(Config, ImportReport), String> {
     };
 
     let mut cfg = Config::default();
-    let mut report = ImportReport { items: 0, skipped_docklets: 0, skins: 0 };
+    cfg.settings.shortcut_mode = mode;
+    let mut report = ImportReport::default();
 
     // --- Position ---
     if let Some(side) = src.num("", "Side") {
@@ -395,7 +401,17 @@ pub fn import() -> Result<(Config, ImportReport), String> {
         cfg.behavior.toggle_hotkey = v.trim().replace("Control", "Ctrl");
     }
 
-    // --- Items ---
+    let items = import_items(&src, rd_dir.as_deref(), mode, &mut report)?;
+    if !items.is_empty() {
+        report.items = items.len();
+        cfg.items = items;
+    }
+    Ok((cfg.sanitized(), report))
+}
+
+fn import_items(
+    src: &Source, rd_dir: Option<&Path>, mode: ShortcutMode, report: &mut ImportReport,
+) -> Result<Vec<Item>, String> {
     let count = import_count(src.num("Icons", "count").unwrap_or(0))?;
     let mut items = Vec::new();
     for i in 0..count {
@@ -410,8 +426,8 @@ pub fn import() -> Result<(Config, ImportReport), String> {
         }
         let command = g("Command");
         let title = g("Title");
-        let icon = convert_image(&g("FileName"), rd_dir.as_deref());
-        let icon2 = convert_image(&g("FileName2"), rd_dir.as_deref());
+        let icon = convert_image(&g("FileName"), rd_dir);
+        let icon2 = convert_image(&g("FileName2"), rd_dir);
         let run = match g("ShowCmd").trim() {
             "1" => RunMode::Minimized,
             "2" => RunMode::Maximized,
@@ -441,13 +457,16 @@ pub fn import() -> Result<(Config, ImportReport), String> {
         if item.kind == ItemKind::RecycleBin && item.icon2.is_empty() {
             item.icon2 = guess_full_recycle_icon(&item.icon);
         }
-        items.push(item);
+        if crate::shortcuts::is_shortcut(&item)
+            && let Some(dir) = rd_dir
+            && let Some(path) = golideck_core::security::path::safe_relative(dir, &item.target)
+            && !item.target.contains('%')
+        {
+            item.target = path.to_string_lossy().into_owned();
+        }
+        items.push(crate::shortcuts::register(item, mode)?);
     }
-    if !items.is_empty() {
-        report.items = items.len();
-        cfg.items = items;
-    }
-    Ok((cfg.sanitized(), report))
+    Ok(items)
 }
 
 #[cfg(test)]
@@ -455,11 +474,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn relative_rocketdock_links_use_the_same_registration_policy() {
+        let dir = std::env::temp_dir().join(format!("gd-rocket-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("Site.url");
+        std::fs::write(&path, "[InternetShortcut]\nURL=https://example.org/").unwrap();
+        let src = Source::Ini(parse_ini(
+            "[Icons]\ncount=2\n0-Command=Site.url\n0-Title=日本語\n0-FileName=C:\\My Icons\\test.png\n1-IsSeparator=1"
+        ));
+        let load = |mode| import_items(&src, Some(&dir), mode, &mut ImportReport::default()).unwrap();
+        let original = load(ShortcutMode::Reference);
+        let resolved = load(ShortcutMode::Automatic);
+        assert_eq!(Path::new(&original[0].target), path);
+        assert_eq!(resolved[0].title, "日本語");
+        assert_eq!(resolved[0].kind, ItemKind::Web);
+        assert_eq!(resolved[0].target, "https://example.org/");
+        assert_eq!(resolved[0].icon, r"C:\My Icons\test.png");
+        assert_eq!(resolved[1], Item::separator());
+        assert!(path.is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn bounds_item_count_before_import() {
         assert_eq!(import_count(3), Ok(3));
         assert!(import_count(MAX_IMPORT_ITEMS).is_ok());
         assert!(import_count(-1).is_err());
         assert!(import_count(i64::MAX).is_err());
+    }
+
+    #[test]
+    fn preserves_rocketdock_quoted_arguments() {
+        let m = parse_ini("[Icons]\n0-Arguments=\"C:\\日本 語\" \"2\"\n");
+        assert_eq!(m["icons"]["0-arguments"], r#""C:\日本 語" "2""#);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Mouse interaction, internal reordering drag, OLE external drag & drop, and item creation.
 
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -15,7 +16,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use super::frame_layout::{ScrollDir, ScrollHold};
 use super::state::{Action, Dock, Drag, DropAt, ExtDrag, Ghost, Press, SlotRef};
 use super::{dragdrop, key_down, launch, lparam_point};
-use crate::config::{ClickEffect, Item, ItemKind};
+use crate::config::{ClickEffect, Item, ItemKind, ShortcutMode};
+use crate::i18n::tr;
+
+pub(super) struct PendingRegistration {
+    result: Receiver<Result<Vec<Item>, String>>,
+    revision: u64,
+    mode: ShortcutMode,
+    locked: bool,
+    at: DropAt,
+}
+
+fn registration_items(data: &[dragdrop::Dropped], mode: ShortcutMode) -> Result<Vec<Item>, String> {
+    data.iter().map(|drop| crate::shortcuts::register(item_from_dropped(drop), mode)).collect()
+}
 
 impl ExtDrag {
     // Only ordinary shortcuts need classification. Results expire with this drag.
@@ -314,20 +328,89 @@ impl Dock {
     pub(crate) fn add_paths(&mut self, paths: &[String], pos: usize) {
         let data: Vec<dragdrop::Dropped> =
             paths.iter().map(|p| dragdrop::Dropped::file(p)).collect();
-        self.add_dropped(&data, pos);
+        self.add_dropped(&data, DropAt::Insert(pos));
     }
 
-    fn add_dropped(&mut self, data: &[dragdrop::Dropped], pos: usize) -> bool {
-        let items: Vec<Item> = data.iter().map(item_from_dropped).collect();
+    fn add_dropped(&mut self, data: &[dragdrop::Dropped], at: DropAt) -> bool {
+        let mode = self.cfg.settings.shortcut_mode;
+        if self.registration.is_some() {
+            Self::warn(tr("Please wait for the current registration.", "登録処理の完了をお待ちください。").into());
+            return false;
+        }
+        if data.len() > 8 || data.iter().any(|d| d.is_file() && !crate::shortcuts::fixed_disk(Path::new(&d.target))) {
+            // Never report an OLE success before the config is committed. A pending
+            // batch owns only path strings, not the source's data object or files.
+            let (send, result) = mpsc::channel();
+            let data = data.to_vec();
+            if std::thread::Builder::new().spawn(move || {
+                let _ = send.send(registration_items(&data, mode));
+            }).is_ok() {
+                self.registration = Some(PendingRegistration {
+                    result, at, mode, revision: self.item_revision, locked: self.cfg.behavior.lock_items,
+                });
+            } else {
+                Self::warn(tr("Could not start registration.", "登録処理を開始できませんでした。").into());
+            }
+            return false;
+        }
+        self.insert_registered(at, registration_items(data, mode))
+    }
+
+    pub(super) fn finish_registration(&mut self) {
+        let Some(pending) = self.registration.as_ref() else { return };
+        let result = match pending.result.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(tr("Registration failed.", "登録に失敗しました。").into()),
+            Ok(result) => result,
+        };
+        let stale = pending.revision != self.item_revision
+            || pending.mode != self.cfg.settings.shortcut_mode
+            || pending.locked != self.cfg.behavior.lock_items;
+        let at = pending.at;
+        self.registration = None;
+        if stale {
+            Self::warn(tr("Items or settings changed. Please add the files again.",
+                "一覧または設定が変更されました。もう一度追加してください。").into());
+        } else if self.insert_registered(at, result) && let DropAt::Onto(i) = at {
+            self.start_effect(i);
+        }
+    }
+
+    fn insert_registered(&mut self, at: DropAt, result: Result<Vec<Item>, String>) -> bool {
+        let items = match result {
+            Ok(items) => items,
+            Err(e) => {
+                Self::warn(format!("{}\n{e}", tr("No items added.", "アイテムを追加しませんでした。")));
+                return false;
+            }
+        };
         if items.is_empty() {
             return false;
         }
-        self.modify_config(|c| {
-            let pos = pos.min(c.items.len());
-            for (k, it) in items.into_iter().enumerate() {
-                c.items.insert(pos + k, it);
+        // The user may intend to delete the originals immediately after a drop.
+        // A managed copy has a data-relative target; an Explorer source is absolute.
+        let referenced = items.iter().find(|it| {
+            !it.shortcut_note.is_empty() && Path::new(&it.target).is_absolute()
+        }).map(|it| format!("{}: {}", it.display_title(), it.shortcut_note));
+        let saved = self.modify_config(|c| match at {
+            DropAt::Insert(pos) => {
+                let pos = pos.min(c.items.len());
+                c.items.splice(pos..pos, items);
             }
-        })
+            DropAt::Onto(i) => {
+                if let Some(group) = c.items.get_mut(i).filter(|it| it.kind == ItemKind::Group) {
+                    group.children.extend(items);
+                }
+            }
+            DropAt::None => {}
+        });
+        if saved && let Some(reason) = referenced {
+            Self::warn(format!("{}\n{reason}", tr(
+                "Some shortcuts still refer to the original files. Keep them and check the item details.",
+                "元ファイルを参照する項目があります。削除せず、アイテムの詳細をご確認ください。",
+            )));
+        }
+        saved
     }
 
     fn drop_location(&mut self, along: f32, cross: f32) -> DropAt {
@@ -486,14 +569,14 @@ impl dragdrop::DropHandler for Dock {
             DropAt::Insert(pos) => {
                 // Dropped into the open gap: no grow-in animation.
                 self.instant_change = true;
-                let wrote_items = self.add_dropped(&e.data, pos);
+                let wrote_items = self.add_dropped(&e.data, DropAt::Insert(pos));
                 self.instant_change = false;
                 registration_result(wrote_items, effect, || {})
             }
             DropAt::Onto(i) => {
                 let item = self.cfg.items[i].clone();
                 if item.kind == ItemKind::Group {
-                    let wrote_items = self.drop_into_group(i, &e.data);
+                    let wrote_items = self.add_dropped(&e.data, DropAt::Onto(i));
                     return registration_result(wrote_items, effect, || self.start_effect(i));
                 } else if item.kind == ItemKind::RecycleBin {
                     self.start_effect(i);
@@ -540,32 +623,6 @@ pub fn item_from_dropped(d: &dragdrop::Dropped) -> Item {
     item
 }
 
-/// The URL of an Internet shortcut file (`.url`).
-fn internet_shortcut_url(path: &Path) -> Option<String> {
-    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
-    if ext != "url" {
-        return None;
-    }
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > 64 * 1024 {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).to_string();
-    let mut in_section = false;
-    for line in text.lines() {
-        let l = line.trim();
-        if l.starts_with('[') {
-            in_section = l.eq_ignore_ascii_case("[InternetShortcut]");
-        } else if in_section
-            && let Some((k, v)) = l.split_once('=')
-                && k.trim().eq_ignore_ascii_case("URL") {
-                    let url = v.trim().to_string();
-                    return crate::config::is_web_url(&url).then_some(url);
-                }
-    }
-    None
-}
-
 /// Creates an item for a dropped / picked file or folder.
 pub fn item_from_path(p: &str) -> Item {
     if crate::resolve::is_apps_folder(p) {
@@ -579,14 +636,11 @@ pub fn item_from_path(p: &str) -> Item {
         };
     }
     let path = Path::new(p);
-    if let Some(url) = internet_shortcut_url(path) {
-        let title = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        return Item::web(title, url);
-    }
-    let title = if path.is_dir() {
+    // Link registration checks the source's drive and parent directories
+    // before touching it. Do not probe a share just to derive a display name.
+    let local_folder =
+        !crate::shortcuts::link_path(p) && !crate::shortcuts::remote_path(p) && path.is_dir();
+    let title = if local_folder {
         match path.file_name() {
             Some(n) => n.to_string_lossy().to_string(),
             None => p.trim_end_matches('\\').to_string(),
@@ -600,6 +654,7 @@ pub fn item_from_path(p: &str) -> Item {
         kind: ItemKind::Shortcut,
         title,
         target: p.to_string(),
+        literal_target: p.contains('%'),
         ..Default::default()
     }
 }

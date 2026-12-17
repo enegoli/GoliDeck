@@ -9,6 +9,7 @@ use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::core::{HSTRING, w};
 
+use crate::config::Item;
 pub use golideck_core::security::cmd::{
     file_name_lower, image_bytes, quote_arg, safe_file_name, split_command,
 };
@@ -73,6 +74,15 @@ pub fn wide_multi(items: &[String]) -> Vec<u16> {
 pub fn from_wide(buf: &[u16]) -> String {
     let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..n])
+}
+
+/// Paths from Explorer or a file picker are already concrete filesystem names.
+pub fn item_target(item: &Item) -> String {
+    if item.literal_target {
+        item.target.clone()
+    } else {
+        expand_env(item.target.trim())
+    }
 }
 
 /// Expands `%VAR%` style environment variables.

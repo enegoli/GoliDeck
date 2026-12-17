@@ -194,6 +194,24 @@ impl ConfigFile {
         base: &Config,
         edit: &Config,
     ) -> Result<(Config, bool), SaveError> {
+        self.save_checked(base, edit, false)
+    }
+
+    /// A draft or buffered path still refers to the list the editor displays.
+    pub fn save_with_pinned_items(
+        &mut self,
+        base: &Config,
+        edit: &Config,
+    ) -> Result<Config, SaveError> {
+        self.save_checked(base, edit, true).map(|(cfg, _)| cfg)
+    }
+
+    fn save_checked(
+        &mut self,
+        base: &Config,
+        edit: &Config,
+        pin_items: bool,
+    ) -> Result<(Config, bool), SaveError> {
         let _lock = writer_lock(&self.path)?;
         let current = self.read()?;
         let (merged, wrote_items, staged) = match current.as_deref() {
@@ -205,6 +223,15 @@ impl ConfigFile {
                     return Err(SaveError::Conflict);
                 }
                 let merged = merge(base, edit, disk.clone())?;
+                // Registration may have finished before the next reload. Check
+                // the effective policy under the writer lock, including previews.
+                if (pin_items && merged.items != edit.items)
+                    || ((pin_items || base.items != edit.items)
+                        && (merged.settings.shortcut_mode != edit.settings.shortcut_mode
+                            || merged.behavior.lock_items != edit.behavior.lock_items))
+                {
+                    return Err(SaveError::Conflict);
+                }
                 if merged == disk {
                     self.origin = Origin::Loaded(current.unwrap());
                     return Ok((merged, false));
@@ -235,6 +262,7 @@ impl ConfigFile {
         history::current(&self.path).map(Replacement)
     }
 
+    #[cfg(test)]
     pub fn replace(&mut self, cfg: &Config) -> io::Result<Option<PathBuf>> {
         let original = self.before_replacement()?;
         self.replace_confirmed(cfg, &original)
@@ -279,8 +307,15 @@ pub fn preserve_failed_config() -> io::Result<PathBuf> {
     backup_unreadable_config(&crate::paths::config_path())
 }
 
-pub fn save_imported_config(cfg: &Config) -> io::Result<Option<PathBuf>> {
-    ConfigFile::new().replace(cfg)
+impl Replacement {
+    pub fn shortcut_mode(&self) -> ShortcutMode {
+        self.0
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| Config::from_toml(text).ok())
+            .map(|cfg| cfg.settings.shortcut_mode)
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -605,6 +640,55 @@ pub(crate) mod tests {
             assert_eq!(merge(&base, &b, a.clone()).unwrap(), expected);
             assert_eq!(merge(&base, &a, combined).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn draft_autosave_cannot_adopt_reordered_groups() {
+        let path = test_path("pending-draft");
+        let base = Config {
+            items: vec![Item::group("one"), Item::group("two")],
+            ..Config::default()
+        };
+        base.save_to(&path).unwrap();
+        let mut file = file_at(&path);
+        file.load(false).unwrap();
+        let mut edit = base.clone();
+        edit.icons.size = 75;
+        let mut reordered = base.clone();
+        reordered.items.swap(0, 1);
+        reordered.save_to(&path).unwrap();
+        assert!(matches!(
+            file.save_with_pinned_items(&base, &edit),
+            Err(SaveError::Conflict)
+        ));
+        assert_eq!(Config::load_from(&path).unwrap().unwrap(), reordered);
+        // Once the draft is closed the independent changes can merge again.
+        assert_eq!(file.save(&base, &edit).unwrap().items, reordered.items);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn item_registration_rechecks_policy_and_lock_at_commit() {
+        let path = test_path("registration-policy");
+        let base = Config::default();
+        let mut edit = base.clone();
+        edit.items.push(Item::shortcut("selected", "app.exe"));
+        for change_mode in [true, false] {
+            base.save_to(&path).unwrap();
+            let mut file = file_at(&path);
+            file.load(false).unwrap();
+            let mut other = base.clone();
+            if change_mode {
+                other.settings.shortcut_mode = ShortcutMode::Reference;
+            } else {
+                other.behavior.lock_items = !base.behavior.lock_items;
+            }
+            other.save_to(&path).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            assert!(matches!(file.save(&base, &edit), Err(SaveError::Conflict)));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

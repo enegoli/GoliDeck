@@ -485,7 +485,8 @@ pub(crate) fn matching_ids(old: &[Item], new: &[Item]) -> Vec<Option<usize>> {
         let candidates: Vec<usize> = (prev_old..next_old).filter(|&j| !used[j]).collect();
         for (k, n) in (run_start..i).enumerate() {
             if let Some(&j) = candidates.get(k)
-                && old[j].kind == new[n].kind {
+                && (old[j].kind == new[n].kind
+                    || (new[n].kind == ItemKind::Web && crate::shortcuts::is_shortcut(&old[j]))) {
                     out[n] = Some(j);
                     used[j] = true;
                 }

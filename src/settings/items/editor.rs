@@ -24,13 +24,12 @@ fn path_edit(value: &mut String) -> egui::TextEdit<'_> {
 /// Check only filesystem registrations. A bare program name, protocol or
 /// Shell object is not a missing file. Do not probe UNC or device paths.
 fn registered_path_exists(target: &str) -> Option<bool> {
-    let expanded = crate::util::expand_env(target.trim());
-    let path = Path::new(&expanded);
+    let path = Path::new(target);
     let drive = matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)));
     if path.is_absolute() && drive {
         return Some(path.try_exists().unwrap_or(false));
     }
-    if path.has_root() || expanded.contains(':') || !expanded.contains(['\\', '/']) {
+    if path.has_root() || target.contains(':') || !target.contains(['\\', '/']) {
         return None;
     }
     Some(crate::paths::data_dir().join(path).try_exists().unwrap_or(false))
@@ -70,7 +69,7 @@ fn check_target(target: &str) -> PathCheck {
     let hint = if exists == Some(false) {
         std::env::var_os("ProgramFiles").and_then(|root| {
             relocation_hint(
-                Path::new(&crate::util::expand_env(target.trim())),
+                Path::new(target),
                 Path::new(&root),
                 crate::resolve::machine_app_path,
             )
@@ -240,7 +239,7 @@ impl SettingsApp {
                 });
             }
             match item.kind {
-                ItemKind::Shortcut => self.shortcut_fields(ui, item, &salt),
+                ItemKind::Shortcut => self.shortcut_fields(ui, item, place, &salt),
                 ItemKind::Web => self.web_fields(ui, ctx, item),
                 ItemKind::Command => self.command_fields(ui, item, &salt),
                 ItemKind::Stack => self.stack_fields(ui, item, &salt),
@@ -277,41 +276,31 @@ impl SettingsApp {
         );
     }
 
-    fn shortcut_fields(&mut self, ui: &mut egui::Ui, item: &mut Item, salt: &str) {
+    fn shortcut_fields(&mut self, ui: &mut egui::Ui, item: &mut Item, place: Place, salt: &str) {
         row(
             ui,
             tr("Target", "リンク先"),
             tr(
-                "Path to an app, file, folder, .lnk shortcut, or shell: location.",
-                "アプリ・ファイル・フォルダ、.lnk、shell: で始まる場所など。",
+                "App, file, folder, .lnk, .url or shell: location. Press Enter to apply a typed path.",
+                "アプリ・ファイル・フォルダ、.lnk、.url、shell: など。手入力は Enter で確定します。",
             ),
             |ui| {
-                ui.add(
-                    path_edit(&mut item.target)
-                        .desired_width(ui::fit(ui, 340.0, 0.0))
-                        .hint_text(RichText::new("C:\\Program Files\\...").monospace()),
-                );
+                self.target_input(ui, item, place);
                 ui.horizontal_wrapped(|ui| {
                     if ui.small_button(tr("Choose File...", "ファイルを選択...")).clicked()
-                        && let Some(f) = rfd::FileDialog::new().pick_file()
+                        && let Some(f) = crate::shortcuts::pick_files(false).into_iter().next()
                     {
                         let picked = crate::dock::item_from_path(&f.to_string_lossy());
-                        item.target = picked.target;
-                        if item.title.trim().is_empty()
-                            || item.title == "新しいアイテム"
-                            || item.title == "New Item"
-                        {
-                            item.title = picked.title;
-                        }
+                        self.choose_target(item, place, picked);
                     }
                     if ui.small_button(tr("Choose Folder...", "フォルダを選択...")).clicked()
                         && let Some(f) = rfd::FileDialog::new().pick_folder()
                     {
-                        item.target = f.to_string_lossy().to_string();
+                        self.choose_target(item, place, crate::dock::item_from_path(&f.to_string_lossy()));
                     }
                     if self.target_check.as_ref().is_some_and(|(_, job)| job.is_finished())
                         && let Some((target, job)) = self.target_check.take()
-                        && target == item.target
+                        && target == crate::util::item_target(item)
                     {
                         let Ok(result) = job.join() else {
                             self.set_status(tr("Check failed.", "確認できませんでした。"));
@@ -327,16 +316,16 @@ impl SettingsApp {
                     if ui.add_enabled(self.target_check.is_none(), egui::Button::new(
                         tr("Check path", "パスを確認"),
                     ).small()).clicked() {
-                        let target = item.target.clone();
+                        let target = crate::util::item_target(item);
                         self.path_hint = None;
                         match std::thread::Builder::new().spawn(move || check_target(&target)) {
-                            Ok(job) => self.target_check = Some((item.target.clone(), job)),
+                            Ok(job) => self.target_check = Some((crate::util::item_target(item), job)),
                             Err(_) => self.set_status(tr("Check failed.", "確認できませんでした。")),
                         }
                     }
                 });
                 if let Some((target, hint)) = &self.path_hint
-                    && *target == item.target
+                    && *target == crate::util::item_target(item)
                 {
                     ui.colored_label(ui.visuals().warn_fg_color, tr(
                         "Unverified App Paths entry. Check the publisher, path and arguments before choosing a file. Nothing was changed.",
@@ -346,10 +335,19 @@ impl SettingsApp {
                 }
             },
         );
+        self.shortcut_details(ui, item);
+        if item.kind != ItemKind::Shortcut {
+            return;
+        }
         row(ui, tr("Arguments", "引数"), "", |ui| {
             ui.add(
                 path_edit(&mut item.args).desired_width(ui::fit(ui, 340.0, 0.0)),
             );
+            if item.literal_args || item.args.contains('%') {
+                ui.checkbox(&mut item.literal_args, tr(
+                    "Keep %variables% literal", "%変数% を展開せずに渡す",
+                ));
+            }
         });
         row(ui, tr("Working folder", "作業フォルダ"), "", |ui| {
             ui.horizontal(|ui| {

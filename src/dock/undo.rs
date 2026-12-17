@@ -84,6 +84,8 @@ fn clone_bytes(items: &[Item]) -> usize {
         bytes += item.title.len()
             + item.target.len()
             + item.args.len()
+            + item.description.len()
+            + item.shortcut_note.len()
             + item.workdir.len()
             + item.icon.len()
             + item.icon2.len()
