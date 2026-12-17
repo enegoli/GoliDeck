@@ -12,7 +12,7 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     ASSOCF_IS_PROTOCOL, ASSOCSTR, ASSOCSTR_DEFAULTICON, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
     ILFree, IShellItem, IShellLinkW, SHCreateItemFromIDList, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING,
-    SIGDN_PARENTRELATIVEPARSING, ShellLink,
+    SIGDN_PARENTRELATIVEPARSING, SLGP_RAWPATH, ShellLink,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
 
@@ -191,18 +191,19 @@ pub fn command_icon(command: &str) -> Option<String> {
     find_program(&file).map(|p| format!("shell:{p}"))
 }
 
-fn load_link(lnk: &str) -> Option<IShellLinkW> {
+/// Load the shortcut itself, without invoking Resolve or testing its destination.
+pub(crate) fn load_link(lnk: &Path) -> Option<IShellLinkW> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let file: IPersistFile = link.cast().ok()?;
-        file.Load(&HSTRING::from(lnk), STGM_READ).ok()?;
+        file.Load(&HSTRING::from(lnk.as_os_str()), STGM_READ).ok()?;
         Some(link)
     }
 }
 
 /// Read all launch fields from the same link. Never use the icon path as a program.
 pub fn shortcut_command(lnk: &str) -> Option<(String, String, String)> {
-    let link = load_link(lnk)?;
+    let link = load_link(Path::new(lnk))?;
     let mut buf = vec![0u16; 32768];
     unsafe {
         link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
@@ -221,20 +222,20 @@ pub fn shortcut_command(lnk: &str) -> Option<(String, String, String)> {
 
 /// Icon location set in a `.lnk` shortcut, else its target: (path, icon index).
 pub fn shortcut_icon(lnk: &str) -> Option<(String, Option<i32>)> {
-    let link = load_link(lnk)?;
+    let link = load_link(Path::new(lnk))?;
     unsafe {
         let mut buf = vec![0u16; 1024];
         let mut index = 0i32;
         if link.GetIconLocation(&mut buf, &mut index).is_ok() {
             let p = expand_env(&from_wide(&buf));
-            if !p.is_empty() && Path::new(&p).exists() {
+            if !p.is_empty() && (crate::shortcuts::remote_path(&p) || Path::new(&p).exists()) {
                 return Some((p, Some(index)));
             }
         }
         let mut buf = vec![0u16; 1024];
-        if link.GetPath(&mut buf, std::ptr::null_mut(), 0).is_ok() {
+        if link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).is_ok() {
             let p = expand_env(&from_wide(&buf));
-            if !p.is_empty() && Path::new(&p).exists() {
+            if !p.is_empty() && (crate::shortcuts::remote_path(&p) || Path::new(&p).exists()) {
                 return Some((p, None));
             }
         }

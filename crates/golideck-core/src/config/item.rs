@@ -166,8 +166,19 @@ pub struct Item {
     pub title: String,
     /// File, folder, URL or shell path (`::{CLSID}`, `shell:...`).
     pub target: String,
+    /// A picked file can literally be named `%OS%.lnk`. Typed paths still expand variables.
+    #[serde(skip_serializing_if = "is_default")]
+    pub literal_target: bool,
     pub args: String,
+    /// Keep a link's existing argument string verbatim, including literal percent signs.
+    #[serde(skip_serializing_if = "is_default")]
+    pub literal_args: bool,
     pub workdir: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Explains a managed copy or a fallback to the original file.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub shortcut_note: String,
     /// Image file, `file.exe?index`, or empty to use the target's own icon.
     pub icon: String,
     /// Second state image (recycle bin when full). Empty = same as `icon`.

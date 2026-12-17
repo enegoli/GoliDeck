@@ -404,7 +404,9 @@ pub(crate) fn contents(stack: &Item, limit: usize) -> (Vec<Entry>, Option<String
             path: e.path(), attributes: meta.file_attributes(),
         })
     });
-    let items = first_entries(entries, limit.min(MAX_FOLDER_ENTRIES), super::item_from_path);
+    let items = first_entries(entries, limit.min(MAX_FOLDER_ENTRIES), |path| {
+        crate::shortcuts::stack_entry(super::item_from_path(path))
+    });
     let msg = if items.is_empty() {
         Some(crate::i18n::tr("Folder is empty", "フォルダは空です").to_string())
     } else {
@@ -651,18 +653,6 @@ impl Dock {
         }
     }
 
-    /// Adds dropped files, apps and links to a group.
-    pub(crate) fn drop_into_group(&mut self, idx: usize, data: &[super::dragdrop::Dropped]) -> bool {
-        let items: Vec<Item> = data.iter().map(super::item_from_dropped).collect();
-        if items.is_empty() {
-            return false;
-        }
-        self.modify_config(|c| {
-            if let Some(s) = c.items.get_mut(idx).filter(|s| s.kind == ItemKind::Group) {
-                s.children.extend(items);
-            }
-        })
-    }
 }
 
 #[cfg(test)]

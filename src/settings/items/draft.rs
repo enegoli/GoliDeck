@@ -133,7 +133,7 @@ impl SettingsApp {
                 ui.label(RichText::new(what).size(18.0).strong());
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
-                    .max_height(520.0)
+                    .max_height((ctx.content_rect().height() - 150.0).clamp(160.0, 520.0))
                     .show(ui, |ui| {
                         let kinds: &[ItemKind] = if draft.group.is_some() {
                             &ItemKind::IN_GROUP
@@ -167,6 +167,19 @@ impl SettingsApp {
                 });
             });
         if add {
+            // Register once, on confirmation, so cancelling the draft cannot
+            // copy a link and a failed resolution leaves the input editable.
+            if draft.item.kind == ItemKind::Shortcut {
+                draft.item.target = draft.item.target.trim().to_owned();
+                match crate::shortcuts::register(draft.item.clone(), self.cfg.settings.shortcut_mode) {
+                    Ok(item) => draft.item = item,
+                    Err(reason) => {
+                        self.set_status(reason);
+                        self.draft = Some(draft);
+                        return;
+                    }
+                }
+            }
             let url = draft.item.target.trim().to_string();
             if draft.item.kind == ItemKind::Web {
                 draft.item.target = url.clone();

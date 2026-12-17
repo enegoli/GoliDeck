@@ -74,7 +74,7 @@ Open the settings window from the dock's right-click menu ("Dock Settings") or b
 
 - With **Lock Items** enabled, hold **Ctrl** while right-clicking to remove an item from the dock or a group, move it from a group to the dock, or undo/redo a dock edit. Release Ctrl once the menu opens. You can still edit items in Settings.
 - Press **Esc** during a dock item drag to cancel. Right-click the dock for **Undo Dock Item Change** or **Redo Dock Item Change** after adding, removing, reordering or grouping registrations. GoliDeck keeps up to 16 saved dock changes within an estimated 1 MiB shared budget. A new edit discards redo. Oversized changes, restarts or changing the item list elsewhere (including previews and fetched web titles) clear history. File copies, moves and recycling are never included.
-- **Items → Target → Check path** runs on demand without launching or changing anything. For a missing `.exe` under `%ProgramFiles%`, GoliDeck may show an **unverified** same-name entry under that root from machine-wide Windows App Paths. This is not proof of identity. The check does not inspect `.lnk` contents, resolve bare program names or check UNC or `shell:` targets. Check disconnected drives and the publisher first, then choose a replacement manually and review its arguments and working folder. To keep a trusted `.lnk` before deleting the original, copy it under the data directory and register the copy.
+- **Items → Target → Check path** runs on demand without launching or changing anything. For a missing `.exe` under `%ProgramFiles%`, GoliDeck may show an **unverified** same-name entry under that root from machine-wide Windows App Paths. This is not proof of identity. The check does not inspect `.lnk` contents, resolve bare program names or check UNC or `shell:` targets. Check disconnected drives and the publisher first, then choose a replacement manually and review its arguments and working folder.
 - Folder stacks keep the first 150 candidates in folder-first name order (9 for miniature previews). Entries marked offline or recall-on-access/open use a generic icon without reading the file. Enumerating a slow folder can still take time.
 - If notifications stop after a drive disconnects, reconnect and reopen the stack. GoliDeck retries the missing watch for that folder only, subject to the existing watch limit.
 - In **Icons → Item Labels**, choose **On hover** (default), **Always show**, or **Never show**. Existing settings are preserved. On horizontal docks, long always-visible names are shortened to fit the icon spacing.
@@ -82,6 +82,25 @@ Open the settings window from the dock's right-click menu ("Dock Settings") or b
 - If a shortcut cannot accept a drop or a stack's folder is unavailable, GoliDeck displays the reason when you drop the file.
 - Missing page titles are retried after 24 hours, even when the favicon is already cached. Automatic retries leave custom titles alone.
 - Page and icon downloads use a WinHTTP feature available since Windows 10 version 21H1. If the destination IP cannot be pinned, GoliDeck skips the download. You can still open saved URLs.
+
+### Automatic Shortcut Resolution
+
+Add a regular `.lnk` or web `.url` to the dock or a group. **Once the direct target is saved, check it in Items and test the launcher. You can then delete the desktop shortcut.** Keep the application, document or folder itself. Direct registrations do not inherit Windows link tracking.
+
+Choose a policy for new items in **General → Automatic Shortcut Resolution** (`shortcut_mode` under `[settings]`). First-run RocketDock migration uses Automatic; later imports use the selected policy and keep custom names and icons. Dynamic folder stacks are not converted.
+
+- **Automatic (Recommended)** `automatic`: store the destination, arguments, working folder, window state and elevation flag without copying ordinary shortcuts. For Installer links, special launch data or download protection, try a managed copy. If copying fails or the source is damaged or unavailable, keep the original reference. Check the method and reason in the item editor. **Do not delete a referenced original.**
+- **Resolve Shortcut Target** `resolve`: stop and explain if direct registration cannot preserve the launch behavior.
+- **Copy Shortcut** `copy`: save a local link under `shortcuts\` in the data folder. GoliDeck refuses to copy a `.lnk` that relies solely on a relative path because moving it could change its destination. A copy can still depend on intermediate links or an installed application.
+- **Reference Original Shortcut** `reference`: keep pointing to the source file.
+
+If the shortcut file itself is on a network share, GoliDeck skips inspection and copying. Automatic keeps the original reference. A local shortcut that points to a shared file or folder can still register its UNC destination directly.
+
+Dropped or picked filenames such as `%OS%.lnk` are literal. Typed paths still expand `%variables%`. Direct registration also supports recognized AppsFolder entries without arguments, selected Windows shell locations and numeric Steam game links. AppsFolder links with arguments are not converted because Explorer cannot pass those arguments on fallback.
+
+Existing registrations never change on upgrade. Use **Items → Resolve Shortcut Target** for one, or **General → Convert existing shortcuts** to review targets, arguments and failures, including group members. **Back up and convert** writes a `.bak` before changing eligible items. Keep previews, profiles and backups private: they can include sensitive arguments.
+
+Standalone icon images are saved under `icons\` when possible. EXE/DLL resource icons retain their path and index. Undo and recovery can still need managed files, so GoliDeck does not delete them automatically. Before manual cleanup, close both processes and back up the whole profile including history. Remove only copies no longer needed by any restore point.
 
 ### Settings Window
 
@@ -104,7 +123,7 @@ Both options require Windows 10 version 2004 or later and pause in Lightweight m
 
 ### Configuration & Portable Mode
 
-- **Standard mode:** Stored in `%APPDATA%\GoliDeck` (`config.toml`, `icons\`, `skins\`, `golideck.log`, `iconlib.toml`, and `cache\`)
+- **Standard mode:** Stored in `%APPDATA%\GoliDeck` (`config.toml`, `icons\`, `shortcuts\`, `skins\`, `golideck.log`, `iconlib.toml`, and `cache\`)
 - **Portable mode:** Place an empty file named `portable` next to `GoliDeck.exe` (pre-included in the Portable ZIP release) to store all configuration and caches in the executable's directory
 - Relative paths in item targets and icon paths resolve relative to this data directory
 - **General → Migration & Config Files → Back up saved settings** writes a numbered `.bak` or reuses the most recent identical backup. **Restore previous settings** offers a full configuration from automatic history. Existing bytes are backed up to `.bak` first. A change during confirmation cancels the restore.
@@ -128,7 +147,7 @@ Close the dock and Settings. Use only stable, private, trusted local directories
 .\scripts\transfer-profile.ps1 Restore D:\DeckBackup C:\RestoredDeck
 ```
 
-The script copies `config.toml`, optional `iconlib.toml`, and supported images and INI files in `icons` and `skins`. Use `-ConfigOnly` for just `config.toml`. Back up external assets, shortcuts and any required cache separately. Check the preview for omissions. A SHA-256 manifest checks integrity, not authorship, TOML semantics or image validity. No registration is launched or rewritten. Reparse/offline entries are rejected; limits are 8 levels, 4,096 visited entries, 64 MiB per file and 256 MiB total. Verify the new directory before switching profiles. Keep the original separately for rollback. For a portable setup, add the trusted application and `portable` marker separately.
+The script copies `config.toml`, optional `iconlib.toml`, managed copies in `shortcuts`, and supported images and INI files in `icons` and `skins`. Use `-ConfigOnly` for just `config.toml`. Back up external assets, referenced originals and any required cache separately. Check the preview for omissions. A SHA-256 manifest checks integrity, not authorship, TOML semantics or image validity. No registration is launched or rewritten. Reparse/offline entries are rejected; limits are 8 levels, 4,096 visited entries, 64 MiB per file and 256 MiB total. Verify the new directory before switching profiles. Keep the original separately for rollback. For a portable setup, add the trusted application and `portable` marker separately.
 
 ### Fullscreen Suppression
 

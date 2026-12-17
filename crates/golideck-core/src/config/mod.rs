@@ -228,6 +228,34 @@ impl Default for BehaviorConfig {
     }
 }
 
+/// Applies to new registrations only. Loading a configuration never resolves links.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ShortcutMode {
+    #[default]
+    Automatic,
+    Resolve,
+    Copy,
+    Reference,
+}
+
+impl ShortcutMode {
+    pub const ALL: [Self; 4] = [Self::Automatic, Self::Resolve, Self::Copy, Self::Reference];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => tr("Automatic (Recommended)", "自動判定（推奨）"),
+            Self::Resolve => tr("Resolve Shortcut Target", "リンク先を直接登録"),
+            Self::Copy => tr("Copy Shortcut", "ショートカットをコピーして登録"),
+            Self::Reference => tr("Reference Original Shortcut", "元のショートカットを参照"),
+        }
+    }
+
+    fn automatic(&self) -> bool {
+        *self == Self::Automatic
+    }
+}
+
 /// Settings of the settings window and application UI.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -237,6 +265,8 @@ pub struct WindowConfig {
     pub glass: bool,
     /// Display language (`auto` follows Windows UI language).
     pub language: LanguageMode,
+    #[serde(skip_serializing_if = "ShortcutMode::automatic")]
+    pub shortcut_mode: ShortcutMode,
 }
 
 impl Default for WindowConfig {
@@ -245,6 +275,7 @@ impl Default for WindowConfig {
             theme: ThemeMode::Auto,
             glass: true,
             language: LanguageMode::Auto,
+            shortcut_mode: ShortcutMode::Automatic,
         }
     }
 }
@@ -258,7 +289,7 @@ pub struct Config {
     pub glass: GlassConfig,
     pub effects: EffectsConfig,
     pub behavior: BehaviorConfig,
-    /// The settings window itself (the dock ignores this).
+    /// Application preferences shared with the settings window.
     pub settings: WindowConfig,
     /// Common look of the icons (items can override it).
     pub icon_style: IconStyle,
@@ -432,6 +463,19 @@ mod tests {
             ..IconStyle::default()
         };
         assert!(!opaque.wants_blur());
+    }
+
+    #[test]
+    fn old_shortcuts_are_not_converted_on_load() {
+        let mut cfg = Config::from_toml("[[items]]\ntarget = 'old.lnk'\n").unwrap();
+        assert_eq!(cfg.settings.shortcut_mode, ShortcutMode::Automatic);
+        assert_eq!(cfg.items, vec![Item::shortcut("", "old.lnk")]);
+        cfg.items[0].description = "メモ".into();
+        cfg.items[0].shortcut_note = "Copy".into();
+        for mode in ShortcutMode::ALL {
+            cfg.settings.shortcut_mode = mode;
+            assert_eq!(Config::from_toml(&toml::to_string_pretty(&cfg).unwrap()).unwrap(), cfg);
+        }
     }
 
     #[test]

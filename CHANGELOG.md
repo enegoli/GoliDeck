@@ -1,5 +1,10 @@
 # GoliDeck
 
+## 未リリース / Unreleased
+
+- **ショートカットの自動解決**：通常の `.lnk` と Web の `.url` はリンク先と起動条件を直接登録します。特殊なリンクは管理コピーまたは元参照を使います。「全般」で方式の選択と、プレビュー・バックアップ付きの一括変換ができます。既存の登録は自動変更しません。
+- **Automatic Shortcut Resolution** saves regular `.lnk` destinations and launch options and converts web `.url` files to page items. Special links use managed copies or original references. Choose the policy in General, resolve one item, or preview and back up a batch conversion. Existing items are unchanged on upgrade.
+
 ## v0.1.7
 
 - 「アイテム」→「見た目」でアイコン画像と背景を別々に設定できるようになりました。画像の色だけ変えて背景を共通にしたり、背景だけを変えたりできます。

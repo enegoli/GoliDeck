@@ -146,6 +146,7 @@ pub struct Dock {
     pub(crate) cfg: Config,
     pub(crate) config_file: ConfigFile,
     pub(crate) item_revision: u64,
+    pub(super) registration: Option<super::input::PendingRegistration>,
     pub(super) item_history: ItemHistory,
     pub(crate) gfx: Gfx,
     pub(crate) loader: ImageLoader,
@@ -255,6 +256,7 @@ impl Dock {
             cfg,
             config_file,
             item_revision: 0,
+            registration: None,
             item_history: ItemHistory::default(),
             gfx,
             loader,
@@ -865,7 +867,6 @@ impl Dock {
     /// Only a successful, user-initiated list change creates an Undo or Redo.
     /// A preview, reload or automatic title update invalidates obsolete indices.
     pub(super) fn commit_config(&mut self, edit: Config, change: ItemChange) -> bool {
-        static WARNING_OPEN: AtomicBool = AtomicBool::new(false);
         let message = match self.config_file.save_with_item_status(&self.cfg, &edit) {
             Ok((saved, wrote_items)) => {
                 self.install_config(saved, change.saved(wrote_items));
@@ -891,9 +892,15 @@ impl Dock {
             }
         };
         self.instant_change = false;
+        Self::warn(message.into());
+        false
+    }
+
+    pub(super) fn warn(message: String) {
+        static WARNING_OPEN: AtomicBool = AtomicBool::new(false);
         // Background updates can also save. Avoid a nested message loop in the window procedure.
         if WARNING_OPEN.swap(true, Ordering::Relaxed) {
-            return false;
+            return;
         }
         let warning = std::thread::Builder::new().spawn(move || {
             rfd::MessageDialog::new()
@@ -906,6 +913,5 @@ impl Dock {
         if warning.is_err() {
             WARNING_OPEN.store(false, Ordering::Relaxed);
         }
-        false
     }
 }

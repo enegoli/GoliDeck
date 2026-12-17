@@ -146,7 +146,7 @@ pub fn load_or_create_config(file: &mut ConfigFile) -> Config {
         }
         Ok(None) => {
             let cfg = if crate::rdimport::available() {
-                match crate::rdimport::import() {
+                match crate::rdimport::import(Default::default()) {
                     Ok((c, r)) => {
                         crate::util::log(&format!(
                             "imported RocketDock settings: {} items, {} skins, {} docklets skipped",
@@ -490,12 +490,8 @@ pub(crate) fn run_action(hwnd: HWND, action: Option<Action>) {
             let _ = DestroyWindow(hwnd);
         },
         Action::PickFiles(pos) => {
-            let files = modal(hwnd, || {
-                rfd::FileDialog::new()
-                    .set_title(crate::i18n::tr("Add files to dock", "ドックに追加するファイル"))
-                    .pick_files()
-            });
-            if let Some(files) = files {
+            let files = modal(hwnd, || crate::shortcuts::pick_files(true));
+            if !files.is_empty() {
                 let paths: Vec<String> = files
                     .iter()
                     .map(|p| p.to_string_lossy().to_string())
@@ -584,6 +580,9 @@ impl Dock {
             WM_TIMER => {
                 match wp.0 {
                     TIMER_POLL => {
+                        if self.registration.is_some() {
+                            self.finish_registration();
+                        }
                         // Avoid an extra frame between animation ticks. Modal loops
                         // still need the poll as a fallback if the ticker is unavailable.
                         let scheduled = !self.modal_open && self.wants_frame();

@@ -65,12 +65,16 @@ function Assert-Files([string]$Directory, [string[]]$Names) {
 $null = New-Item -ItemType Directory -Path $root
 try {
     $image = "icons\group [x]\$([char]0x732B).PNG"
+    $link = 'shortcuts\import-123456789abcdef0-0.lnk'
     $files = @('config.toml', 'iconlib.toml', $image, 'icons\test.ico', 'icons\art.svg',
+               $link, 'shortcuts\import-abcdef1234567890-63.url',
                'skins\Blue\background.ini', 'skins\Blue\tile.bmp')
     foreach ($file in $files) { Write-Fixture "$src\$file" }
+    Set-Content -LiteralPath "$src\$link" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
     $original = "# legacy`r`ncustom = 1`r`n"
     Write-Fixture $config $original
     foreach ($file in 'config.toml.previous', 'config.toml.pending', 'config.toml.bak', 'config.toml.bad',
+             'shortcuts\original.lnk', 'shortcuts\import-123456789abcdef0-64.url', 'icons\other.url',
              'cache\site.png', 'portable', 'GoliDeck.exe', 'golideck.log', 'icons\bad.exe', 'icons\bad.png.tmp',
              'icons\cache\discard.png', 'skins\Blue\desktop.ini', 'skins\Blue\readme.txt') {
         Write-Fixture "$src\$file"
@@ -85,6 +89,10 @@ try {
     Assert-True (![IO.Directory]::Exists($out)) 'Restore preview wrote files.'
     & $tool Restore $backup $out -Apply
     Assert-Files $out $files
+    Assert-True ((Get-Content -Raw -LiteralPath "$out\$link" -Stream Zone.Identifier) -match 'ZoneId=3') 'Zone was lost.'
+    Set-Content -LiteralPath "$backup\$link" -Stream Zone.Identifier -Value 'changed'
+    Assert-Rejected { & $tool Restore $backup $new -Apply } 'manifest'
+    Set-Content -LiteralPath "$backup\$link" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
     & $tool Backup $src "$root\minimal" -ConfigOnly -Apply
     & $tool Restore "$root\minimal" "$root\plain" -Apply
     Assert-Files "$root\plain" @('config.toml')

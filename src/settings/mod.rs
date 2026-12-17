@@ -13,6 +13,7 @@ mod items;
 mod pages;
 #[cfg(debug_assertions)]
 mod script;
+mod shortcut_jobs;
 mod thumbs;
 mod ui;
 
@@ -145,6 +146,8 @@ pub(crate) struct SettingsApp {
     autostart: bool,
     rocketdock_autostart: bool,
     status: Option<(String, Instant)>,
+    shortcut_job: Option<shortcut_jobs::ShortcutJob>,
+    target_edit: Option<items::TargetEdit>,
     target_check: Option<(String, JoinHandle<PathCheck>)>,
     path_hint: Option<(String, String)>,
     confirm: Option<Confirm>,
@@ -233,6 +236,8 @@ impl SettingsApp {
             autostart: crate::autostart::is_enabled(),
             rocketdock_autostart: crate::autostart::rocketdock_registered(),
             status: None,
+            shortcut_job: None,
+            target_edit: None,
             target_check: None,
             path_hint: None,
             confirm: None,
@@ -327,6 +332,17 @@ impl SettingsApp {
         }
         if self.cfg.items != cfg.items {
             self.path_hint = None;
+            // An explicit reload can replace the list even during a draft.
+            // Never reuse its old group/slot index for the replacement list.
+            let had_input = self.draft.is_some() || self.target_edit.is_some();
+            self.draft = None;
+            self.target_edit = None;
+            if had_input {
+                self.set_status(crate::i18n::tr(
+                    "Item list replaced. Please choose the destination and enter the item again.",
+                    "一覧が置き換わりました。追加先を確認し、アイテムを再入力してください。",
+                ));
+            }
             self.selected = self.selected.filter(|&i| i < cfg.items.len()).or_else(|| cfg.items.len().checked_sub(1));
             self.selected_child = None;
             self.icon_picker = None;
@@ -337,7 +353,16 @@ impl SettingsApp {
 
     fn save_pending(&mut self) -> Result<(), SaveError> {
         let edit = self.cfg.clone().sanitized();
-        let saved = self.config_file.save(&self.saved.clone().sanitized(), &edit)?;
+        let base = self.saved.clone().sanitized();
+        let saved = if self.draft.is_some() || self.target_edit.is_some() {
+            let mut saved = self.config_file.save_with_pinned_items(&base, &edit)?;
+            // The writer verified the sanitized list. A merge of unrelated
+            // sections must not replace partially edited fields in the UI.
+            saved.items.clone_from(&self.cfg.items);
+            saved
+        } else {
+            self.config_file.save(&base, &edit)?
+        };
         if saved == edit {
             // Keep partially edited fields (e.g. a stack with no folder yet) intact.
             self.mark_saved();
@@ -406,11 +431,17 @@ impl SettingsApp {
             self.changed_at = None;
             self.last_file_check = Instant::now();
             self.dock_running = !self.isolated && crate::ipc::dock_running();
-            if let Ok(Some(c)) = self.config_file.load(true) {
+            // A draft or buffered path still refers to the positions the user
+            // saw. Let save_pending merge/check disk changes when it commits.
+            if self.target_edit.is_none() && self.draft.is_none()
+                && let Ok(Some(c)) = self.config_file.load(true)
+            {
                 self.accept_file(c);
             }
             self.refresh_skins(false);
-            if let Some((kind, pos)) = take_request() {
+            if self.shortcut_job.is_none() && self.draft.is_none() && self.target_edit.is_none()
+                && let Some((kind, pos)) = take_request()
+            {
                 self.start_new(kind, pos);
             }
         }
@@ -544,6 +575,7 @@ impl SettingsApp {
         }
         ui.horizontal(|ui| {
             let msg = match &self.status {
+                _ if !self.config_file.blocked() && ui.input(|i| !i.raw.hovered_files.is_empty()) => self.file_drop_hint().into(),
                 Some((s, t)) if t.elapsed() < Duration::from_secs(8) => s.clone(),
                 _ if self.config_file.blocked() => return,
                 _ => crate::i18n::tr(
@@ -699,40 +731,11 @@ impl SettingsApp {
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                Confirm::Import => match crate::rdimport::import() {
-                    Ok((mut c, r)) => {
-                        c.settings.language = self.cfg.settings.language;
-                        // Commit before changing the live preview or the autosave candidate.
-                        let Some(original) = self.replacement.take() else { return };
-                        if let Err(e) = self.config_file.replace_confirmed(&c, &original) {
-                            self.set_status(format!("{}: {e}", crate::i18n::tr(
-                                "Backup or save failed. Import cancelled",
-                                "退避または保存に失敗したため、取り込みを中止しました",
-                            )));
-                            self.confirm = None;
-                            return;
-                        }
-                        self.cfg = c;
-                        self.mark_saved();
-                        self.refresh_skins(true);
-                        self.thumbs.clear();
-                        self.selected = if self.cfg.items.is_empty() { None } else { Some(0) };
-                        let mut msg = if crate::i18n::is_ja() {
-                            format!("{} 個のアイテムと {} 個のスキンを取り込みました。", r.items, r.skins)
-                        } else {
-                            format!("Imported {} item(s) and {} skin(s).", r.items, r.skins)
-                        };
-                        if r.skipped_docklets > 0 {
-                            if crate::i18n::is_ja() {
-                                msg.push_str(&format!("（ドックレット {} 個は対象外）", r.skipped_docklets));
-                            } else {
-                                msg.push_str(&format!(" ({} docklet(s) skipped)", r.skipped_docklets));
-                            }
-                        }
-                        self.set_status(msg);
+                Confirm::Import => {
+                    if let Some(original) = self.replacement.take() {
+                        self.start_import(original);
                     }
-                    Err(e) => self.set_status(e),
-                },
+                }
                 Confirm::ResetAll => {
                     let theme = self.cfg.settings.theme;
                     let lang = self.cfg.settings.language;
@@ -798,6 +801,7 @@ impl eframe::App for SettingsApp {
         let ctx = ui.ctx().clone();
         self.update_language(&ctx);
         self.update_theme(&ctx);
+        self.finish_target_edit(&ctx);
         self.sync(&ctx);
 
         #[cfg(debug_assertions)]
@@ -868,6 +872,8 @@ impl eframe::App for SettingsApp {
             }).state.clamped_offset().y
         }).inner;
         self.drag_ghost(&ctx);
+        self.settings_file_drop(&ctx);
+        self.shortcut_dialog(&ctx);
         self.draft_dialog(&ctx);
         self.icon_picker_dialog(&ctx);
         self.app_picker_dialog(&ctx);
@@ -1003,6 +1009,7 @@ pub fn run(item: Option<usize>, new: Option<(ItemKind, usize)>, page: Option<&st
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title.clone())
+        .with_drag_and_drop(true)
         .with_inner_size([1140.0, 760.0])
         .with_min_inner_size([720.0, 520.0])
         // No eframe icon: the window gets the exe's own icon below.

@@ -32,7 +32,7 @@ const GENERIC_PROGRAM: &str = r"%SystemRoot%\System32\imageres.dll?-15";
 /// Fallback picture of a web page: a globe.
 const GLOBE_ICON: &str = r"%SystemRoot%\System32\shell32.dll?13";
 
-const IMAGE_EXTS: [&str; 8] = ["png", "ico", "jpg", "jpeg", "bmp", "gif", "tif", "tiff"];
+pub(crate) const IMAGE_EXTS: [&str; 8] = ["png", "ico", "jpg", "jpeg", "bmp", "gif", "tif", "tiff"];
 
 fn err(msg: &str) -> windows::core::Error {
     windows::core::Error::new(windows::core::HRESULT(-2147467259), msg)
@@ -64,6 +64,15 @@ impl ImageLoader {
             ItemKind::Quit => vec!["%SystemRoot%\\System32\\shell32.dll?27".into()],
             ItemKind::Separator | ItemKind::ScrollBoundary => Vec::new(),
             ItemKind::Shortcut if item.web_url().is_some() => Self::web_specs(item),
+            ItemKind::Shortcut if item.literal_target => {
+                vec![format!("shell-literal:{target}"), GENERIC_FILE.into()]
+            }
+            // Plain specs resolve relative to the data directory before the
+            // shell sees them. A shell: spec would use the process directory.
+            ItemKind::Shortcut if target.strip_prefix("shortcuts\\").is_some_and(|name| {
+                (name.ends_with(".lnk") || name.ends_with(".url"))
+                    && golideck_core::security::path::is_safe_single_name(name)
+            }) => vec![target.into(), GENERIC_FILE.into()],
             ItemKind::Shortcut if !target.is_empty() => {
                 vec![format!("shell:{target}"), GENERIC_FILE.into()]
             }
@@ -160,6 +169,9 @@ impl ImageLoader {
     /// * anything else           – icon of that file via the shell
     pub fn load_spec(&self, spec: &str, px: u32) -> Result<IWICBitmapSource> {
         let spec = spec.trim();
+        if let Some(name) = spec.strip_prefix("shell-literal:") {
+            return self.load_shell(name, px);
+        }
         if crate::resolve::is_apps_folder(spec) {
             let name = crate::util::expand_env(spec);
             return self.load_shell(&name, px);
@@ -276,11 +288,17 @@ impl ImageLoader {
     }
 
     pub fn load_shell(&self, parsing_name: &str, px: u32) -> Result<IWICBitmapSource> {
+        if crate::shortcuts::remote_path(parsing_name) {
+            return Err(err("remote shell icon"));
+        }
         let canonical = crate::resolve::apps_folder_target(parsing_name);
         let parsing_name = canonical.as_deref().unwrap_or(parsing_name);
         // A .lnk shortcut: the icon it sets (or its target's), at full resolution.
         if parsing_name.to_ascii_lowercase().ends_with(".lnk")
             && let Some((path, index)) = crate::resolve::shortcut_icon(parsing_name) {
+                if crate::shortcuts::remote_path(&path) {
+                    return Err(err("remote shortcut icon"));
+                }
                 let src = match index {
                     Some(i) if !path.to_ascii_lowercase().ends_with(".lnk") => self.load_resource_icon(&path, i, px.max(64)),
                     _ if !path.to_ascii_lowercase().ends_with(".lnk") => self.load_shell(&path, px),
