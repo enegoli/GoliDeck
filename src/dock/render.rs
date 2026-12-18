@@ -2,6 +2,7 @@
 //!
 //! Static highlights and glyphs are cached; live glass samples the scene beneath them.
 
+pub(super) mod indicator;
 mod lens;
 
 use std::rc::Rc;
@@ -14,9 +15,12 @@ use windows_numerics::Matrix3x2;
 use super::gfx::{Bitmap, Canvas, Mask, Ramp, RectF, rectf};
 use super::glass::{BlurRegion, BlurShape};
 use super::layout::Slot;
-use lens::IconPose;
 use super::{Bmp, Dock, DropAt, ScrollDir, SlotRef, ease, shapes};
-use crate::config::{BlurMode, ClickEffect, DockBackground, Edge, IconShape, IconStyle, ItemKind, LabelMode, ShowEffect, ZoomEffect, parse_color, try_parse_color};
+use crate::config::{
+    BlurMode, ClickEffect, DockBackground, Edge, IconShape, IconStyle, ItemKind, LabelMode,
+    ShowEffect, ZoomEffect, parse_color, try_parse_color,
+};
+use lens::IconPose;
 
 fn separator_width(image_width: f32, dpi_scale: f32, slot: &Slot) -> f32 {
     // Keep the moving slot center, but cap even wide skins at the unzoomed slot width.
@@ -32,7 +36,10 @@ fn plate_blur_region(style: &IconStyle, left: f32, top: f32, size: f32) -> Optio
     let (half, shape) = match style.shape {
         IconShape::None => return None,
         IconShape::Square => (h, BlurShape::Rounded(h * 0.04)),
-        IconShape::Rounded => (h, BlurShape::Rounded(h * 2.0 * (style.corner as f32 / 100.0).min(0.5))),
+        IconShape::Rounded => (
+            h,
+            BlurShape::Rounded(h * 2.0 * (style.corner as f32 / 100.0).min(0.5)),
+        ),
         IconShape::Squircle => (h, BlurShape::Rounded(h * 0.44)),
         IconShape::Circle => (h, BlurShape::Ellipse),
         // The circle inside the hexagon (it touches all six sides).
@@ -40,13 +47,20 @@ fn plate_blur_region(style: &IconStyle, left: f32, top: f32, size: f32) -> Optio
         IconShape::Diamond => (h, BlurShape::Diamond(h * 0.1)),
     };
     let half = half - 0.75;
-    (half > 1.0).then_some(BlurRegion { left: cx - half, top: cy - half, right: cx + half, bottom: cy + half, shape })
+    (half > 1.0).then_some(BlurRegion {
+        left: cx - half,
+        top: cy - half,
+        right: cx + half,
+        bottom: cy + half,
+        shape,
+    })
 }
 
 /// Picture of an item to draw in a slot.
 enum Pic<'a> {
     Item(usize),
     Ghost(&'a super::IconRes, bool),
+    Minimized,
 }
 
 impl Dock {
@@ -55,9 +69,30 @@ impl Dock {
         let t = self.geom.thick;
         match self.geom.edge {
             Edge::Bottom => Matrix3x2::identity(),
-            Edge::Top => Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: -1.0, m31: 0.0, m32: t },
-            Edge::Left => Matrix3x2 { m11: 0.0, m12: 1.0, m21: -1.0, m22: 0.0, m31: t, m32: 0.0 },
-            Edge::Right => Matrix3x2 { m11: 0.0, m12: 1.0, m21: 1.0, m22: 0.0, m31: 0.0, m32: 0.0 },
+            Edge::Top => Matrix3x2 {
+                m11: 1.0,
+                m12: 0.0,
+                m21: 0.0,
+                m22: -1.0,
+                m31: 0.0,
+                m32: t,
+            },
+            Edge::Left => Matrix3x2 {
+                m11: 0.0,
+                m12: 1.0,
+                m21: -1.0,
+                m22: 0.0,
+                m31: t,
+                m32: 0.0,
+            },
+            Edge::Right => Matrix3x2 {
+                m11: 0.0,
+                m12: 1.0,
+                m21: 1.0,
+                m22: 0.0,
+                m31: 0.0,
+                m32: 0.0,
+            },
         }
     }
 
@@ -77,9 +112,19 @@ impl Dock {
         let a0 = (a0.floor() as i32).clamp(0, g.along_len as i32);
         let a1 = (a1.ceil() as i32).clamp(0, g.along_len as i32);
         if g.edge.is_horizontal() {
-            RECT { left: a0, top: 0, right: a1, bottom: g.h }
+            RECT {
+                left: a0,
+                top: 0,
+                right: a1,
+                bottom: g.h,
+            }
         } else {
-            RECT { left: 0, top: a0, right: g.w, bottom: a1 }
+            RECT {
+                left: 0,
+                top: a0,
+                right: g.w,
+                bottom: a1,
+            }
         }
     }
 
@@ -87,7 +132,9 @@ impl Dock {
         if self.skin_bmps.is_some() {
             return;
         }
-        let mk = |img: &windows::Win32::Graphics::Imaging::IWICBitmap| Bitmap::from_wic(img).map(Rc::new);
+        let mk = |img: &windows::Win32::Graphics::Imaging::IWICBitmap| {
+            Bitmap::from_wic(img).map(Rc::new)
+        };
         let bg = self.skin.background.as_ref().and_then(|b| mk(&b.image));
         let sep = self.skin.separator.as_ref().and_then(|s| mk(&s.image));
         self.skin_bmps = Some((bg, sep));
@@ -115,11 +162,16 @@ impl Dock {
 
     /// True when theme light/dark colors apply to separators, highlights and popups.
     pub(crate) fn uses_theme_colors(&self) -> bool {
-        matches!(self.effective_background(), DockBackground::Glass | DockBackground::None)
+        matches!(
+            self.effective_background(),
+            DockBackground::Glass | DockBackground::None
+        )
     }
 
     fn glass_radius(&self) -> f32 {
-        (self.cfg.glass.corner_radius as f32 * self.geom.scale).min(self.geom.bg_thick * 0.5).max(0.0)
+        (self.cfg.glass.corner_radius as f32 * self.geom.scale)
+            .min(self.geom.bg_thick * 0.5)
+            .max(0.0)
     }
 
     /// Builds the glass background and the glow bitmaps when their look changed.
@@ -129,23 +181,41 @@ impl Dock {
             let gc = &self.cfg.glass;
             let radius = self.glass_radius();
             let thick = g.bg_thick.round().max(2.0) as u32;
-            let key = format!("{:?}|{}|{}|{}|{}|{:?}", gc, self.dark, thick, radius, g.scale, g.edge);
-            if self.glass_bmp.as_ref().map(|(k, _, _)| *k != key).unwrap_or(true) {
+            let key = format!(
+                "{:?}|{}|{}|{}|{}|{:?}",
+                gc, self.dark, thick, radius, g.scale, g.edge
+            );
+            if self
+                .glass_bmp
+                .as_ref()
+                .map(|(k, _, _)| *k != key)
+                .unwrap_or(true)
+            {
                 let custom = try_parse_color(&gc.tint_color);
-                let default_tint = if self.dark { [28, 34, 48] } else { [242, 247, 255] };
+                let default_tint = if self.dark {
+                    [28, 34, 48]
+                } else {
+                    [242, 247, 255]
+                };
                 let look = shapes::GlassLook {
                     tint: custom.unwrap_or(default_tint),
                     custom_tint: custom.is_some(),
                     tint_alpha: gc.tint_opacity as f32 / 100.0,
                     highlight: gc.highlight as f32 / 100.0,
                     border: gc.border_opacity as f32 / 100.0,
-                    shadow: if self.cfg.effects.lightweight { 0.0 } else { gc.shadow as f32 / 100.0 },
+                    shadow: if self.cfg.effects.lightweight {
+                        0.0
+                    } else {
+                        gc.shadow as f32 / 100.0
+                    },
                     dark: self.dark,
                 };
                 let pad = (12.0 * g.scale).ceil();
                 // Wide middle strip so horizontal liquid-glass tone shifts stretch smoothly across the dock.
                 let len = (radius.ceil() as u32) * 2 + 128;
-                let bmp = shapes::glass_background_for_edge(&look, len, thick, radius, pad as u32, g.scale, g.edge);
+                let bmp = shapes::glass_background_for_edge(
+                    &look, len, thick, radius, pad as u32, g.scale, g.edge,
+                );
                 self.glass_bmp = Some((key, Rc::new(bmp), pad));
             }
         }
@@ -154,7 +224,12 @@ impl Dock {
             let rgb = try_parse_color(&fx.glow_color).unwrap_or([160, 210, 255]);
             let px = (g.zoom_size * 2.0).round().clamp(16.0, 512.0) as u32;
             let key = format!("{rgb:?}|{px}");
-            if self.glow_bmp.as_ref().map(|(k, _)| *k != key).unwrap_or(true) {
+            if self
+                .glow_bmp
+                .as_ref()
+                .map(|(k, _)| *k != key)
+                .unwrap_or(true)
+            {
                 self.glow_bmp = Some((key, Rc::new(shapes::glow(rgb, 1.0, px))));
             }
         }
@@ -168,7 +243,8 @@ impl Dock {
         if dw <= 0.0 || dh <= 0.0 {
             return;
         }
-        let (mut ml, mut mt, mut mr, mut mb) = (m[0] * scale, m[1] * scale, m[2] * scale, m[3] * scale);
+        let (mut ml, mut mt, mut mr, mut mb) =
+            (m[0] * scale, m[1] * scale, m[2] * scale, m[3] * scale);
         if ml + mr > dw {
             let k = dw / (ml + mr);
             ml *= k;
@@ -211,7 +287,11 @@ impl Dock {
             g.label_max_w
         };
         unsafe {
-            let layout = self.gfx.dwrite.CreateTextLayout(&text, fmt, max_w, 1000.0).ok()?;
+            let layout = self
+                .gfx
+                .dwrite
+                .CreateTextLayout(&text, fmt, max_w, 1000.0)
+                .ok()?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m).ok()?;
             let mask = Rc::new(self.gfx.rasterize(&layout)?);
@@ -247,16 +327,31 @@ impl Dock {
                 let phase = t - c;
                 // Each bounce a little lower than the one before.
                 let height = size * 0.5 * s * 0.72f32.powf(c);
-                ((std::f32::consts::PI * phase).sin() * height, 1.0, 0.0, None)
+                (
+                    (std::f32::consts::PI * phase).sin() * height,
+                    1.0,
+                    0.0,
+                    None,
+                )
             }
             ClickEffect::Pulse => (0.0, 1.0, 0.0, Some(t.clamp(0.0, 1.0))),
             ClickEffect::Zoom => {
                 let t = t.clamp(0.0, 1.0);
-                (0.0, 1.0 + 0.4 * s * (std::f32::consts::PI * t).sin(), 0.0, None)
+                (
+                    0.0,
+                    1.0 + 0.4 * s * (std::f32::consts::PI * t).sin(),
+                    0.0,
+                    None,
+                )
             }
             ClickEffect::Flash => {
                 let t = t.clamp(0.0, 1.0);
-                (0.0, 1.0 + 0.06 * s * (std::f32::consts::PI * t).sin(), (1.0 - t).powi(2) * s.min(1.5), None)
+                (
+                    0.0,
+                    1.0 + 0.06 * s * (std::f32::consts::PI * t).sin(),
+                    (1.0 - t).powi(2) * s.min(1.5),
+                    None,
+                )
             }
             ClickEffect::None => (0.0, 1.0, 0.0, None),
         }
@@ -273,26 +368,78 @@ impl Dock {
             Edge::Bottom => {
                 let y = h - base;
                 (
-                    Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: -1.0, m31: 0.0, m32: 2.0 * y },
-                    Ramp { along_y: true, from: y, to: y + reflect_len, a0, a1: 0.0 },
+                    Matrix3x2 {
+                        m11: 1.0,
+                        m12: 0.0,
+                        m21: 0.0,
+                        m22: -1.0,
+                        m31: 0.0,
+                        m32: 2.0 * y,
+                    },
+                    Ramp {
+                        along_y: true,
+                        from: y,
+                        to: y + reflect_len,
+                        a0,
+                        a1: 0.0,
+                    },
                     reflect_len,
                 )
             }
             Edge::Top => (
-                Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: -1.0, m31: 0.0, m32: 2.0 * base },
-                Ramp { along_y: true, from: base, to: base - reflect_len, a0, a1: 0.0 },
+                Matrix3x2 {
+                    m11: 1.0,
+                    m12: 0.0,
+                    m21: 0.0,
+                    m22: -1.0,
+                    m31: 0.0,
+                    m32: 2.0 * base,
+                },
+                Ramp {
+                    along_y: true,
+                    from: base,
+                    to: base - reflect_len,
+                    a0,
+                    a1: 0.0,
+                },
                 reflect_len,
             ),
             Edge::Left => (
-                Matrix3x2 { m11: -1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: 2.0 * base, m32: 0.0 },
-                Ramp { along_y: false, from: base, to: base - reflect_len, a0, a1: 0.0 },
+                Matrix3x2 {
+                    m11: -1.0,
+                    m12: 0.0,
+                    m21: 0.0,
+                    m22: 1.0,
+                    m31: 2.0 * base,
+                    m32: 0.0,
+                },
+                Ramp {
+                    along_y: false,
+                    from: base,
+                    to: base - reflect_len,
+                    a0,
+                    a1: 0.0,
+                },
                 reflect_len,
             ),
             Edge::Right => {
                 let x = w - base;
                 (
-                    Matrix3x2 { m11: -1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: 2.0 * x, m32: 0.0 },
-                    Ramp { along_y: false, from: x, to: x + reflect_len, a0, a1: 0.0 },
+                    Matrix3x2 {
+                        m11: -1.0,
+                        m12: 0.0,
+                        m21: 0.0,
+                        m22: 1.0,
+                        m31: 2.0 * x,
+                        m32: 0.0,
+                    },
+                    Ramp {
+                        along_y: false,
+                        from: x,
+                        to: x + reflect_len,
+                        a0,
+                        a1: 0.0,
+                    },
                     reflect_len,
                 )
             }
@@ -303,6 +450,7 @@ impl Dock {
         self.layout = self.compute_layout();
         self.ensure_skin_bitmaps();
         self.ensure_effect_bitmaps();
+        self.ensure_minimized_icon();
         let lay = self.layout.clone();
         let g = self.geom;
         let now = Instant::now();
@@ -310,9 +458,17 @@ impl Dock {
         let fx = self.cfg.effects.clone();
         let reveal = ease(self.reveal);
         // "Zoom" transition: icons grow out of the screen edge.
-        let show_scale = if fx.show_effect == ShowEffect::Zoom { 0.5 + 0.5 * reveal } else { 1.0 };
+        let show_scale = if fx.show_effect == ShowEffect::Zoom {
+            0.5 + 0.5 * reveal
+        } else {
+            1.0
+        };
 
-        let hovered_slot = if self.hovering { lay.hit(self.mouse_along) } else { None };
+        let hovered_slot = if self.hovering {
+            lay.hit(self.mouse_along)
+        } else {
+            None
+        };
         let hover_amount = if self.cfg.icons.zoom_effect == ZoomEffect::None || peak <= 0.0 {
             if self.hovering { 1.0 } else { 0.0 }
         } else {
@@ -338,7 +494,11 @@ impl Dock {
                 a1 = a1.max(slot.end());
             }
         }
-        let glow_reach = if fx.glow_on() || self.cfg.behavior.click_effect == ClickEffect::Flash { g.zoom_size * 0.6 } else { 0.0 };
+        let glow_reach = if fx.glow_on() || self.cfg.behavior.click_effect == ClickEffect::Flash {
+            g.zoom_size * 0.6
+        } else {
+            0.0
+        };
         a0 -= 2.0 + glow_reach;
         a1 += 2.0 + glow_reach;
         if self.uses_glass() {
@@ -348,7 +508,11 @@ impl Dock {
         }
         if let Some(si) = hover_label {
             let c = lay.slots[si].center();
-            let half = if g.edge.is_horizontal() { g.label_max_w * 0.5 + 8.0 } else { g.label_h };
+            let half = if g.edge.is_horizontal() {
+                g.label_max_w * 0.5 + 8.0
+            } else {
+                g.label_h
+            };
             a0 = a0.min(c - half);
             a1 = a1.max(c + half);
         }
@@ -368,7 +532,12 @@ impl Dock {
         let alpha = self.window_alpha();
         let full = self.full_present || alpha != self.last_alpha;
         if full {
-            dirty = RECT { left: 0, top: 0, right: g.w, bottom: g.h };
+            dirty = RECT {
+                left: 0,
+                top: 0,
+                right: g.w,
+                bottom: g.h,
+            };
         }
 
         let mut surf = std::mem::replace(&mut self.gfx.surf, super::gfx::Surface::detached());
@@ -388,7 +557,12 @@ impl Dock {
             let bg_mode = self.effective_background();
             let bg_opacity = self.cfg.style.skin_opacity as f32 / 100.0;
             if !self.offscreen {
-                let dst = self.local_rectf(lay.bg_a0.round(), lay.bg_a1.round(), lay.c0.round(), (lay.c0 + g.bg_thick).round());
+                let dst = self.local_rectf(
+                    lay.bg_a0.round(),
+                    lay.bg_a1.round(),
+                    lay.c0.round(),
+                    (lay.c0 + g.bg_thick).round(),
+                );
                 let capture = self.live_capture(dst, &lay, now);
                 if let Some(image) = self.live_glass.prepare(self.hwnd, capture) {
                     cv.draw_bitmap(image, &dst, bg_opacity, None);
@@ -399,18 +573,29 @@ impl Dock {
             match bg_mode {
                 DockBackground::None => {}
                 DockBackground::Skin => {
-                    if let (Some(ns), Some(bmp)) = (&self.skin.background, self.skin_bmps.as_ref().and_then(|b| b.0.as_ref())) {
+                    if let (Some(ns), Some(bmp)) = (
+                        &self.skin.background,
+                        self.skin_bmps.as_ref().and_then(|b| b.0.as_ref()),
+                    ) {
                         Self::draw_nine(&mut cv, bmp, ns.margins, bg, g.scale, bg_opacity);
                     }
                 }
                 DockBackground::Glass => {
                     if let Some((_, bmp, pad)) = &self.glass_bmp {
-                        let side = (pad + self.glass_radius().ceil() + 2.0).min((bmp.width as f32 - 2.0) * 0.5);
+                        let side = (pad + self.glass_radius().ceil() + 2.0)
+                            .min((bmp.width as f32 - 2.0) * 0.5);
                         let d = rectf(bg.left - pad, bg.top - pad, bg.right + pad, bg.bottom + pad);
                         Self::draw_nine(&mut cv, bmp, [side, 0.0, side, 0.0], d, 1.0, bg_opacity);
                         if !fx.lightweight && hover_amount > 0.0 {
                             let light = self.cfg.glass.highlight as f32 / 100.0;
-                            shapes::glass_glint(&mut cv, bg, self.glass_radius(), self.mouse_along, g.scale, light * bg_opacity * hover_amount);
+                            shapes::glass_glint(
+                                &mut cv,
+                                bg,
+                                self.glass_radius(),
+                                self.mouse_along,
+                                g.scale,
+                                light * bg_opacity * hover_amount,
+                            );
                         }
                     } else {
                         let r = 10.0 * g.scale;
@@ -421,15 +606,29 @@ impl Dock {
             }
 
             // Clip region for the scrollable section only (fixed prefix/suffix are never clipped).
-            let clip = lay.clip.map(|(c0, c1)| self.local_rectf(c0, c1, -g.thick, g.thick * 2.0));
+            let clip = lay
+                .clip
+                .map(|(c0, c1)| self.local_rectf(c0, c1, -g.thick, g.thick * 2.0));
             cv.set_transform(Matrix3x2::identity());
 
             // Separators and scroll boundaries (in skin space), fixed first then clipped scrollable.
             let sep_half = (g.size + (g.out[1] + g.out[3]) * 0.5) * 0.5;
             let sep_center = lay.base + g.size * 0.5;
-            let sep_rgb = if self.uses_theme_colors() && !self.dark { [0, 0, 0] } else { [255, 255, 255] };
-            let sep_alpha = if bg_mode == DockBackground::None { 0.45 } else { 0.35 * bg_opacity };
-            let bound_rgb = if self.uses_theme_colors() && !self.dark { [40, 120, 245] } else { [110, 175, 255] };
+            let sep_rgb = if self.uses_theme_colors() && !self.dark {
+                [0, 0, 0]
+            } else {
+                [255, 255, 255]
+            };
+            let sep_alpha = if bg_mode == DockBackground::None {
+                0.45
+            } else {
+                0.35 * bg_opacity
+            };
+            let bound_rgb = if self.uses_theme_colors() && !self.dark {
+                [40, 120, 245]
+            } else {
+                [110, 175, 255]
+            };
             for clipped_pass in [false, true] {
                 if clipped_pass && clip.is_none() {
                     continue;
@@ -448,7 +647,8 @@ impl Dock {
                         let p = lay.presence.get(si).copied().unwrap_or(1.0);
                         let c = slot.center();
                         let h = sep_half * 0.78;
-                        let line = self.bottom_space(c - 1.0, c + 1.0, sep_center - h, sep_center + h);
+                        let line =
+                            self.bottom_space(c - 1.0, c + 1.0, sep_center - h, sep_center + h);
                         cv.fill_round_rect(&line, 1.0, bound_rgb, 0.58 * p);
                         continue;
                     }
@@ -457,14 +657,34 @@ impl Dock {
                     }
                     let p = lay.presence.get(si).copied().unwrap_or(1.0);
                     let c = slot.center();
-                    match (&self.skin.separator, self.skin_bmps.as_ref().and_then(|b| b.1.as_ref())) {
+                    match (
+                        &self.skin.separator,
+                        self.skin_bmps.as_ref().and_then(|b| b.1.as_ref()),
+                    ) {
                         (Some(sk), Some(bmp)) if bg_mode == DockBackground::Skin => {
                             let wdt = separator_width(sk.width, g.scale, slot);
-                            let d = self.bottom_space(c - wdt * 0.5, c + wdt * 0.5, sep_center - sep_half, sep_center + sep_half);
-                            Self::draw_nine(&mut cv, bmp, [0.0, sk.margins[0], 0.0, sk.margins[1]], d, g.scale, bg_opacity * p);
+                            let d = self.bottom_space(
+                                c - wdt * 0.5,
+                                c + wdt * 0.5,
+                                sep_center - sep_half,
+                                sep_center + sep_half,
+                            );
+                            Self::draw_nine(
+                                &mut cv,
+                                bmp,
+                                [0.0, sk.margins[0], 0.0, sk.margins[1]],
+                                d,
+                                g.scale,
+                                bg_opacity * p,
+                            );
                         }
                         _ => {
-                            let d = self.bottom_space(c - 0.5, c + 0.5, sep_center - sep_half * 0.8, sep_center + sep_half * 0.8);
+                            let d = self.bottom_space(
+                                c - 0.5,
+                                c + 0.5,
+                                sep_center - sep_half * 0.8,
+                                sep_center + sep_half * 0.8,
+                            );
                             cv.fill_rect(&d, sep_rgb, sep_alpha * p);
                         }
                     }
@@ -481,10 +701,18 @@ impl Dock {
                 None => self.drag.as_ref().and_then(|d| d.onto),
             };
             let open_stack = self.stack_owner();
-            let glow = if fx.glow_on() { self.glow_bmp.as_ref().map(|g| g.1.clone()) } else { None };
+            let glow = if fx.glow_on() {
+                self.glow_bmp.as_ref().map(|g| g.1.clone())
+            } else {
+                None
+            };
             let flash_glow = self.glow_bmp.as_ref().map(|g| g.1.clone());
             let glow_strength = fx.glow_strength as f32 / 100.0;
-            let mirror = if fx.reflection_on() { Some(self.mirror(lay.base)) } else { None };
+            let mirror = if fx.reflection_on() {
+                Some(self.mirror(lay.base))
+            } else {
+                None
+            };
             for clipped_pass in [false, true] {
                 if clipped_pass && clip.is_none() {
                     continue;
@@ -496,10 +724,13 @@ impl Dock {
                     }
                     let pic = match *r {
                         SlotRef::Item(i) if !self.cfg.items[i].kind.is_divider() => Pic::Item(i),
-                        SlotRef::Ghost(k) => match self.ghosts.get(k).and_then(|gh| gh.icon.as_ref()) {
-                            Some(res) => Pic::Ghost(res, self.ghosts[k].separator),
-                            None => continue,
-                        },
+                        SlotRef::Ghost(k) => {
+                            match self.ghosts.get(k).and_then(|gh| gh.icon.as_ref()) {
+                                Some(res) => Pic::Ghost(res, self.ghosts[k].separator),
+                                None => continue,
+                            }
+                        }
+                        SlotRef::Minimized => Pic::Minimized,
                         _ => continue,
                     };
                     if let Pic::Ghost(_, true) = pic {
@@ -507,51 +738,106 @@ impl Dock {
                     }
                     if clipped_pass
                         && let Some((c0, c1)) = lay.clip
-                            && (slot.end() < c0 - 1.0 || slot.start > c1 + 1.0) {
-                                continue;
-                            }
+                        && (slot.end() < c0 - 1.0 || slot.start > c1 + 1.0)
+                    {
+                        continue;
+                    }
                     let pose = self.icon_pose(&lay, si, now, show_scale);
-                    let IconPose { dst, px, opacity: op, flash, pulse } = pose;
+                    let IconPose {
+                        dst,
+                        px,
+                        opacity: op,
+                        flash,
+                        pulse,
+                    } = pose;
                     let c = slot.center();
                     let (dcx, dcy) = ((dst.left + dst.right) * 0.5, (dst.top + dst.bottom) * 0.5);
                     if let Pic::Item(i) = pic {
                         if onto == Some(i) || open_stack == Some(i) {
                             let pad = 4.0 * g.scale;
-                            let hl = rectf(dst.left - pad, dst.top - pad, dst.right + pad, dst.bottom + pad);
+                            let hl = rectf(
+                                dst.left - pad,
+                                dst.top - pad,
+                                dst.right + pad,
+                                dst.bottom + pad,
+                            );
                             let a = if onto == Some(i) { 0.28 } else { 0.16 };
-                            let rgb = if self.uses_theme_colors() && !self.dark { [0, 0, 0] } else { [255, 255, 255] };
-                            cv.fill_round_rect(&hl, 8.0 * g.scale, rgb, a * if rgb[0] == 0 { 0.5 } else { 1.0 });
+                            let rgb = if self.uses_theme_colors() && !self.dark {
+                                [0, 0, 0]
+                            } else {
+                                [255, 255, 255]
+                            };
+                            cv.fill_round_rect(
+                                &hl,
+                                8.0 * g.scale,
+                                rgb,
+                                a * if rgb[0] == 0 { 0.5 } else { 1.0 },
+                            );
                         }
                         // Glow behind the icon under the cursor.
                         if let Some(gb) = &glow
-                            && hovered_slot == Some(si) && hover_amount > 0.0 {
-                                let gs = px * 1.8;
-                                let gd = rectf(dcx - gs * 0.5, dcy - gs * 0.5, dcx + gs * 0.5, dcy + gs * 0.5);
-                                cv.draw_bitmap(gb, &gd, glow_strength * hover_amount, None);
-                            }
+                            && hovered_slot == Some(si)
+                            && hover_amount > 0.0
+                        {
+                            let gs = px * 1.8;
+                            let gd = rectf(
+                                dcx - gs * 0.5,
+                                dcy - gs * 0.5,
+                                dcx + gs * 0.5,
+                                dcy + gs * 0.5,
+                            );
+                            cv.draw_bitmap(gb, &gd, glow_strength * hover_amount, None);
+                        }
                         if flash > 0.0
-                            && let Some(gb) = &flash_glow {
-                                let gs = px * 2.2;
-                                let gd = rectf(dcx - gs * 0.5, dcy - gs * 0.5, dcx + gs * 0.5, dcy + gs * 0.5);
-                                cv.draw_bitmap(gb, &gd, flash.min(1.0), None);
-                            }
+                            && let Some(gb) = &flash_glow
+                        {
+                            let gs = px * 2.2;
+                            let gd = rectf(
+                                dcx - gs * 0.5,
+                                dcy - gs * 0.5,
+                                dcx + gs * 0.5,
+                                dcy + gs * 0.5,
+                            );
+                            cv.draw_bitmap(gb, &gd, flash.min(1.0), None);
+                        }
                         if let Some(t) = pulse {
                             let k = 1.0 + t * 0.9 * fx.launch_strength as f32 / 100.0;
-                            let pd = self.local_rectf(c - px * k * 0.5, c + px * k * 0.5, lay.base, lay.base + px * k);
+                            let pd = self.local_rectf(
+                                c - px * k * 0.5,
+                                c + px * k * 0.5,
+                                lay.base,
+                                lay.base + px * k,
+                            );
                             self.draw_pic(&mut cv, &pic, &pd, px * k, (1.0 - t) * 0.6, None);
                         }
                     }
-                    let fade = if clipped_pass { self.edge_fade(&lay, slot) } else { None };
+                    let fade = if clipped_pass {
+                        self.edge_fade(&lay, slot)
+                    } else {
+                        None
+                    };
                     if let (Pic::Item(i), false) = (&pic, fx.lightweight) {
-                        let style = self.cfg.items[*i].custom_background().unwrap_or(&self.cfg.icon_style);
+                        let style = self.cfg.items[*i]
+                            .custom_background()
+                            .unwrap_or(&self.cfg.icon_style);
                         if style.wants_blur() && op > 0.0 {
-                            let hover = if hovered_slot == Some(si) { hover_amount } else { 0.0 };
+                            let hover = if hovered_slot == Some(si) {
+                                hover_amount
+                            } else {
+                                0.0
+                            };
                             let region = self.draw_plate_lens(&mut cv, style, &pose, fade, hover);
                             // The native blur window has no scroll clip. A partial
                             // plate must not blur a fixed neighbor or scroll button.
-                            icon_blur.extend(region.filter(|r| !clipped_pass || clip.is_some_and(|v| {
-                                r.left >= v.left && r.top >= v.top && r.right <= v.right && r.bottom <= v.bottom
-                            })));
+                            icon_blur.extend(region.filter(|r| {
+                                !clipped_pass
+                                    || clip.is_some_and(|v| {
+                                        r.left >= v.left
+                                            && r.top >= v.top
+                                            && r.right <= v.right
+                                            && r.bottom <= v.bottom
+                                    })
+                            }));
                         }
                     }
                     if let Some((m, ramp, _)) = mirror {
@@ -561,6 +847,22 @@ impl Dock {
                         cv.set_transform(Matrix3x2::identity());
                     }
                     self.draw_pic(&mut cv, &pic, &dst, px, op, fade);
+                    if let Pic::Item(i) = pic {
+                        let label = mode == LabelMode::Always;
+                        self.draw_dock_indicator(
+                            &mut cv,
+                            indicator::DockMark {
+                                lay: &lay,
+                                slot: si,
+                                item: i,
+                                icon: dst,
+                                px,
+                                opacity: op,
+                                fade,
+                                label,
+                            },
+                        );
+                    }
                 }
             }
             cv.set_clip(None);
@@ -577,7 +879,13 @@ impl Dock {
                 let dst = self.local_rectf(c - px * 0.5, c + px * 0.5, lay.base, lay.base + px);
                 let op = if d.off { 0.45 } else { 0.9 };
                 let i = d.item;
-                if self.cfg.items.get(i).map(|it| it.kind.is_divider()).unwrap_or(false) {
+                if self
+                    .cfg
+                    .items
+                    .get(i)
+                    .map(|it| it.kind.is_divider())
+                    .unwrap_or(false)
+                {
                     let sd = self.local_rectf(c - 1.0, c + 1.0, lay.base, lay.base + px);
                     cv.fill_rect(&sd, [255, 255, 255], op * 0.6);
                 } else {
@@ -590,12 +898,16 @@ impl Dock {
         // A single hover label can use the full width, as in older versions.
         if mode == LabelMode::Always && self.reveal > 0.0 {
             for (si, slot) in lay.slots.iter().enumerate() {
-                let SlotRef::Item(i) = lay.order[si] else { continue };
+                let SlotRef::Item(i) = lay.order[si] else {
+                    continue;
+                };
                 if self.cfg.items[i].kind.is_divider() {
                     continue;
                 }
                 let (mut start, mut end) = (slot.start, slot.end());
-                if lay.is_scrollable_slot(si) && let Some((lo, hi)) = lay.clip {
+                if lay.is_scrollable_slot(si)
+                    && let Some((lo, hi)) = lay.clip
+                {
                     start = start.max(lo);
                     end = end.min(hi);
                 }
@@ -603,10 +915,17 @@ impl Dock {
                     continue;
                 }
                 cv.set_clip(Some(&self.local_rectf(start, end, 0.0, g.thick)));
-                self.draw_label(&mut cv, i, slot.center(), lay.base + g.size * slot.scale * show_scale);
+                self.draw_label(
+                    &mut cv,
+                    i,
+                    slot.center(),
+                    lay.base + g.size * slot.scale * show_scale,
+                );
             }
             cv.set_clip(None);
-        } else if let Some(si) = hover_label && let SlotRef::Item(i) = lay.order[si] {
+        } else if let Some(si) = hover_label
+            && let SlotRef::Item(i) = lay.order[si]
+        {
             let slot = lay.slots[si];
             self.draw_label(&mut cv, i, slot.center(), lay.base + g.size * slot.scale);
         }
@@ -639,12 +958,14 @@ impl Dock {
             let gap = 6.0 * g.scale;
             let (lx, ly) = match g.edge {
                 Edge::Bottom | Edge::Top => {
-                    let (l, t, _, _) = self.canon_rect(c - tw * 0.5, c + tw * 0.5, top + gap, top + gap + th);
+                    let (l, t, _, _) =
+                        self.canon_rect(c - tw * 0.5, c + tw * 0.5, top + gap, top + gap + th);
                     let l = l.clamp(2.0, (g.w as f32 - tw - 2.0).max(2.0));
                     (l, t)
                 }
                 Edge::Left | Edge::Right => {
-                    let (l, t, _, _) = self.canon_rect(c - th * 0.5, c + th * 0.5, top + gap, top + gap + tw);
+                    let (l, t, _, _) =
+                        self.canon_rect(c - th * 0.5, c + th * 0.5, top + gap, top + gap + tw);
                     let t = t.clamp(2.0, (g.h as f32 - th - 2.0).max(2.0));
                     (l, t)
                 }
@@ -654,12 +975,27 @@ impl Dock {
             let o = g.scale.round().max(1.0);
             if st.shadow_opacity > 0 {
                 let a = st.shadow_opacity as f32 / 100.0;
-                cv.draw_mask(&mask, lx + o, ly + o * 2.0, parse_color(&st.shadow_color), a);
+                cv.draw_mask(
+                    &mask,
+                    lx + o,
+                    ly + o * 2.0,
+                    parse_color(&st.shadow_color),
+                    a,
+                );
             }
             if st.outline_opacity > 0 {
                 let a = st.outline_opacity as f32 / 100.0;
                 let rgb = parse_color(&st.outline_color);
-                for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                for (dx, dy) in [
+                    (-1.0, -1.0),
+                    (0.0, -1.0),
+                    (1.0, -1.0),
+                    (-1.0, 0.0),
+                    (1.0, 0.0),
+                    (-1.0, 1.0),
+                    (0.0, 1.0),
+                    (1.0, 1.0),
+                ] {
                     cv.draw_mask(&mask, lx + dx * o, ly + dy * o, rgb, a);
                 }
             }
@@ -675,7 +1011,10 @@ impl Dock {
         let live = self.live_glass.dock_active();
         let want_dock_blur = !live && self.uses_glass() && dock_mode != BlurMode::None;
         let want_icon_blur = !self.icon_blur.is_empty();
-        let on = !self.cfg.effects.lightweight && self.window_visible && self.reveal > 0.99 && (want_dock_blur || want_icon_blur);
+        let on = !self.cfg.effects.lightweight
+            && self.window_visible
+            && self.reveal > 0.99
+            && (want_dock_blur || want_icon_blur);
         if !on {
             self.backdrop.hide();
             return;
@@ -694,16 +1033,29 @@ impl Dock {
                 shape: BlurShape::Rounded((self.glass_radius() - inset).max(0.0)),
             });
         }
-        regions.extend(self.icon_blur.iter().filter(|r| {
-            !live || r.left < bar.left || r.top < bar.top || r.right > bar.right || r.bottom > bar.bottom
-        }).map(|r| BlurRegion {
-            left: ox + r.left,
-            top: oy + r.top,
-            right: ox + r.right,
-            bottom: oy + r.bottom,
-            shape: r.shape,
-        }));
-        let mode = if want_dock_blur { dock_mode } else { BlurMode::Blur };
+        regions.extend(
+            self.icon_blur
+                .iter()
+                .filter(|r| {
+                    !live
+                        || r.left < bar.left
+                        || r.top < bar.top
+                        || r.right > bar.right
+                        || r.bottom > bar.bottom
+                })
+                .map(|r| BlurRegion {
+                    left: ox + r.left,
+                    top: oy + r.top,
+                    right: ox + r.right,
+                    bottom: oy + r.bottom,
+                    shape: r.shape,
+                }),
+        );
+        let mode = if want_dock_blur {
+            dock_mode
+        } else {
+            BlurMode::Blur
+        };
         self.backdrop.update(mode, self.dark, &regions, self.hwnd);
     }
 
@@ -713,9 +1065,21 @@ impl Dock {
         let fade = self.geom.size * 0.75;
         let along_y = !self.geom.edge.is_horizontal();
         if lay.more.1 && slot.end() > c1 - fade {
-            Some(Ramp { along_y, from: c1 - fade, to: c1, a0: 1.0, a1: 0.0 })
+            Some(Ramp {
+                along_y,
+                from: c1 - fade,
+                to: c1,
+                a0: 1.0,
+                a1: 0.0,
+            })
         } else if lay.more.0 && slot.start < c0 + fade {
-            Some(Ramp { along_y, from: c0 + fade, to: c0, a0: 1.0, a1: 0.0 })
+            Some(Ramp {
+                along_y,
+                from: c0 + fade,
+                to: c0,
+                a0: 1.0,
+                a1: 0.0,
+            })
         } else {
             None
         }
@@ -730,7 +1094,11 @@ impl Dock {
         let light_theme = self.uses_theme_colors() && !self.dark;
 
         if let (Some(prev), Some(next)) = (lay.btn_prev, lay.btn_next) {
-            let hovered = if self.hovering { lay.hit_scroll_btn(self.mouse_along) } else { None };
+            let hovered = if self.hovering {
+                lay.hit_scroll_btn(self.mouse_along)
+            } else {
+                None
+            };
             let pressed = self.scroll_hold.as_ref().map(|h| h.dir);
             let buttons = [
                 (ScrollDir::Prev, lay.more.0, prev, false),
@@ -741,7 +1109,8 @@ impl Dock {
                 let bw = (span - 4.0 * g.scale).clamp(16.0, g.size * 0.72);
                 let bh = (g.size * 0.72).clamp(22.0, g.size);
                 let cx = (a0 + a1) * 0.5;
-                let plate = self.local_rectf(cx - bw * 0.5, cx + bw * 0.5, mid - bh * 0.5, mid + bh * 0.5);
+                let plate =
+                    self.local_rectf(cx - bw * 0.5, cx + bw * 0.5, mid - bh * 0.5, mid + bh * 0.5);
                 let r = (bw.min(bh) * 0.45).max(4.0);
                 let is_pressed = more && pressed == Some(dir);
                 let is_hovered = more && hovered == Some(dir);
@@ -765,8 +1134,17 @@ impl Dock {
                     ([28, 32, 42], 0.28, [255, 255, 255], 0.26)
                 };
                 cv.fill_round_rect(&plate, r, plate_rgb, plate_a);
-                let rim_rgb = if light_theme { [40, 50, 70] } else { [255, 255, 255] };
-                cv.stroke_round_rect(&plate, r, rim_rgb, if is_hovered || is_pressed { 0.35 } else { 0.16 });
+                let rim_rgb = if light_theme {
+                    [40, 50, 70]
+                } else {
+                    [255, 255, 255]
+                };
+                cv.stroke_round_rect(
+                    &plate,
+                    r,
+                    rim_rgb,
+                    if is_hovered || is_pressed { 0.35 } else { 0.16 },
+                );
                 let icon_px = (bw.min(bh) * 0.62).round().max(10.0);
                 if let Some(bmp) = self.chevron(forward, icon_px as u32, icon_rgb) {
                     let k = icon_px * 0.5;
@@ -792,11 +1170,22 @@ impl Dock {
                 continue;
             }
             let active = active_dir == Some(dir);
-            let (p_rgb, i_rgb, scale) = if active { ([40, 120, 245], [255, 255, 255], 1.15) } else { (plate_rgb, rgb, 1.0) };
+            let (p_rgb, i_rgb, scale) = if active {
+                ([40, 120, 245], [255, 255, 255], 1.15)
+            } else {
+                (plate_rgb, rgb, 1.0)
+            };
             let sz = px * scale;
-            let Some(bmp) = self.chevron(forward, (sz * 0.7).round() as u32, i_rgb) else { continue };
-            let a = if forward { at - sz * 0.6 } else { at + sz * 0.6 };
-            let plate = self.local_rectf(a - sz * 0.5, a + sz * 0.5, mid - sz * 0.5, mid + sz * 0.5);
+            let Some(bmp) = self.chevron(forward, (sz * 0.7).round() as u32, i_rgb) else {
+                continue;
+            };
+            let a = if forward {
+                at - sz * 0.6
+            } else {
+                at + sz * 0.6
+            };
+            let plate =
+                self.local_rectf(a - sz * 0.5, a + sz * 0.5, mid - sz * 0.5, mid + sz * 0.5);
             cv.fill_round_rect(&plate, sz * 0.5, p_rgb, if active { 0.92 } else { 0.78 });
             let k = sz * 0.35;
             let d = self.local_rectf(a - k, a + k, mid - k, mid + k);
@@ -831,18 +1220,61 @@ impl Dock {
         bmp
     }
 
-    fn draw_pic(&self, cv: &mut Canvas, pic: &Pic, dst: &RectF, px: f32, opacity: f32, ramp: Option<Ramp>) {
+    fn ensure_minimized_icon(&mut self) {
+        let count = self.running.minimized_count();
+        if count == 0 {
+            self.minimized_icon = None;
+            return;
+        }
+        let px = self.geom.size.round().max(24.0) as u32;
+        if self
+            .minimized_icon
+            .as_ref()
+            .is_some_and(|(s, n, _)| *s == px && *n == count)
+        {
+            return;
+        }
+        self.minimized_icon = Some((
+            px,
+            count,
+            Rc::new(indicator::minimized_icon(px as f32, count)),
+        ));
+    }
+
+    fn draw_pic(
+        &self,
+        cv: &mut Canvas,
+        pic: &Pic,
+        dst: &RectF,
+        px: f32,
+        opacity: f32,
+        ramp: Option<Ramp>,
+    ) {
+        if let Pic::Minimized = pic {
+            if let Some((_, _, bmp)) = &self.minimized_icon {
+                cv.draw_bitmap_ramp(bmp, dst, opacity.clamp(0.0, 1.0), None, ramp);
+            }
+            return;
+        }
         let (res, alt) = match pic {
             Pic::Item(i) => match self.icons.get(*i) {
-                Some(Some(res)) => (res, self.cfg.items[*i].kind == ItemKind::RecycleBin && self.recycle_full),
+                Some(Some(res)) => (
+                    res,
+                    self.cfg.items[*i].kind == ItemKind::RecycleBin && self.recycle_full,
+                ),
                 _ => return,
             },
             Pic::Ghost(res, _) => (*res, false),
+            Pic::Minimized => return,
         };
         let size = self.geom.size;
         let near_base = (px - size).abs() < 0.5;
         let pick = |small: &Option<Bmp>, large: &Option<Bmp>| -> Option<Bmp> {
-            if near_base || px < size { small.clone().or(large.clone()) } else { large.clone().or(small.clone()) }
+            if near_base || px < size {
+                small.clone().or(large.clone())
+            } else {
+                large.clone().or(small.clone())
+            }
         };
         let bmp = if alt {
             pick(&res.alt_small, &res.alt_large).or_else(|| pick(&res.small, &res.large))
@@ -859,7 +1291,12 @@ impl Dock {
         let mut d = rectf(cx - w * 0.5, cy - h * 0.5, cx + w * 0.5, cy + h * 0.5);
         if (w - bw).abs() < 0.01 && (h - bh).abs() < 0.01 {
             // Pixel-align unscaled icons so they stay crisp.
-            d = rectf(d.left.round(), d.top.round(), d.left.round() + bw, d.top.round() + bh);
+            d = rectf(
+                d.left.round(),
+                d.top.round(),
+                d.left.round() + bw,
+                d.top.round() + bh,
+            );
         }
         cv.draw_bitmap_ramp(&bmp, &d, opacity.clamp(0.0, 1.0), None, ramp);
     }
@@ -873,7 +1310,10 @@ mod separator_tests {
     #[test]
     fn skin_separator_keeps_rest_width_under_bubble_zoom() {
         let params = ZoomParams {
-            size: 64.0, zoom_size: 184.0, zoom_width: 4.0, effect: ZoomEffect::Bubble,
+            size: 64.0,
+            zoom_size: 184.0,
+            zoom_width: 4.0,
+            effect: ZoomEffect::Bubble,
         };
         let axis = AxisMap::new((0.0, 288.0), &params, Some(144.0), 1.0, 0.5);
         let slot = axis.map_slot(128.0, 32.0);
@@ -900,7 +1340,10 @@ mod tests {
     #[ignore = "Offscreen Windows rendering with DirectWrite and WIC"]
     fn drag_off_clears_gliding_icons_and_labels() {
         let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
-        for (edge, scrolling) in Edge::ALL.into_iter().flat_map(|edge| [(edge, false), (edge, true)]) {
+        for (edge, scrolling) in Edge::ALL
+            .into_iter()
+            .flat_map(|edge| [(edge, false), (edge, true)])
+        {
             let mut cfg = Config::default();
             cfg.position.edge = edge;
             cfg.icons.size = 76;
@@ -939,7 +1382,8 @@ mod tests {
             });
             // The gap has closed, but the following icons still have their old offsets.
             for (i, &id) in dock.ids.iter().enumerate().skip(2) {
-                dock.content_pos.insert(id, dock.layout.slots[i].start - start);
+                dock.content_pos
+                    .insert(id, dock.layout.slots[i].start - start);
             }
             dock.gliding = true;
             dock.render();
@@ -964,7 +1408,10 @@ mod tests {
             let (expected, _) = dock.gfx.pixels().as_chunks::<4>();
             assert_eq!(actual.len(), expected.len());
             let different = actual.iter().zip(expected).filter(|(a, b)| a != b).count();
-            assert_eq!(different, 0, "{edge:?}, scrolling={scrolling}: stale pixels after drag-off");
+            assert_eq!(
+                different, 0,
+                "{edge:?}, scrolling={scrolling}: stale pixels after drag-off"
+            );
         }
     }
 }

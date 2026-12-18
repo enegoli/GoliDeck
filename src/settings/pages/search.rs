@@ -38,38 +38,103 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
     ),
     // Icons: size, hover, labels, common look, click, motion
     (Page::Icons, "Icon size", "アイコンのサイズ", "size 大きさ"),
-    (Page::Icons, "Icon spacing", "アイコンの間隔", "spacing gap スペース"),
-    (Page::Icons, "Base opacity", "基本の不透明度", "opacity transparency アイコンの不透明度 透明度"),
-    (Page::Icons, "Opaque while zoomed", "ズーム中は不透明にする", "zoom opacity 拡大 透明度"),
+    (
+        Page::Icons,
+        "Icon spacing",
+        "アイコンの間隔",
+        "spacing gap スペース",
+    ),
+    (
+        Page::Icons,
+        "Base opacity",
+        "基本の不透明度",
+        "opacity transparency アイコンの不透明度 透明度",
+    ),
+    (
+        Page::Icons,
+        "Opaque while zoomed",
+        "ズーム中は不透明にする",
+        "zoom opacity 拡大 透明度",
+    ),
     (
         Page::Icons,
         "Zoom effect",
         "ズーム効果",
         "magnify hover bubble plateau preview animation 拡大 マウスオーバー ホバー 魚眼 バブル プラトー プレビュー アニメーション",
     ),
-    (Page::Icons, "Zoomed size", "ズーム時のサイズ", "magnify 拡大"),
+    (
+        Page::Icons,
+        "Zoomed size",
+        "ズーム時のサイズ",
+        "magnify 拡大",
+    ),
     (Page::Icons, "Zoom span", "ズームの幅", "width magnify 拡大"),
-    (Page::Icons, "Zoom duration", "ズームの速さ", "speed animation 拡大 アニメーション"),
+    (
+        Page::Icons,
+        "Zoom duration",
+        "ズームの速さ",
+        "speed animation 拡大 アニメーション",
+    ),
     (
         Page::Icons,
         "Glow",
         "グロー",
         "hover light effect 光 発光 ホバー マウスオーバー 視覚効果",
     ),
-    (Page::Icons, "Show labels", "名前を表示", "label title on hover always show never show ラベル タイトル ホバー時のみ 常に表示 常に非表示"),
-    (Page::Icons, "Font", "フォント", "typeface family label 書体 文字 ラベル"),
-    (Page::Icons, "Font size", "文字の大きさ", "label size サイズ ラベル"),
-    (Page::Icons, "Text color", "文字の色", "label color 色 ラベル"),
-    (Page::Icons, "Outline", "縁取り", "stroke label アウトライン ラベル"),
-    (Page::Icons, "Text shadow", "文字の影", "shadow label シャドウ ラベル"),
+    (
+        Page::Icons,
+        "Show labels",
+        "名前を表示",
+        "label title on hover always show never show ラベル タイトル ホバー時のみ 常に表示 常に非表示",
+    ),
+    (
+        Page::Icons,
+        "Font",
+        "フォント",
+        "typeface family label 書体 文字 ラベル",
+    ),
+    (
+        Page::Icons,
+        "Font size",
+        "文字の大きさ",
+        "label size サイズ ラベル",
+    ),
+    (
+        Page::Icons,
+        "Text color",
+        "文字の色",
+        "label color 色 ラベル",
+    ),
+    (
+        Page::Icons,
+        "Outline",
+        "縁取り",
+        "stroke label アウトライン ラベル",
+    ),
+    (
+        Page::Icons,
+        "Text shadow",
+        "文字の影",
+        "shadow label シャドウ ラベル",
+    ),
     (
         Page::Icons,
         "Background shape",
         "背景の形",
         "plate rounded circle square hexagon diamond squircle common 見た目 形 角丸 円 正方形 六角形 ダイヤ スクワークル 共通",
     ),
-    (Page::Icons, "Background color", "背景の色", "plate gradient 見た目 色 グラデーション"),
-    (Page::Icons, "Border", "枠線", "plate stroke 見た目 ボーダー"),
+    (
+        Page::Icons,
+        "Background color",
+        "背景の色",
+        "plate gradient 見た目 色 グラデーション",
+    ),
+    (
+        Page::Icons,
+        "Border",
+        "枠線",
+        "plate stroke 見た目 ボーダー",
+    ),
     (
         Page::Icons,
         "Glass finish",
@@ -82,19 +147,54 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         "背景のぼかし",
         "blur frosted liquid glass icon 見た目 ブラー すりガラス リキッドグラス アイコン",
     ),
-    (Page::Icons, "Live icon refraction", "アイコンのリアルタイム屈折", "live refraction liquid glass plate リキッドグラス 背景 共通の見た目"),
-    (Page::Icons, "Image scale", "画像の大きさ", "size scale 見た目 サイズ スケール"),
-    (Page::Icons, "Image opacity", "画像の不透明度", "transparency opacity 見た目 透明度"),
-    (Page::Icons, "Color", "色", "monochrome tint 見た目 単色 モノクロ"),
+    (
+        Page::Icons,
+        "Live icon refraction",
+        "アイコンのリアルタイム屈折",
+        "live refraction liquid glass plate リキッドグラス 背景 共通の見た目",
+    ),
+    (
+        Page::Icons,
+        "Image scale",
+        "画像の大きさ",
+        "size scale 見た目 サイズ スケール",
+    ),
+    (
+        Page::Icons,
+        "Image opacity",
+        "画像の不透明度",
+        "transparency opacity 見た目 透明度",
+    ),
+    (
+        Page::Icons,
+        "Color",
+        "色",
+        "monochrome tint 見た目 単色 モノクロ",
+    ),
     (
         Page::Icons,
         "Click effect",
         "クリック時の効果",
         "launch animation bounce pulse flash zoom preview 起動 アニメーション バウンド 跳ねる パルス フラッシュ ズーム プレビュー",
     ),
-    (Page::Icons, "Effect strength", "効果の強さ", "launch animation 起動 アニメーション"),
-    (Page::Icons, "Effect duration", "効果の速さ", "launch speed animation 起動 アニメーション"),
-    (Page::Icons, "Bounce count", "跳ねる回数", "bounce repeat バウンド"),
+    (
+        Page::Icons,
+        "Effect strength",
+        "効果の強さ",
+        "launch animation 起動 アニメーション",
+    ),
+    (
+        Page::Icons,
+        "Effect duration",
+        "効果の速さ",
+        "launch speed animation 起動 アニメーション",
+    ),
+    (
+        Page::Icons,
+        "Bounce count",
+        "跳ねる回数",
+        "bounce repeat バウンド",
+    ),
     (
         Page::Icons,
         "Stack / group open effect",
@@ -120,11 +220,200 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         "move glide preview 移動 プレビュー",
     ),
     // Dock: position, scrolling, showing and hiding, fullscreen, background
-    (Page::Dock, "Monitor", "モニター", "display screen position ディスプレイ 画面 位置"),
-    (Page::Dock, "Screen edge", "画面の端", "top bottom left right position 上 下 左 右 位置"),
-    (Page::Dock, "Alignment", "配置", "center offset position 中央 寄せ 位置"),
-    (Page::Dock, "Edge offset", "端からの距離", "margin offset position オフセット 位置"),
-    (Page::Dock, "Avoid taskbar", "タスクバーを避ける", "work area position 作業領域 位置"),
+    (
+        Page::Running,
+        "Show running indicator",
+        "起動中の印を表示",
+        "running indicator open apps windows 起動中 実行中 インジケーター 印",
+    ),
+    (
+        Page::Running,
+        "Indicator shape",
+        "印の形",
+        "dot line pill ring triangle badge glow highlight 点 線 カプセル リング 三角形 バッジ",
+    ),
+    (
+        Page::Running,
+        "Indicator position",
+        "印の位置",
+        "side edge center top bottom left right 位置 端 中央 上下左右",
+    ),
+    (
+        Page::Running,
+        "Draw inside the icon",
+        "アイコンの内側に描く",
+        "inside overlay 内側 重ねる",
+    ),
+    (
+        Page::Running,
+        "Indicator color",
+        "印の色",
+        "theme fixed icon color テーマ 固定色 アイコン",
+    ),
+    (
+        Page::Running,
+        "Fixed color",
+        "固定の色",
+        "custom color hex 指定色",
+    ),
+    (
+        Page::Running,
+        "Indicator opacity",
+        "印の不透明度",
+        "opacity transparency 透明度",
+    ),
+    (Page::Running, "Indicator size", "印の大きさ", "size サイズ"),
+    (
+        Page::Running,
+        "Indicator gap",
+        "印との間隔",
+        "gap spacing すき間",
+    ),
+    (
+        Page::Running,
+        "Mark the active window",
+        "前面のウィンドウを示す",
+        "active foreground 前面 アクティブ",
+    ),
+    (
+        Page::Running,
+        "Mark minimized windows",
+        "最小化中も示す",
+        "minimized 最小化",
+    ),
+    (
+        Page::Running,
+        "Show window count",
+        "ウィンドウ数を表示",
+        "count badge number 件数 数",
+    ),
+    (
+        Page::Running,
+        "Manage windows",
+        "ウィンドウを操作",
+        "management activate minimize list cycle shift click launch 操作 手前 最小化 一覧 切り替え Shift 起動",
+    ),
+    (
+        Page::Running,
+        "Click action",
+        "クリック時の動作",
+        "launch activate toggle list cycle shift multiple 起動 表示 最小化 一覧 切り替え 複数のとき一覧",
+    ),
+    (
+        Page::Running,
+        "Minimized windows",
+        "最小化中のウィンドウ",
+        "registered group unregistered minimized 登録 専用グループ 未登録 最小化",
+    ),
+    (
+        Page::Running,
+        "Current monitor only",
+        "今のモニターだけ",
+        "monitor display モニター 画面",
+    ),
+    (
+        Page::Running,
+        "Minimized windows only",
+        "最小化中だけ",
+        "only minimized 最小化のみ",
+    ),
+    (
+        Page::Running,
+        "Open list on hover",
+        "ホバーで一覧を開く",
+        "hover delay preview ホバー 待ち時間",
+    ),
+    (
+        Page::Running,
+        "Hover delay",
+        "ホバーまでの時間",
+        "hover ms delay ホバー ミリ秒",
+    ),
+    (
+        Page::Running,
+        "Hover only for multiple windows",
+        "複数のときだけホバー",
+        "hover multiple 複数",
+    ),
+    (
+        Page::Running,
+        "List style",
+        "一覧の表示",
+        "text details strip grid icons thumbnail lightweight テキスト 詳細 サムネイル グリッド アイコン 軽量",
+    ),
+    (
+        Page::Running,
+        "List icon size",
+        "一覧のアイコンサイズ",
+        "icon size list アイコン 大きさ",
+    ),
+    (
+        Page::Running,
+        "Thumbnail size",
+        "サムネイルの大きさ",
+        "thumbnail preview サムネイル",
+    ),
+    (
+        Page::Running,
+        "List spacing",
+        "一覧の間隔",
+        "spacing gap 間隔",
+    ),
+    (
+        Page::Running,
+        "Items per page",
+        "1 ページの件数",
+        "limit page 件数 ページ",
+    ),
+    (Page::Running, "Columns", "列数", "columns grid 列"),
+    (
+        Page::Running,
+        "Show titles",
+        "タイトルを表示",
+        "title window name タイトル 名前",
+    ),
+    (
+        Page::Running,
+        "Close button",
+        "閉じるボタン",
+        "close window 閉じる",
+    ),
+    (
+        Page::Running,
+        "Sort windows",
+        "並べ替え",
+        "recent title minimized sort 最近 タイトル 最小化",
+    ),
+    (
+        Page::Dock,
+        "Monitor",
+        "モニター",
+        "display screen position ディスプレイ 画面 位置",
+    ),
+    (
+        Page::Dock,
+        "Screen edge",
+        "画面の端",
+        "top bottom left right position 上 下 左 右 位置",
+    ),
+    (
+        Page::Dock,
+        "Alignment",
+        "配置",
+        "center offset position 中央 寄せ 位置",
+    ),
+    (
+        Page::Dock,
+        "Edge offset",
+        "端からの距離",
+        "margin offset position オフセット 位置",
+    ),
+    (
+        Page::Dock,
+        "Avoid taskbar",
+        "タスクバーを避ける",
+        "work area position 作業領域 位置",
+    ),
     (
         Page::Dock,
         "When many items",
@@ -155,11 +444,36 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         "スクロールの速さ",
         "scroll speed animation preview スクロール アニメーション プレビュー",
     ),
-    (Page::Dock, "Layering", "重なり順", "z-order topmost desktop 最前面 手前 デスクトップ"),
-    (Page::Dock, "Pop up on mouseover", "手前に出す", "popup mouseover ポップアップ"),
-    (Page::Dock, "Auto-hide", "自動的に隠す", "hide autohide 非表示 オートハイド"),
-    (Page::Dock, "Auto-hide delay", "隠すまでの待ち時間", "delay autohide 遅延 自動的に隠す"),
-    (Page::Dock, "Toggle hotkey", "表示切り替えキー", "hotkey shortcut ホットキー ショートカットキー"),
+    (
+        Page::Dock,
+        "Layering",
+        "重なり順",
+        "z-order topmost desktop 最前面 手前 デスクトップ",
+    ),
+    (
+        Page::Dock,
+        "Pop up on mouseover",
+        "手前に出す",
+        "popup mouseover ポップアップ",
+    ),
+    (
+        Page::Dock,
+        "Auto-hide",
+        "自動的に隠す",
+        "hide autohide 非表示 オートハイド",
+    ),
+    (
+        Page::Dock,
+        "Auto-hide delay",
+        "隠すまでの待ち時間",
+        "delay autohide 遅延 自動的に隠す",
+    ),
+    (
+        Page::Dock,
+        "Toggle hotkey",
+        "表示切り替えキー",
+        "hotkey shortcut ホットキー ショートカットキー",
+    ),
     (
         Page::Dock,
         "Show / hide effect",
@@ -196,20 +510,75 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         "スキン",
         "theme background reload folder テーマ 背景 読み込み 再読み込み 更新 フォルダ",
     ),
-    (Page::Dock, "Background opacity", "背景の不透明度", "opacity transparency 透明度"),
-    (Page::Dock, "Theme", "テーマ", "light dark none ライト ダーク 明るい 暗い 背景なし"),
-    (Page::Dock, "Glass tint opacity", "ガラスの濃さ", "tint opacity transparency 透明度 不透明度 色"),
+    (
+        Page::Dock,
+        "Background opacity",
+        "背景の不透明度",
+        "opacity transparency 透明度",
+    ),
+    (
+        Page::Dock,
+        "Theme",
+        "テーマ",
+        "light dark none ライト ダーク 明るい 暗い 背景なし",
+    ),
+    (
+        Page::Dock,
+        "Glass tint opacity",
+        "ガラスの濃さ",
+        "tint opacity transparency 透明度 不透明度 色",
+    ),
     (Page::Dock, "Glass color", "ガラスの色", "tint color 色"),
-    (Page::Dock, "Background blur", "背景のぼかし", "blur acrylic dock ブラー アクリル ドック"),
-    (Page::Dock, "Live refraction", "リアルタイム屈折", "liquid glass backdrop real-time 背景 リキッドグラス ガラス"),
-    (Page::Dock, "Corner radius", "角の丸み", "rounded radius 角丸"),
-    (Page::Dock, "Rim brightness", "縁の明るさ", "border rim 枠線 ボーダー"),
-    (Page::Dock, "Highlight", "光の反射", "gloss highlight ハイライト"),
+    (
+        Page::Dock,
+        "Background blur",
+        "背景のぼかし",
+        "blur acrylic dock ブラー アクリル ドック",
+    ),
+    (
+        Page::Dock,
+        "Live refraction",
+        "リアルタイム屈折",
+        "liquid glass backdrop real-time 背景 リキッドグラス ガラス",
+    ),
+    (
+        Page::Dock,
+        "Corner radius",
+        "角の丸み",
+        "rounded radius 角丸",
+    ),
+    (
+        Page::Dock,
+        "Rim brightness",
+        "縁の明るさ",
+        "border rim 枠線 ボーダー",
+    ),
+    (
+        Page::Dock,
+        "Highlight",
+        "光の反射",
+        "gloss highlight ハイライト",
+    ),
     (Page::Dock, "Shadow", "影", "drop shadow シャドウ"),
-    (Page::Dock, "Reflection", "反射", "mirror reflection effect リフレクション 鏡 視覚効果"),
+    (
+        Page::Dock,
+        "Reflection",
+        "反射",
+        "mirror reflection effect リフレクション 鏡 視覚効果",
+    ),
     // General
-    (Page::General, "Language", "言語", "english japanese locale ui 英語 日本語 表示言語"),
-    (Page::General, "Settings theme", "設定画面のテーマ", "light dark ライト ダーク"),
+    (
+        Page::General,
+        "Language",
+        "言語",
+        "english japanese locale ui 英語 日本語 表示言語",
+    ),
+    (
+        Page::General,
+        "Settings theme",
+        "設定画面のテーマ",
+        "light dark ライト ダーク",
+    ),
     (
         Page::General,
         "Automatic Shortcut Resolution",
@@ -240,9 +609,24 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         "軽量モード",
         "performance cpu gpu animations パフォーマンス 重い 負荷 アニメーション",
     ),
-    (Page::General, "Import from RocketDock", "RocketDock から移行", "import migrate 取り込み インポート"),
-    (Page::General, "Config file", "設定ファイル", "folder backup back up restore history フォルダ バックアップ 退避 復元 履歴"),
-    (Page::General, "Reset All to Defaults", "すべて初期設定に戻す", "reset リセット"),
+    (
+        Page::General,
+        "Import from RocketDock",
+        "RocketDock から移行",
+        "import migrate 取り込み インポート",
+    ),
+    (
+        Page::General,
+        "Config file",
+        "設定ファイル",
+        "folder backup back up restore history フォルダ バックアップ 退避 復元 履歴",
+    ),
+    (
+        Page::General,
+        "Reset All to Defaults",
+        "すべて初期設定に戻す",
+        "reset リセット",
+    ),
     (
         Page::General,
         "Licenses",
@@ -281,17 +665,51 @@ mod tests {
             ("convert existing shortcuts", Page::General),
             ("一括変換", Page::General),
         ] {
-            assert!(search(query).iter().any(|(page, _)| *page == tab), "{query}");
+            assert!(
+                search(query).iter().any(|(page, _)| *page == tab),
+                "{query}"
+            );
         }
     }
 
     #[test]
     fn search_labels_are_bilingual_and_recovery_is_discoverable() {
         for (_, en, ja, _) in INDEX {
-            assert!(!en.trim().is_empty() && !ja.trim().is_empty(), "{en} / {ja}");
+            assert!(
+                !en.trim().is_empty() && !ja.trim().is_empty(),
+                "{en} / {ja}"
+            );
         }
-        for word in ["backup", "restore", "復元", "退避", "リリース", "releases", "diagnostics", "診断"] {
+        for word in [
+            "backup",
+            "restore",
+            "復元",
+            "退避",
+            "リリース",
+            "releases",
+            "diagnostics",
+            "診断",
+        ] {
             assert!(search(word).iter().any(|(page, _)| *page == Page::General));
+        }
+    }
+
+    #[test]
+    fn running_settings_are_discoverable_in_both_languages() {
+        for query in [
+            "running indicator",
+            "Shift click",
+            "hover delay",
+            "thumbnail lightweight",
+            "起動中の印",
+            "複数のとき一覧",
+            "軽量",
+            "ホバーまでの時間",
+        ] {
+            assert!(
+                search(query).iter().any(|(page, _)| *page == Page::Running),
+                "{query}"
+            );
         }
     }
 }

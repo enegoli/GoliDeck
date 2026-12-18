@@ -1,6 +1,7 @@
 //! Configuration model, TOML serialization, and sanitization.
 
 pub mod item;
+mod running;
 pub mod style;
 
 use std::path::Path;
@@ -9,9 +10,14 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::i18n::LanguageMode;
 pub use item::{Item, ItemKind, RunMode, StackPreview, StackView, is_web_url, scroll_bounds};
+pub use running::{
+    IndicatorColor, IndicatorShape, IndicatorSide, MinimizedView, RunningConfig, WindowClick,
+    WindowList, WindowSort,
+};
 pub use style::{
     BlurMode, DockBackground, EffectsConfig, GlassConfig, IconColorMode, IconShape, IconStyle,
-    LabelMode, ShowEffect, StackEffect, StyleConfig, ThemeMode, format_color, parse_color, try_parse_color,
+    LabelMode, ShowEffect, StackEffect, StyleConfig, ThemeMode, format_color, parse_color,
+    try_parse_color,
 };
 
 use crate::i18n::tr;
@@ -289,6 +295,8 @@ pub struct Config {
     pub glass: GlassConfig,
     pub effects: EffectsConfig,
     pub behavior: BehaviorConfig,
+    #[serde(skip_serializing_if = "RunningConfig::is_default")]
+    pub running: RunningConfig,
     /// Application preferences shared with the settings window.
     pub settings: WindowConfig,
     /// Common look of the icons (items can override it).
@@ -305,6 +313,7 @@ impl Default for Config {
             glass: GlassConfig::default(),
             effects: EffectsConfig::default(),
             behavior: BehaviorConfig::default(),
+            running: RunningConfig::default(),
             icon_style: IconStyle::default(),
             settings: WindowConfig::default(),
             items: vec![
@@ -339,13 +348,17 @@ impl Config {
         }) {
             return Err("empty configuration".into());
         }
-        toml::from_str::<Self>(text).map(Self::sanitized).map_err(|e| e.to_string())
+        toml::from_str::<Self>(text)
+            .map(Self::sanitized)
+            .map_err(|e| e.to_string())
     }
 
     /// Loads a config file from `path`. Returns `Ok(None)` if it does not exist yet.
     pub fn load_from(path: &Path) -> Result<Option<Config>, String> {
         match std::fs::read_to_string(path) {
-            Ok(text) => Self::from_toml(&text).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+            Ok(text) => Self::from_toml(&text)
+                .map(Some)
+                .map_err(|e| format!("{}: {e}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
@@ -388,6 +401,7 @@ impl Config {
         g.highlight = g.highlight.min(100);
         g.shadow = g.shadow.min(100);
         self.icon_style.sanitize();
+        self.running.sanitize();
         let s = &mut self.style;
         s.skin_opacity = s.skin_opacity.min(100);
         s.outline_opacity = s.outline_opacity.min(100);
@@ -474,7 +488,10 @@ mod tests {
         cfg.items[0].shortcut_note = "Copy".into();
         for mode in ShortcutMode::ALL {
             cfg.settings.shortcut_mode = mode;
-            assert_eq!(Config::from_toml(&toml::to_string_pretty(&cfg).unwrap()).unwrap(), cfg);
+            assert_eq!(
+                Config::from_toml(&toml::to_string_pretty(&cfg).unwrap()).unwrap(),
+                cfg
+            );
         }
     }
 
@@ -513,7 +530,8 @@ mod tests {
             shadow = true
             padding = 7
             "##,
-        ).unwrap();
+        )
+        .unwrap();
         let mut back = Config::from_toml(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
         back.icon_style = IconStyle {
             shape: IconShape::Rounded,
@@ -541,7 +559,8 @@ mod tests {
 
     #[test]
     fn legacy_icon_style_can_return_to_shared_one_part_at_a_time() {
-        let mut item: Item = toml::from_str("[style]\nshape = 'circle'\ncolor = '#123456'").unwrap();
+        let mut item: Item =
+            toml::from_str("[style]\nshape = 'circle'\ncolor = '#123456'").unwrap();
         assert_eq!(item.custom_background().unwrap().shape, IconShape::Circle);
         assert_eq!(item.custom_image().unwrap().color, "#123456");
         assert!(!toml::to_string(&item).unwrap().contains("style_scope"));

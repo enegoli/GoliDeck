@@ -6,6 +6,7 @@
 mod dock;
 mod general;
 mod icons;
+mod running;
 mod search;
 
 use eframe::egui;
@@ -78,7 +79,10 @@ pub(super) fn lightweight_note(ui: &mut egui::Ui, lightweight: &mut bool, what: 
                 .color(Color32::from_rgb(220, 160, 60)),
         );
         if ui
-            .small_button(crate::i18n::tr("Turn off Lightweight Mode", "軽量モードをオフにする"))
+            .small_button(crate::i18n::tr(
+                "Turn off Lightweight Mode",
+                "軽量モードをオフにする",
+            ))
             .clicked()
         {
             *lightweight = false;
@@ -114,7 +118,10 @@ impl SettingsApp {
             if icon_button(
                 ui,
                 glyph::RESET,
-                crate::i18n::tr("Reset this tab to defaults...", "このタブの設定を初期値に戻す..."),
+                crate::i18n::tr(
+                    "Reset this tab to defaults...",
+                    "このタブの設定を初期値に戻す...",
+                ),
             )
             .clicked()
             {
@@ -130,6 +137,9 @@ impl SettingsApp {
         let c = &mut self.cfg;
         match page {
             Page::Items | Page::General => {}
+            Page::Running => {
+                c.running = d.running;
+            }
             Page::Icons => {
                 let (i, di) = (&mut c.icons, &d.icons);
                 i.size = di.size;
@@ -197,7 +207,10 @@ impl SettingsApp {
         let status = if crate::i18n::is_ja() {
             format!("「{}」タブの設定を初期値に戻しました。", page.label())
         } else {
-            format!("Reset settings on the \"{}\" tab to defaults.", page.label())
+            format!(
+                "Reset settings on the \"{}\" tab to defaults.",
+                page.label()
+            )
         };
         self.set_status(status);
     }

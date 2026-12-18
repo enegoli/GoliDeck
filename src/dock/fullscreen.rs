@@ -38,9 +38,15 @@ struct Ctx<'a> {
     trace: Option<&'a mut Vec<String>>,
 }
 
-const SHELL_CLASSES: [&str; 5] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "GoliDeck.Dock"];
+pub(super) const SHELL_CLASSES: [&str; 5] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "GoliDeck.Dock",
+];
 
-fn class_name(h: HWND) -> String {
+pub(super) fn class_name(h: HWND) -> String {
     let mut buf = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
@@ -54,7 +60,12 @@ pub fn process_path(pid: u32) -> String {
         };
         let mut buf = [0u16; 520];
         let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
+        let ok = QueryFullProcessImageNameW(
+            h,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
         let _ = windows::Win32::Foundation::CloseHandle(h);
         if ok.is_err() {
             return String::new();
@@ -78,10 +89,11 @@ pub fn ignore_matches(entry: &str, exe_path: &str) -> bool {
     }
 }
 
-fn is_cloaked(h: HWND) -> bool {
+pub(super) fn is_cloaked(h: HWND) -> bool {
     let mut cloaked: u32 = 0;
     unsafe {
-        DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4).is_ok() && cloaked != 0
+        DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4).is_ok()
+            && cloaked != 0
     }
 }
 
@@ -143,13 +155,24 @@ unsafe extern "system" fn enum_proc(h: HWND, lp: LPARAM) -> BOOL {
         if ignored {
             return BOOL(1);
         }
-        ctx.result = Some(Finding { hwnd: h.0 as isize, class, exe, rect: r, fullscreen: full });
+        ctx.result = Some(Finding {
+            hwnd: h.0 as isize,
+            class,
+            exe,
+            rect: r,
+            fullscreen: full,
+        });
         BOOL(0) // stop
     }
 }
 
 /// Returns the window that decides the state of the monitor (if any).
-pub fn check(monitor: HMONITOR, mon_rect: RECT, ignore: &[String], trace: Option<&mut Vec<String>>) -> Option<Finding> {
+pub fn check(
+    monitor: HMONITOR,
+    mon_rect: RECT,
+    ignore: &[String],
+    trace: Option<&mut Vec<String>>,
+) -> Option<Finding> {
     let mut ctx = Ctx {
         monitor,
         mon_rect,
@@ -166,7 +189,9 @@ pub fn check(monitor: HMONITOR, mon_rect: RECT, ignore: &[String], trace: Option
 
 /// True if a fullscreen window is shown on the monitor.
 pub fn is_fullscreen(monitor: HMONITOR, mon_rect: RECT, ignore: &[String]) -> bool {
-    check(monitor, mon_rect, ignore, None).map(|f| f.fullscreen).unwrap_or(false)
+    check(monitor, mon_rect, ignore, None)
+        .map(|f| f.fullscreen)
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

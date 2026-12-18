@@ -16,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use super::frame_layout::{ScrollDir, ScrollHold};
 use super::state::{Action, Dock, Drag, DropAt, ExtDrag, Ghost, Press, SlotRef};
 use super::{dragdrop, key_down, launch, lparam_point};
-use crate::config::{ClickEffect, Item, ItemKind, ShortcutMode};
+use crate::config::{ClickEffect, Item, ItemKind, ShortcutMode, WindowClick};
 use crate::i18n::tr;
 
 pub(super) struct PendingRegistration {
@@ -28,7 +28,9 @@ pub(super) struct PendingRegistration {
 }
 
 fn registration_items(data: &[dragdrop::Dropped], mode: ShortcutMode) -> Result<Vec<Item>, String> {
-    data.iter().map(|drop| crate::shortcuts::register(item_from_dropped(drop), mode)).collect()
+    data.iter()
+        .map(|drop| crate::shortcuts::register(item_from_dropped(drop), mode))
+        .collect()
 }
 
 impl ExtDrag {
@@ -119,18 +121,18 @@ impl Dock {
         }
         if let Some(p) = &self.press
             && self.drag.is_none()
-                && ((x - p.x).abs() > 6 || (y - p.y).abs() > 6)
-                && self.can_edit()
-            {
-                let item = p.item;
-                self.close_stack();
-                self.drag = Some(Drag {
-                    item,
-                    insert: item,
-                    off: false,
-                    onto: None,
-                });
-            }
+            && ((x - p.x).abs() > 6 || (y - p.y).abs() > 6)
+            && self.can_edit()
+        {
+            let item = p.item;
+            self.close_stack();
+            self.drag = Some(Drag {
+                item,
+                insert: item,
+                off: false,
+                onto: None,
+            });
+        }
         if self.drag.is_some() {
             self.update_drag(along, cross);
         }
@@ -153,21 +155,23 @@ impl Dock {
                 .map(|k| ItemKind::IN_GROUP.contains(&k))
                 .unwrap_or(false)
             && let Some(si) = self.layout.hit(along)
-                && let SlotRef::Item(j) = self.layout.order[si] {
-                    let target = &self.cfg.items[j];
-                    let slot = self.layout.slots[si];
-                    let t = (along - slot.start) / slot.len.max(1.0);
-                    if target.kind == ItemKind::Group && (0.2..=0.8).contains(&t) {
-                        onto = Some(j);
-                    }
-                }
+            && let SlotRef::Item(j) = self.layout.order[si]
+        {
+            let target = &self.cfg.items[j];
+            let slot = self.layout.slots[si];
+            let t = (along - slot.start) / slot.len.max(1.0);
+            if target.kind == ItemKind::Group && (0.2..=0.8).contains(&t) {
+                onto = Some(j);
+            }
+        }
         // Insertion index among the other items, with hysteresis given by the gap position.
         let mut insert = 0;
         for (si, r) in self.layout.order.iter().enumerate() {
             if let SlotRef::Item(_) = r
-                && self.layout.slot_is_before(si, along) {
-                    insert += 1;
-                }
+                && self.layout.slot_is_before(si, along)
+            {
+                insert += 1;
+            }
         }
         if let Some(d) = &mut self.drag {
             d.off = off;
@@ -210,10 +214,29 @@ impl Dock {
         if self.stack.is_some() && hit != self.stack_owner() {
             self.close_stack();
         }
+        if let Some(list) = &self.window_list {
+            let same = hit.is_some() && hit == self.running.shown;
+            if list.hover || !same {
+                self.close_window_list();
+            } else {
+                self.close_window_list();
+                return;
+            }
+        }
+        if self.minimized_slot_at(along) {
+            self.open_minimized_windows(false);
+            return;
+        }
         if let Some(item) = hit {
             self.press = Some(Press { item, x, y });
             unsafe { SetCapture(self.hwnd) };
         }
+    }
+
+    fn minimized_slot_at(&self, along: f32) -> bool {
+        self.layout
+            .hit(along)
+            .is_some_and(|i| self.layout.order.get(i) == Some(&SlotRef::Minimized))
     }
 
     pub(crate) fn on_lbutton_up(&mut self, lp: LPARAM) -> Option<Action> {
@@ -287,10 +310,72 @@ impl Dock {
             }
             ItemKind::Quit => Some(Action::Quit),
             ItemKind::Shortcut | ItemKind::RecycleBin | ItemKind::Web | ItemKind::Command => {
-                self.start_effect(idx);
-                launch::launch(&item, Vec::new());
+                self.activate_running(idx, None);
                 None
             }
+        }
+    }
+
+    pub(super) fn activate_running(&mut self, idx: usize, child: Option<usize>) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
+        let shift = super::key_down(VK_SHIFT.0 as i32);
+        // List filters stay on the picker. A click still sees every matching window.
+        let windows = match child {
+            Some(child) => self.running.child_windows(idx, child),
+            None => self.running.item_windows(idx),
+        };
+        // An unfinished scan is not evidence that the app is closed.
+        if self.cfg.running.management
+            && !shift
+            && self.cfg.running.click != WindowClick::Launch
+            && windows.is_empty()
+            && self.running.scanning()
+        {
+            return;
+        }
+        match super::running::plan_click(
+            self.cfg.running.management,
+            self.cfg.running.click,
+            shift,
+            &windows,
+        ) {
+            super::running::ClickPlan::Launch => {
+                if let Some(item) = match child {
+                    Some(child) => self
+                        .cfg
+                        .items
+                        .get(idx)
+                        .and_then(|g| g.children.get(child))
+                        .cloned(),
+                    None => self.cfg.items.get(idx).cloned(),
+                } && super::running::can_launch_item(&item)
+                {
+                    self.start_effect(idx);
+                    launch::launch(&item, Vec::new());
+                }
+            }
+            super::running::ClickPlan::Activate(i) | super::running::ClickPlan::Cycle(i) => {
+                if let Some(row) = windows.get(i)
+                    && self
+                        .running
+                        .operate(row, super::running::Operation::Activate)
+                {
+                    self.start_effect(idx);
+                }
+            }
+            super::running::ClickPlan::ToggleMinimize(i) => {
+                if let Some(row) = windows.get(i)
+                    && self
+                        .running
+                        .operate(row, super::running::Operation::Minimize)
+                {
+                    self.start_effect(idx);
+                }
+            }
+            super::running::ClickPlan::List => match child {
+                Some(child) => self.open_child_windows(idx, child, false),
+                None => self.open_item_windows(idx, false),
+            },
         }
     }
 
@@ -334,22 +419,45 @@ impl Dock {
     fn add_dropped(&mut self, data: &[dragdrop::Dropped], at: DropAt) -> bool {
         let mode = self.cfg.settings.shortcut_mode;
         if self.registration.is_some() {
-            Self::warn(tr("Please wait for the current registration.", "登録処理の完了をお待ちください。").into());
+            Self::warn(
+                tr(
+                    "Please wait for the current registration.",
+                    "登録処理の完了をお待ちください。",
+                )
+                .into(),
+            );
             return false;
         }
-        if data.len() > 8 || data.iter().any(|d| d.is_file() && !crate::shortcuts::fixed_disk(Path::new(&d.target))) {
+        if data.len() > 8
+            || data
+                .iter()
+                .any(|d| d.is_file() && !crate::shortcuts::fixed_disk(Path::new(&d.target)))
+        {
             // Never report an OLE success before the config is committed. A pending
             // batch owns only path strings, not the source's data object or files.
             let (send, result) = mpsc::channel();
             let data = data.to_vec();
-            if std::thread::Builder::new().spawn(move || {
-                let _ = send.send(registration_items(&data, mode));
-            }).is_ok() {
+            if std::thread::Builder::new()
+                .spawn(move || {
+                    let _ = send.send(registration_items(&data, mode));
+                })
+                .is_ok()
+            {
                 self.registration = Some(PendingRegistration {
-                    result, at, mode, revision: self.item_revision, locked: self.cfg.behavior.lock_items,
+                    result,
+                    at,
+                    mode,
+                    revision: self.item_revision,
+                    locked: self.cfg.behavior.lock_items,
                 });
             } else {
-                Self::warn(tr("Could not start registration.", "登録処理を開始できませんでした。").into());
+                Self::warn(
+                    tr(
+                        "Could not start registration.",
+                        "登録処理を開始できませんでした。",
+                    )
+                    .into(),
+                );
             }
             return false;
         }
@@ -357,10 +465,14 @@ impl Dock {
     }
 
     pub(super) fn finish_registration(&mut self) {
-        let Some(pending) = self.registration.as_ref() else { return };
+        let Some(pending) = self.registration.as_ref() else {
+            return;
+        };
         let result = match pending.result.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(tr("Registration failed.", "登録に失敗しました。").into()),
+            Err(TryRecvError::Disconnected) => {
+                Err(tr("Registration failed.", "登録に失敗しました。").into())
+            }
             Ok(result) => result,
         };
         let stale = pending.revision != self.item_revision
@@ -369,9 +481,16 @@ impl Dock {
         let at = pending.at;
         self.registration = None;
         if stale {
-            Self::warn(tr("Items or settings changed. Please add the files again.",
-                "一覧または設定が変更されました。もう一度追加してください。").into());
-        } else if self.insert_registered(at, result) && let DropAt::Onto(i) = at {
+            Self::warn(
+                tr(
+                    "Items or settings changed. Please add the files again.",
+                    "一覧または設定が変更されました。もう一度追加してください。",
+                )
+                .into(),
+            );
+        } else if self.insert_registered(at, result)
+            && let DropAt::Onto(i) = at
+        {
             self.start_effect(i);
         }
     }
@@ -380,7 +499,10 @@ impl Dock {
         let items = match result {
             Ok(items) => items,
             Err(e) => {
-                Self::warn(format!("{}\n{e}", tr("No items added.", "アイテムを追加しませんでした。")));
+                Self::warn(format!(
+                    "{}\n{e}",
+                    tr("No items added.", "アイテムを追加しませんでした。")
+                ));
                 return false;
             }
         };
@@ -389,9 +511,10 @@ impl Dock {
         }
         // The user may intend to delete the originals immediately after a drop.
         // A managed copy has a data-relative target; an Explorer source is absolute.
-        let referenced = items.iter().find(|it| {
-            !it.shortcut_note.is_empty() && Path::new(&it.target).is_absolute()
-        }).map(|it| format!("{}: {}", it.display_title(), it.shortcut_note));
+        let referenced = items
+            .iter()
+            .find(|it| !it.shortcut_note.is_empty() && Path::new(&it.target).is_absolute())
+            .map(|it| format!("{}: {}", it.display_title(), it.shortcut_note));
         let saved = self.modify_config(|c| match at {
             DropAt::Insert(pos) => {
                 let pos = pos.min(c.items.len());
@@ -405,10 +528,13 @@ impl Dock {
             DropAt::None => {}
         });
         if saved && let Some(reason) = referenced {
-            Self::warn(format!("{}\n{reason}", tr(
-                "Some shortcuts still refer to the original files. Keep them and check the item details.",
-                "元ファイルを参照する項目があります。削除せず、アイテムの詳細をご確認ください。",
-            )));
+            Self::warn(format!(
+                "{}\n{reason}",
+                tr(
+                    "Some shortcuts still refer to the original files. Keep them and check the item details.",
+                    "元ファイルを参照する項目があります。削除せず、アイテムの詳細をご確認ください。",
+                )
+            ));
         }
         saved
     }
@@ -442,11 +568,13 @@ impl Dock {
             .iter()
             .filter(|r| matches!(r, SlotRef::Item(_)))
             .count();
-        let Some(drag) = &mut self.ext_drag else { return DropAt::None };
+        let Some(drag) = &mut self.ext_drag else {
+            return DropAt::None;
+        };
         let all_files = drag.data.iter().all(|d| d.is_file());
         let all_files_or_urls = drag.data.iter().all(|d| d.is_file() || d.is_url());
         match l.order[si] {
-            SlotRef::Gap | SlotRef::Ghost(_) => {
+            SlotRef::Gap | SlotRef::Ghost(_) | SlotRef::Minimized => {
                 if locked {
                     DropAt::None
                 } else {
@@ -459,7 +587,9 @@ impl Dock {
                 let t = (along - slot.start) / slot.len.max(1.0);
                 let middle = (0.25..=0.75).contains(&t) || !item.kind.is_divider() && locked;
                 if !drag.data.is_empty() && (middle || locked) {
-                    match accepts_drop(item, all_files, all_files_or_urls, |path| drag.probe_folder(path)) {
+                    match accepts_drop(item, all_files, all_files_or_urls, |path| {
+                        drag.probe_folder(path)
+                    }) {
                         Some(true) => return DropAt::Onto(idx),
                         None => return DropAt::None,
                         Some(false) => {}
@@ -521,7 +651,11 @@ impl Dock {
 
 /// The cursor during drag-over is only a proposal. Acknowledge a registration
 /// to the OLE source and play feedback only after the item list was committed.
-fn registration_result(wrote_items: bool, effect: DROPEFFECT, on_saved: impl FnOnce()) -> DROPEFFECT {
+fn registration_result(
+    wrote_items: bool,
+    effect: DROPEFFECT,
+    on_saved: impl FnOnce(),
+) -> DROPEFFECT {
     if !wrote_items {
         return DROPEFFECT_NONE;
     }
@@ -668,9 +802,15 @@ mod tests {
         for source in [DROPEFFECT_LINK, DROPEFFECT_COPY] {
             let effect = dragdrop::allowed(DROPEFFECT_LINK, source);
             let mut animated = false;
-            assert_eq!(registration_result(false, effect, || animated = true), DROPEFFECT_NONE);
+            assert_eq!(
+                registration_result(false, effect, || animated = true),
+                DROPEFFECT_NONE
+            );
             assert!(!animated);
-            assert_eq!(registration_result(true, effect, || animated = true), source);
+            assert_eq!(
+                registration_result(true, effect, || animated = true),
+                source
+            );
             assert!(animated);
         }
     }

@@ -116,6 +116,7 @@ fn merge(base: &Config, edit: &Config, disk: Config) -> Result<Config, SaveError
         glass: section(&base.glass, &edit.glass, disk.glass)?,
         effects: section(&base.effects, &edit.effects, disk.effects)?,
         behavior: section(&base.behavior, &edit.behavior, disk.behavior)?,
+        running: section(&base.running, &edit.running, disk.running)?,
         settings: section(&base.settings, &edit.settings, disk.settings)?,
         icon_style: section(&base.icon_style, &edit.icon_style, disk.icon_style)?,
         items: section(&base.items, &edit.items, disk.items)?,
@@ -612,14 +613,15 @@ pub(crate) mod tests {
 
     #[test]
     fn disjoint_edits_commute_and_repeated_saves_are_idempotent() {
-        // Partition every combination of the nine sections between two windows.
-        let edits: [fn(&mut Config); 9] = [
+        // Partition every combination of the sections between two windows.
+        let edits: [fn(&mut Config); 10] = [
             |c| c.position.edge_offset += 1,
             |c| c.icons.size += 1,
             |c| c.style.font_size += 1.0,
             |c| c.glass.corner_radius += 1,
             |c| c.effects.glow = !c.effects.glow,
             |c| c.behavior.auto_hide = !c.behavior.auto_hide,
+            |c| c.running.indicator = !c.running.indicator,
             |c| c.settings.glass = !c.settings.glass,
             |c| c.icon_style.shadow = !c.icon_style.shadow,
             |c| c.items.swap(0, 1),
@@ -770,6 +772,105 @@ pub(crate) mod tests {
         ));
         assert_eq!(fs::read(&path).unwrap(), saved);
         assert_eq!(dock.load(true).unwrap(), Some(renamed));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn running_edits_merge_with_other_sections_and_survive_restart() {
+        let path = test_path("running-merge");
+        let base = Config::default();
+        base.save_to(&path).unwrap();
+        let mut dock = base.clone();
+        dock.items.swap(0, 1);
+        let mut settings = base.clone();
+        settings.running.indicator = true;
+        settings.running.management = true;
+        settings.running.click = WindowClick::List;
+        settings.running.list = WindowList::Grid;
+        let ready = Arc::new(Barrier::new(2));
+        std::thread::scope(|s| {
+            for edit in [&dock, &settings] {
+                let mut file = file_at(&path);
+                let ready = ready.clone();
+                s.spawn(move || {
+                    let base = file.load(false).unwrap().unwrap();
+                    ready.wait();
+                    file.save(&base, edit).unwrap();
+                });
+            }
+        });
+        let mut expected = settings.clone();
+        expected.items = dock.items.clone();
+        assert_eq!(Config::load_from(&path).unwrap().unwrap(), expected);
+        let mut reopened = file_at(&path);
+        assert_eq!(reopened.load(false).unwrap(), Some(expected.clone()));
+        let mut later = expected.clone();
+        later.running.hover_ms = 640;
+        reopened.save(&expected, &later).unwrap();
+        assert_eq!(
+            file_at(&path)
+                .load(false)
+                .unwrap()
+                .unwrap()
+                .running
+                .hover_ms,
+            640
+        );
+        assert_eq!(
+            file_at(&path).load(false).unwrap().unwrap().items,
+            dock.items
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn same_running_section_conflict_keeps_the_disk_copy() {
+        let path = test_path("running-conflict");
+        Config::default().save_to(&path).unwrap();
+        let mut file = file_at(&path);
+        let base = file.load(false).unwrap().unwrap();
+        let mut edit = base.clone();
+        edit.running.indicator = true;
+        edit.running.shape = IndicatorShape::Ring;
+        let other = {
+            let mut cfg = base.clone();
+            cfg.running.management = true;
+            cfg.running.click = WindowClick::Cycle;
+            cfg
+        };
+        other.save_to(&path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert!(matches!(file.save(&base, &edit), Err(SaveError::Conflict)));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(Config::load_from(&path).unwrap().unwrap(), other);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn previewed_running_settings_are_not_persisted_by_an_unrelated_save() {
+        let path = test_path("running-preview");
+        let base = Config::default();
+        base.save_to(&path).unwrap();
+        let mut dock = file_at(&path);
+        let mut settings = file_at(&path);
+        let mut preview = dock.load(false).unwrap().unwrap();
+        let saved = settings.load(false).unwrap().unwrap();
+        preview.running.indicator = true;
+        preview.running.list = WindowList::Strip;
+        let mut titled = preview.clone();
+        titled.items[0].title = "Kept".into();
+        let committed = dock.save(&preview, &titled).unwrap();
+        assert_eq!(committed.running, base.running);
+        let mut edited = saved.clone();
+        edited.running.management = true;
+        edited.running.click = WindowClick::Toggle;
+        let merged = settings.save(&saved, &edited).unwrap();
+        assert_eq!(merged.items[0].title, "Kept");
+        assert!(merged.running.management);
+        assert_eq!(merged.running.click, WindowClick::Toggle);
+        assert!(!merged.running.indicator);
+        assert_eq!(merged.running.list, WindowList::Text);
+        assert_eq!(dock.load(true).unwrap(), Some(merged));
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

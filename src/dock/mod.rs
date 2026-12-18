@@ -13,6 +13,7 @@ pub mod launch;
 pub mod layout;
 mod menu;
 mod render;
+mod running;
 pub mod shapes;
 pub mod skin;
 mod stack;
@@ -21,6 +22,7 @@ mod text;
 pub mod ticker;
 mod undo;
 mod watch_web;
+mod window_list;
 
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -28,7 +30,8 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0,
+    WPARAM,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -68,6 +71,8 @@ pub(crate) const HOTKEY_TOGGLE: i32 = 1;
 pub(crate) const WM_APP_FS_EVENT: u32 = WM_APP + 1;
 /// A page title / site icon was fetched and queued in `WEB_DONE_QUEUE`.
 pub(crate) const WM_APP_WEB_DONE: u32 = WM_APP + 5;
+/// Window-list popup asked the dock to close it.
+pub(crate) const WM_APP_WINDOWS_CLOSE: u32 = WM_APP + 6;
 /// At most this many folder stacks are watched for changes.
 pub(crate) const MAX_FOLDER_WATCHES: usize = 48;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -118,17 +123,22 @@ pub fn offer_restore(file: &mut ConfigFile) -> std::io::Result<Option<Config>> {
 /// Loads the config; on first start imports RocketDock's settings if available.
 pub fn load_or_create_config(file: &mut ConfigFile) -> Config {
     let mut loaded = file.load(false);
-    if matches!(loaded, Ok(None)) || matches!(&loaded, Err(e) if e.kind() == std::io::ErrorKind::InvalidData) {
+    if matches!(loaded, Ok(None))
+        || matches!(&loaded, Err(e) if e.kind() == std::io::ErrorKind::InvalidData)
+    {
         loaded = match offer_restore(file) {
             Ok(Some(c)) => Ok(Some(c)),
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 unsafe {
                     MessageBoxW(
                         None,
-                        &HSTRING::from(format!("{}: {e}", crate::i18n::tr(
-                            "Could not restore settings. Check the configuration folder",
-                            "設定を復元できませんでした。設定フォルダを確認してください",
-                        ))),
+                        &HSTRING::from(format!(
+                            "{}: {e}",
+                            crate::i18n::tr(
+                                "Could not restore settings. Check the configuration folder",
+                                "設定を復元できませんでした。設定フォルダを確認してください",
+                            )
+                        )),
                         w!("GoliDeck"),
                         MB_ICONWARNING,
                     );
@@ -282,7 +292,10 @@ pub fn run() {
                     None,
                     &HSTRING::from(format!(
                         "{}\n{e}",
-                        crate::i18n::tr("Failed to start GoliDeck.", "GoliDeck を起動できませんでした。")
+                        crate::i18n::tr(
+                            "Failed to start GoliDeck.",
+                            "GoliDeck を起動できませんでした。"
+                        )
                     )),
                     w!("GoliDeck"),
                     MB_ICONERROR,
@@ -307,7 +320,10 @@ pub fn run() {
     let hooks = install_hooks();
 
     message_loop();
-    with_dock(|d| d.close_stack());
+    with_dock(|d| {
+        d.close_window_list();
+        d.close_stack();
+    });
 
     unsafe {
         for h in hooks {
@@ -325,7 +341,7 @@ fn drop_dispatch(f: &mut dyn FnMut(&mut dyn dragdrop::DropHandler)) {
 unsafe extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
     event: u32,
-    _hwnd: HWND,
+    hwnd: HWND,
     _idobject: i32,
     _idchild: i32,
     _thread: u32,
@@ -338,7 +354,7 @@ unsafe extern "system" fn win_event_proc(
                 Some(HWND(h as *mut _)),
                 WM_APP_FS_EVENT,
                 WPARAM(event as usize),
-                LPARAM(0),
+                LPARAM(hwnd.0 as isize),
             );
         }
     }
@@ -385,9 +401,14 @@ fn message_loop() {
         loop {
             // Pace frame starts, not the gap after rendering and dispatching messages.
             let delay = with_dock(|d| {
-                d.wants_frame().then(|| d.frame_interval.saturating_sub(d.last_update.elapsed()))
-            }).flatten();
-            if let Some(wait) = delay && !armed && !timer.is_invalid() {
+                d.wants_frame()
+                    .then(|| d.frame_interval.saturating_sub(d.last_update.elapsed()))
+            })
+            .flatten();
+            if let Some(wait) = delay
+                && !armed
+                && !timer.is_invalid()
+            {
                 // A relative wait must be negative, even when the deadline has passed.
                 let due = -(wait.as_nanos() as i64 / 100).max(1);
                 armed = SetWaitableTimer(timer, &due, 0, None, None, false).is_ok();
@@ -456,6 +477,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_DESTROY => {
+            with_dock(|d| {
+                d.close_window_list();
+                d.close_stack();
+            });
             unsafe { PostQuitMessage(0) };
             return LRESULT(0);
         }
@@ -502,7 +527,10 @@ pub(crate) fn run_action(hwnd: HWND, action: Option<Action>) {
         Action::PickFolder(pos) => {
             let folder = modal(hwnd, || {
                 rfd::FileDialog::new()
-                    .set_title(crate::i18n::tr("Add folder to dock", "ドックに追加するフォルダ"))
+                    .set_title(crate::i18n::tr(
+                        "Add folder to dock",
+                        "ドックに追加するフォルダ",
+                    ))
                     .pick_folder()
             });
             if let Some(f) = folder {
@@ -512,7 +540,10 @@ pub(crate) fn run_action(hwnd: HWND, action: Option<Action>) {
         Action::PickStackFolder(pos) => {
             let folder = modal(hwnd, || {
                 rfd::FileDialog::new()
-                    .set_title(crate::i18n::tr("Select folder for stack", "スタックに表示するフォルダ"))
+                    .set_title(crate::i18n::tr(
+                        "Select folder for stack",
+                        "スタックに表示するフォルダ",
+                    ))
                     .pick_folder()
             });
             if let Some(f) = folder {
@@ -569,12 +600,13 @@ impl Dock {
             }
             WM_CAPTURECHANGED => {
                 if (self.drag.is_some() || self.press.is_some() || self.scroll_hold.is_some())
-                    && unsafe { GetCapture() } != self.hwnd {
-                        self.drag = None;
-                        self.press = None;
-                        self.scroll_hold = None;
-                        self.needs_redraw = true;
-                    }
+                    && unsafe { GetCapture() } != self.hwnd
+                {
+                    self.drag = None;
+                    self.press = None;
+                    self.scroll_hold = None;
+                    self.needs_redraw = true;
+                }
                 return Some(LRESULT(0));
             }
             WM_TIMER => {
@@ -583,6 +615,8 @@ impl Dock {
                         if self.registration.is_some() {
                             self.finish_registration();
                         }
+                        self.update_tracking();
+                        self.update_window_hover();
                         // Avoid an extra frame between animation ticks. Modal loops
                         // still need the poll as a fallback if the ticker is unavailable.
                         let scheduled = !self.modal_open && self.wants_frame();
@@ -649,10 +683,14 @@ impl Dock {
                 return Some(LRESULT(0));
             }
             WM_APP_FS_EVENT => {
+                self.running.system_event(wp.0 as u32, lp.0);
                 if wp.0 as u32 == EVENT_SYSTEM_FOREGROUND {
                     let fg = unsafe { GetForegroundWindow() };
-                    if fg != self.stack_hwnd && fg != self.hwnd {
+                    if fg != self.stack_hwnd && fg != self.hwnd && fg != self.windows_hwnd {
                         self.close_stack();
+                        if self.window_list.as_ref().is_some_and(|p| !p.hover) {
+                            self.close_window_list();
+                        }
                     }
                 }
                 if self.cfg.behavior.hide_on_fullscreen {
@@ -662,6 +700,10 @@ impl Dock {
             }
             stack::WM_APP_STACK_CLOSE => {
                 self.close_stack();
+                return Some(LRESULT(0));
+            }
+            WM_APP_WINDOWS_CLOSE => {
+                self.close_window_list();
                 return Some(LRESULT(0));
             }
             WM_COPYDATA => {
@@ -733,7 +775,9 @@ impl Dock {
                 self.schedule_relayout();
                 return Some(LRESULT(0));
             }
-            WM_POWERBROADCAST if matches!(wp.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => {
+            WM_POWERBROADCAST
+                if matches!(wp.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) =>
+            {
                 self.schedule_relayout();
                 return Some(LRESULT(1));
             }

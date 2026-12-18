@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, RECT};
@@ -27,10 +27,12 @@ use super::skin::Skin;
 use super::undo::{ItemChange, ItemHistory};
 use super::watch_web::query_recycle_full;
 use super::{
-    HOTKEY_TOGGLE, TIMER_FULLSCREEN, TIMER_POLL, TIMER_RECYCLE, TIMER_WEB_RETRY, dragdrop, glass, hotkey, shapes,
-    stack,
+    HOTKEY_TOGGLE, TIMER_FULLSCREEN, TIMER_POLL, TIMER_RECYCLE, TIMER_WEB_RETRY, dragdrop, glass,
+    hotkey, shapes, stack,
 };
-use crate::config::{Config, ConfigFile, Edge, Item, ItemKind, Layering, SaveError, StackPreview, ZoomEffect};
+use crate::config::{
+    Config, ConfigFile, Edge, Item, ItemKind, Layering, SaveError, StackPreview, ZoomEffect,
+};
 use crate::images::ImageLoader;
 use crate::monitors::{self, Monitor};
 
@@ -48,6 +50,8 @@ pub(crate) enum SlotRef {
     Gap,
     /// A removed item shrinking away (index into `Dock::ghosts`).
     Ghost(usize),
+    /// Transient group of minimized windows. Not a registered item.
+    Minimized,
 }
 
 /// A removed item that is still drawn while it shrinks away.
@@ -244,10 +248,21 @@ pub struct Dock {
     /// A popup playing its closing animation (no longer interactive).
     pub(crate) stack_closing: Option<stack::Popup>,
     pub(crate) stack_icons: HashMap<String, Option<Bmp>>,
+    /// Shared running-window index. Empty and unhooked while both features are off.
+    pub(super) running: super::running::Tracker,
+    /// Transient minimized-window group icon. Never stored in Config.
+    pub(crate) minimized_icon: Option<(u32, usize, Bmp)>,
+    pub(crate) windows_hwnd: HWND,
+    pub(super) window_list: Option<super::window_list::Picker>,
 }
 
 impl Dock {
-    pub(crate) fn new(hwnd: HWND, cfg: Config, config_file: ConfigFile, offscreen: bool) -> windows::core::Result<Self> {
+    pub(crate) fn new(
+        hwnd: HWND,
+        cfg: Config,
+        config_file: ConfigFile,
+        offscreen: bool,
+    ) -> windows::core::Result<Self> {
         let gfx = Gfx::new()?;
         let loader = ImageLoader::with_factory(gfx.wic.clone());
         let skin = Skin::load_for(&loader, &cfg.style);
@@ -294,7 +309,11 @@ impl Dock {
             hotkey_registered: false,
             reload_msg: crate::ipc::reload_message(),
             settings_msg: crate::ipc::settings_message(),
-            taskbar_msg: unsafe { windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(w!("TaskbarCreated")) },
+            taskbar_msg: unsafe {
+                windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(w!(
+                    "TaskbarCreated"
+                ))
+            },
             settings_open: false,
             watches: Vec::new(),
             watch_hits: Vec::new(),
@@ -327,6 +346,10 @@ impl Dock {
             stack: None,
             stack_closing: None,
             stack_icons: HashMap::new(),
+            running: super::running::Tracker::default(),
+            minimized_icon: None,
+            windows_hwnd: HWND::default(),
+            window_list: None,
         };
         d.ids = (1..=d.cfg.items.len() as u64).collect();
         d.next_id = d.ids.len() as u64 + 1;
@@ -344,7 +367,11 @@ impl Dock {
             SetTimer(Some(self.hwnd), TIMER_WEB_RETRY, 3_600_000, None);
         }
         self.reveal_state = !self.cfg.behavior.auto_hide;
-        self.reveal = if self.cfg.behavior.auto_hide { 0.0 } else { 1.0 };
+        self.reveal = if self.cfg.behavior.auto_hide {
+            0.0
+        } else {
+            1.0
+        };
         self.refresh_watches();
         self.fetch_web_info();
         // The settings window may already be open (dock restarted from it).
@@ -352,6 +379,7 @@ impl Dock {
             self.set_settings_open(true);
         }
         self.check_fullscreen();
+        self.configure_tracking(true);
         self.needs_redraw = true;
         self.frame();
     }
@@ -564,7 +592,10 @@ impl Dock {
         let style = item.style_or(&self.cfg.icon_style);
         let preview = if item.kind.is_container() && item.preview == StackPreview::Mini {
             // Children can inherit the library color even if the group overrides it.
-            format!("{:?}{}|{}", item.children, self.dark, self.cfg.icon_style.color)
+            format!(
+                "{:?}{}|{}",
+                item.children, self.dark, self.cfg.icon_style.color
+            )
         } else {
             String::new()
         };
@@ -709,7 +740,12 @@ impl Dock {
             self.dark = dark;
             self.glass_bmp = None;
             self.needs_redraw = true;
-            if self.cfg.items.iter().any(|i| i.kind.is_container() && i.preview == StackPreview::Mini) {
+            if self
+                .cfg
+                .items
+                .iter()
+                .any(|i| i.kind.is_container() && i.preview == StackPreview::Mini)
+            {
                 self.reload_icons();
             }
         }
@@ -728,7 +764,9 @@ impl Dock {
             return;
         }
         self.close_stack();
-        let list_changed = self.item_history.observe(&self.cfg.items, &cfg.items, change);
+        let list_changed = self
+            .item_history
+            .observe(&self.cfg.items, &cfg.items, change);
         if list_changed {
             self.item_revision = self.item_revision.wrapping_add(1);
             self.cancel_layout_input();
@@ -741,9 +779,11 @@ impl Dock {
             old.style.skin != new.style.skin || old.style.background != new.style.background;
         let layout_changed = old.position != new.position || old.icons != new.icons;
         let geometry_changed = layout_changed || old.style != new.style;
-        if geometry_changed || new.effects.lightweight
+        if geometry_changed
+            || new.effects.lightweight
             || old.glass.live_refraction != new.glass.live_refraction
-            || old.icon_style != new.icon_style || list_changed
+            || old.icon_style != new.icon_style
+            || list_changed
             || glass::refraction::enabled(&old) != glass::refraction::enabled(new)
         {
             self.live_glass.stop(self.hwnd);
@@ -793,6 +833,19 @@ impl Dock {
         }
         if fullscreen_changed {
             self.check_fullscreen();
+        }
+        let tracking_changed = old.running.indicator != self.cfg.running.indicator
+            || old.running.management != self.cfg.running.management
+            || old.running.minimized_view != self.cfg.running.minimized_view
+            || list_changed;
+        if tracking_changed || old.running != self.cfg.running {
+            self.close_window_list();
+            self.configure_tracking(list_changed || tracking_changed);
+            if old.running.management != self.cfg.running.management
+                || old.running.minimized_view != self.cfg.running.minimized_view
+            {
+                self.relayout();
+            }
         }
         self.needs_redraw = true;
     }

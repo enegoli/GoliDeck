@@ -16,6 +16,9 @@ use crate::config::{Edge, Item, ItemKind};
 use crate::i18n::tr;
 use crate::monitors;
 
+const CMD_ITEM_WINDOWS: u32 = 80;
+const CMD_ITEM_LAUNCH: u32 = 81;
+const CMD_ITEM_MINIMIZE: u32 = 82;
 const CMD_ITEM_SETTINGS: u32 = 1;
 const CMD_ITEM_DELETE: u32 = 2;
 const CMD_ITEM_LOCATE: u32 = 3;
@@ -50,7 +53,10 @@ pub(super) struct MenuEdits {
 
 impl MenuEdits {
     pub(super) fn capture(locked: bool) -> Self {
-        Self { locked, ctrl: key_down(VK_CONTROL.0 as i32) }
+        Self {
+            locked,
+            ctrl: key_down(VK_CONTROL.0 as i32),
+        }
     }
 
     pub(super) fn allowed(&self, locked_now: bool) -> bool {
@@ -83,7 +89,9 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
         return 0;
     };
     unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return 0 };
+        let Ok(menu) = CreatePopupMenu() else {
+            return 0;
+        };
         let add = |m: HMENU, id: u32, text: &str, checked: bool, enabled: bool| {
             let mut flags = MF_STRING;
             if checked {
@@ -99,14 +107,72 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
         };
 
         if let Some(item) = req.item.and_then(|i| cfg.items.get(i)) {
-            add(menu, CMD_ITEM_SETTINGS, tr("Icon Settings...", "アイコンの設定..."), false, true);
+            let running = with_dock(|d| {
+                d.cfg
+                    .running
+                    .management
+                    .then(|| d.running.summary(req.item.unwrap_or(0)).count)
+            })
+            .flatten()
+            .unwrap_or(0);
+            if running > 0 {
+                add(
+                    menu,
+                    CMD_ITEM_WINDOWS,
+                    tr("Windows", "ウィンドウ"),
+                    false,
+                    true,
+                );
+                if super::running::can_launch_item(item) {
+                    add(
+                        menu,
+                        CMD_ITEM_LAUNCH,
+                        tr("Open New Window", "新しいウィンドウを開く"),
+                        false,
+                        true,
+                    );
+                }
+                add(
+                    menu,
+                    CMD_ITEM_MINIMIZE,
+                    tr("Minimize Windows", "ウィンドウを最小化"),
+                    false,
+                    true,
+                );
+                sep(menu);
+            }
+            add(
+                menu,
+                CMD_ITEM_SETTINGS,
+                tr("Icon Settings...", "アイコンの設定..."),
+                false,
+                true,
+            );
             if launch::locatable(item) {
-                add(menu, CMD_ITEM_LOCATE, tr("Open File Location", "ファイルの場所を開く"), false, true);
+                add(
+                    menu,
+                    CMD_ITEM_LOCATE,
+                    tr("Open File Location", "ファイルの場所を開く"),
+                    false,
+                    true,
+                );
             }
             if item.is_folder_stack() {
-                add(menu, CMD_ITEM_OPEN_FOLDER, tr("Open Folder", "フォルダを開く"), false, true);
+                add(
+                    menu,
+                    CMD_ITEM_OPEN_FOLDER,
+                    tr("Open Folder", "フォルダを開く"),
+                    false,
+                    true,
+                );
             }
-            add(menu, CMD_ITEM_DELETE, tr("Remove from Dock", "ドックから削除"), false, true);
+            add(
+                menu,
+                CMD_ITEM_DELETE,
+                tr("Remove from Dock", "ドックから削除"),
+                false,
+                true,
+            );
             sep(menu);
         }
 
@@ -120,24 +186,92 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
         }
 
         if let Ok(sub) = CreatePopupMenu() {
-            add(sub, CMD_ADD_FILE, tr("App / File...", "アプリ・ファイル..."), false, true);
-            add(sub, CMD_ADD_FOLDER, tr("Folder...", "フォルダ..."), false, true);
-            add(sub, CMD_ADD_WEB, tr("Web Page...", "Web ページ..."), false, true);
-            add(sub, CMD_ADD_COMMAND, tr("Command...", "コマンド..."), false, true);
+            add(
+                sub,
+                CMD_ADD_FILE,
+                tr("App / File...", "アプリ・ファイル..."),
+                false,
+                true,
+            );
+            add(
+                sub,
+                CMD_ADD_FOLDER,
+                tr("Folder...", "フォルダ..."),
+                false,
+                true,
+            );
+            add(
+                sub,
+                CMD_ADD_WEB,
+                tr("Web Page...", "Web ページ..."),
+                false,
+                true,
+            );
+            add(
+                sub,
+                CMD_ADD_COMMAND,
+                tr("Command...", "コマンド..."),
+                false,
+                true,
+            );
             sep(sub);
             add(sub, CMD_ADD_GROUP, tr("Group", "グループ"), false, true);
-            add(sub, CMD_ADD_STACK, tr("Stack (Folder Contents)...", "スタック（フォルダの中身）..."), false, true);
-            add(sub, CMD_ADD_SEPARATOR, tr("Separator", "区切り線"), false, true);
+            add(
+                sub,
+                CMD_ADD_STACK,
+                tr(
+                    "Stack (Folder Contents)...",
+                    "スタック（フォルダの中身）...",
+                ),
+                false,
+                true,
+            );
+            add(
+                sub,
+                CMD_ADD_SEPARATOR,
+                tr("Separator", "区切り線"),
+                false,
+                true,
+            );
             let boundaries = cfg
                 .items
                 .iter()
                 .filter(|i| i.kind == ItemKind::ScrollBoundary)
                 .count();
-            add(sub, CMD_ADD_SCROLL_BOUNDARY, tr("Scroll Boundary", "スクロール境界"), false, boundaries < 2);
-            add(sub, CMD_ADD_RECYCLE, tr("Recycle Bin", "ごみ箱"), false, true);
-            add(sub, CMD_ADD_SETTINGS, tr("Dock Settings", "ドックの設定"), false, true);
-            add(sub, CMD_ADD_QUIT, tr("Quit GoliDeck", "GoliDeckを終了"), false, true);
-            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &HSTRING::from(tr("Add Item", "アイテムを追加")));
+            add(
+                sub,
+                CMD_ADD_SCROLL_BOUNDARY,
+                tr("Scroll Boundary", "スクロール境界"),
+                false,
+                boundaries < 2,
+            );
+            add(
+                sub,
+                CMD_ADD_RECYCLE,
+                tr("Recycle Bin", "ごみ箱"),
+                false,
+                true,
+            );
+            add(
+                sub,
+                CMD_ADD_SETTINGS,
+                tr("Dock Settings", "ドックの設定"),
+                false,
+                true,
+            );
+            add(
+                sub,
+                CMD_ADD_QUIT,
+                tr("Quit GoliDeck", "GoliDeckを終了"),
+                false,
+                true,
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                sub.0 as usize,
+                &HSTRING::from(tr("Add Item", "アイテムを追加")),
+            );
         }
         sep(menu);
         if let Ok(sub) = CreatePopupMenu() {
@@ -150,36 +284,74 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
                     true,
                 );
             }
-            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &HSTRING::from(tr("Screen Position", "画面の位置")));
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                sub.0 as usize,
+                &HSTRING::from(tr("Screen Position", "画面の位置")),
+            );
         }
         if req.monitors.len() > 1
-            && let Ok(sub) = CreatePopupMenu() {
-                let cur = with_dock(|d| d.monitor.as_ref().map(|m| m.name.clone()))
-                    .flatten()
-                    .unwrap_or_default();
-                for (k, m) in req.monitors.iter().enumerate() {
-                    add(
-                        sub,
-                        CMD_MON_BASE + k as u32,
-                        &m.describe(k),
-                        m.name == cur,
-                        true,
-                    );
-                }
-                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &HSTRING::from(tr("Monitor", "モニター")));
+            && let Ok(sub) = CreatePopupMenu()
+        {
+            let cur = with_dock(|d| d.monitor.as_ref().map(|m| m.name.clone()))
+                .flatten()
+                .unwrap_or_default();
+            for (k, m) in req.monitors.iter().enumerate() {
+                add(
+                    sub,
+                    CMD_MON_BASE + k as u32,
+                    &m.describe(k),
+                    m.name == cur,
+                    true,
+                );
             }
-        add(menu, CMD_AUTOHIDE, tr("Auto-Hide", "自動的に隠す"), cfg.behavior.auto_hide, true);
-        add(menu, CMD_LOCK, tr("Lock Items", "アイテムをロック"), cfg.behavior.lock_items, true);
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                sub.0 as usize,
+                &HSTRING::from(tr("Monitor", "モニター")),
+            );
+        }
+        add(
+            menu,
+            CMD_AUTOHIDE,
+            tr("Auto-Hide", "自動的に隠す"),
+            cfg.behavior.auto_hide,
+            true,
+        );
+        add(
+            menu,
+            CMD_LOCK,
+            tr("Lock Items", "アイテムをロック"),
+            cfg.behavior.lock_items,
+            true,
+        );
         add(
             menu,
             CMD_FULLSCREEN,
-            tr("Disable Dock in Fullscreen", "フルスクリーン時はドックを無効にする"),
+            tr(
+                "Disable Dock in Fullscreen",
+                "フルスクリーン時はドックを無効にする",
+            ),
             cfg.behavior.hide_on_fullscreen,
             true,
         );
         sep(menu);
-        add(menu, CMD_SETTINGS, tr("Dock Settings...", "ドックの設定..."), false, true);
-        add(menu, CMD_QUIT, tr("Quit GoliDeck", "GoliDeck を終了"), false, true);
+        add(
+            menu,
+            CMD_SETTINGS,
+            tr("Dock Settings...", "ドックの設定..."),
+            false,
+            true,
+        );
+        add(
+            menu,
+            CMD_QUIT,
+            tr("Quit GoliDeck", "GoliDeck を終了"),
+            false,
+            true,
+        );
 
         let _ = SetForegroundWindow(hwnd);
         let cmd = modal(hwnd, || {
@@ -248,6 +420,30 @@ impl Dock {
                 self.replay_item_edit(ItemChange::Redo);
                 None
             }
+            CMD_ITEM_WINDOWS => {
+                if let Some(i) = req.item {
+                    self.open_item_windows(i, false);
+                }
+                None
+            }
+            CMD_ITEM_LAUNCH => {
+                if let Some(item) = req.item.and_then(|i| self.cfg.items.get(i)).cloned()
+                    && super::running::can_launch_item(&item)
+                {
+                    launch::launch(&item, Vec::new());
+                }
+                None
+            }
+            CMD_ITEM_MINIMIZE => {
+                if let Some(i) = req.item {
+                    for row in self.running.item_windows(i) {
+                        let _ = self
+                            .running
+                            .operate(&row, super::running::Operation::Minimize);
+                    }
+                }
+                None
+            }
             CMD_ITEM_SETTINGS => Some(Action::OpenSettings(req.item)),
             CMD_ITEM_DELETE => {
                 if let Some(i) = req.item {
@@ -289,10 +485,7 @@ impl Dock {
                 }
                 None
             }
-            CMD_ADD_SEPARATOR
-            | CMD_ADD_RECYCLE
-            | CMD_ADD_SETTINGS
-            | CMD_ADD_QUIT
+            CMD_ADD_SEPARATOR | CMD_ADD_RECYCLE | CMD_ADD_SETTINGS | CMD_ADD_QUIT
             | CMD_ADD_GROUP => {
                 let item = match cmd {
                     CMD_ADD_GROUP => Item::group(tr("New Group", "新しいグループ")),
@@ -378,16 +571,37 @@ mod tests {
     #[test]
     fn item_lock_covers_removal_and_history_but_not_settings() {
         for cmd in [CMD_ITEM_DELETE, CMD_ITEM_UNDO, CMD_ITEM_REDO] {
-            let open = MenuEdits { locked: false, ctrl: false };
+            let open = MenuEdits {
+                locked: false,
+                ctrl: false,
+            };
             assert!(open.dock_command(cmd, false));
             assert!(!open.dock_command(cmd, true));
-            let locked = MenuEdits { locked: true, ctrl: false };
+            let locked = MenuEdits {
+                locked: true,
+                ctrl: false,
+            };
             assert!(!locked.dock_command(cmd, true));
             assert!(!locked.dock_command(cmd, false));
-            assert!(MenuEdits { locked: true, ctrl: true }.dock_command(cmd, true));
+            assert!(
+                MenuEdits {
+                    locked: true,
+                    ctrl: true
+                }
+                .dock_command(cmd, true)
+            );
         }
-        let locked = MenuEdits { locked: true, ctrl: false };
-        for cmd in [CMD_ITEM_SETTINGS, CMD_ITEM_LOCATE, CMD_ITEM_OPEN_FOLDER, CMD_LOCK, CMD_ADD_FILE] {
+        let locked = MenuEdits {
+            locked: true,
+            ctrl: false,
+        };
+        for cmd in [
+            CMD_ITEM_SETTINGS,
+            CMD_ITEM_LOCATE,
+            CMD_ITEM_OPEN_FOLDER,
+            CMD_LOCK,
+            CMD_ADD_FILE,
+        ] {
             assert!(locked.dock_command(cmd, true));
         }
     }
