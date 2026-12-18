@@ -37,6 +37,8 @@ pub(crate) enum Page {
     Items,
     /// Each icon: size, look, labels, and how it reacts (zoom, glow, click, motion).
     Icons,
+    /// Running apps: indicators, window clicks and the window list.
+    Running,
     /// The dock as a whole: position, length and scrolling, showing and hiding, background.
     Dock,
     /// The settings window and the application.
@@ -44,11 +46,18 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Items, Page::Icons, Page::Dock, Page::General];
+    const ALL: [Page; 5] = [
+        Page::Items,
+        Page::Icons,
+        Page::Running,
+        Page::Dock,
+        Page::General,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Page::Items => crate::i18n::tr("Items", "アイテム"),
             Page::Icons => crate::i18n::tr("Icons", "アイコン"),
+            Page::Running => crate::i18n::tr("Running", "起動中"),
             Page::Dock => crate::i18n::tr("Dock", "ドック"),
             Page::General => crate::i18n::tr("General", "全般"),
         }
@@ -58,10 +67,12 @@ impl Page {
     fn from_arg(s: &str) -> Option<Page> {
         match s.to_ascii_lowercase().as_str() {
             "items" => Some(Page::Items),
-            "icons" | "icon" | "zoom" | "labels" | "animations" | "animation" | "effects" => Some(Page::Icons),
-            "dock" | "scroll" | "appearance" | "theme" | "background" | "behavior" | "position" | "fullscreen" | "autohide" => {
-                Some(Page::Dock)
+            "icons" | "icon" | "zoom" | "labels" | "animations" | "animation" | "effects" => {
+                Some(Page::Icons)
             }
+            "running" | "windows" | "indicator" | "indicators" => Some(Page::Running),
+            "dock" | "scroll" | "appearance" | "theme" | "background" | "behavior" | "position"
+            | "fullscreen" | "autohide" => Some(Page::Dock),
             "general" => Some(Page::General),
             _ => None,
         }
@@ -70,6 +81,7 @@ impl Page {
         match self {
             Page::Items => glyph::APPS,
             Page::Icons => glyph::PHOTO,
+            Page::Running => glyph::APPS,
             Page::Dock => glyph::DOCK,
             Page::General => glyph::SETTINGS,
         }
@@ -185,7 +197,9 @@ pub(crate) fn pick_icon_file() -> Option<String> {
     let mut dlg = rfd::FileDialog::new()
         .add_filter(
             crate::i18n::tr("Images & Icons", "画像・アイコン"),
-            &["png", "ico", "svg", "jpg", "jpeg", "bmp", "gif", "exe", "dll"],
+            &[
+                "png", "ico", "svg", "jpg", "jpeg", "bmp", "gif", "exe", "dll",
+            ],
         )
         .add_filter(crate::i18n::tr("All Files", "すべてのファイル"), &["*"]);
     let icons = crate::paths::icons_dir();
@@ -210,7 +224,9 @@ impl SettingsApp {
         isolated: bool,
     ) -> Self {
         let lang = crate::i18n::apply(cfg.settings.language);
-        let selected = item.filter(|&i| i < cfg.items.len()).or(if cfg.items.is_empty() { None } else { Some(0) });
+        let selected = item
+            .filter(|&i| i < cfg.items.len())
+            .or(if cfg.items.is_empty() { None } else { Some(0) });
         let mut app = SettingsApp {
             saved: cfg.clone(),
             previewed: cfg.clone(),
@@ -273,7 +289,11 @@ impl SettingsApp {
         self.search.clear();
         let item = items::new_item(kind);
         if matches!(kind, ItemKind::Web | ItemKind::Command | ItemKind::Shortcut) {
-            self.draft = Some(Draft { item, pos, group: None });
+            self.draft = Some(Draft {
+                item,
+                pos,
+                group: None,
+            });
         } else {
             let pos = pos.min(self.cfg.items.len());
             self.cfg.items.insert(pos, item);
@@ -303,8 +323,15 @@ impl SettingsApp {
         if let Some(v) = self.programs.get(rule) {
             return v.clone();
         }
-        let path = if rule.contains('\\') || rule.contains('/') { Some(rule.to_string()) } else { crate::resolve::find_program(rule) };
-        let name = path.as_deref().map(crate::apps::file_description).filter(|s| !s.is_empty());
+        let path = if rule.contains('\\') || rule.contains('/') {
+            Some(rule.to_string())
+        } else {
+            crate::resolve::find_program(rule)
+        };
+        let name = path
+            .as_deref()
+            .map(crate::apps::file_description)
+            .filter(|s| !s.is_empty());
         let v = (path, name);
         self.programs.insert(rule.to_string(), v.clone());
         v
@@ -343,7 +370,10 @@ impl SettingsApp {
                     "一覧が置き換わりました。追加先を確認し、アイテムを再入力してください。",
                 ));
             }
-            self.selected = self.selected.filter(|&i| i < cfg.items.len()).or_else(|| cfg.items.len().checked_sub(1));
+            self.selected = self
+                .selected
+                .filter(|&i| i < cfg.items.len())
+                .or_else(|| cfg.items.len().checked_sub(1));
             self.selected_child = None;
             self.icon_picker = None;
         }
@@ -383,7 +413,9 @@ impl SettingsApp {
             return;
         }
         if self.cfg != self.previewed && !self.config_file.blocked() {
-            if self.preview_at.elapsed() >= Duration::from_millis(30) && (self.isolated || self.hwnd != 0) {
+            if self.preview_at.elapsed() >= Duration::from_millis(30)
+                && (self.isolated || self.hwnd != 0)
+            {
                 if !self.isolated {
                     self.dock_running = crate::ipc::send_preview(&self.cfg.clone().sanitized());
                 }
@@ -401,7 +433,10 @@ impl SettingsApp {
                 match self.save_pending() {
                     Ok(()) => {
                         if was_blocked {
-                            self.set_status(crate::i18n::tr("Settings saved.", "設定を保存しました。"));
+                            self.set_status(crate::i18n::tr(
+                                "Settings saved.",
+                                "設定を保存しました。",
+                            ));
                         }
                     }
                     Err(SaveError::Conflict) => {
@@ -433,13 +468,16 @@ impl SettingsApp {
             self.dock_running = !self.isolated && crate::ipc::dock_running();
             // A draft or buffered path still refers to the positions the user
             // saw. Let save_pending merge/check disk changes when it commits.
-            if self.target_edit.is_none() && self.draft.is_none()
+            if self.target_edit.is_none()
+                && self.draft.is_none()
                 && let Ok(Some(c)) = self.config_file.load(true)
             {
                 self.accept_file(c);
             }
             self.refresh_skins(false);
-            if self.shortcut_job.is_none() && self.draft.is_none() && self.target_edit.is_none()
+            if self.shortcut_job.is_none()
+                && self.draft.is_none()
+                && self.target_edit.is_none()
                 && let Some((kind, pos)) = take_request()
             {
                 self.start_new(kind, pos);
@@ -465,7 +503,10 @@ impl SettingsApp {
     /// Follows the chosen theme (and the Windows setting when it is "auto").
     fn update_theme(&mut self, ctx: &egui::Context) {
         let wanted = (self.cfg.settings.theme, self.cfg.settings.glass);
-        if self.dark.is_some() && self.theme_seen == Some(wanted) && self.theme_checked.elapsed() < Duration::from_secs(2) {
+        if self.dark.is_some()
+            && self.theme_seen == Some(wanted)
+            && self.theme_checked.elapsed() < Duration::from_secs(2)
+        {
             return;
         }
         self.theme_checked = Instant::now();
@@ -506,11 +547,22 @@ impl SettingsApp {
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text(crate::i18n::tr("Search settings", "設定を検索"))
                         .desired_width(ui.available_width().clamp(110.0, 240.0))
-                        .margin(egui::Margin { left: if icons { 30 } else { 10 }, right: 10, top: 6, bottom: 6 }),
+                        .margin(egui::Margin {
+                            left: if icons { 30 } else { 10 },
+                            right: 10,
+                            top: 6,
+                            bottom: 6,
+                        }),
                 );
                 if icons {
                     let p = egui::pos2(r.rect.left() + 16.0, r.rect.center().y);
-                    ui.painter().text(p, egui::Align2::CENTER_CENTER, glyph::SEARCH, egui::FontId::new(13.0, egui::FontFamily::Name("icons".into())), ui.visuals().weak_text_color());
+                    ui.painter().text(
+                        p,
+                        egui::Align2::CENTER_CENTER,
+                        glyph::SEARCH,
+                        egui::FontId::new(13.0, egui::FontFamily::Name("icons".into())),
+                        ui.visuals().weak_text_color(),
+                    );
                 }
                 if r.changed() && !self.search.is_empty() {
                     ui.ctx().request_repaint();
@@ -531,8 +583,11 @@ impl SettingsApp {
         ui::card(ui, &heading, |ui| {
             if found.is_empty() {
                 ui.label(
-                    RichText::new(crate::i18n::tr("No matching settings found.", "見つかりませんでした。"))
-                        .weak(),
+                    RichText::new(crate::i18n::tr(
+                        "No matching settings found.",
+                        "見つかりませんでした。",
+                    ))
+                    .weak(),
                 );
                 return;
             }
@@ -575,7 +630,11 @@ impl SettingsApp {
         }
         ui.horizontal(|ui| {
             let msg = match &self.status {
-                _ if !self.config_file.blocked() && ui.input(|i| !i.raw.hovered_files.is_empty()) => self.file_drop_hint().into(),
+                _ if !self.config_file.blocked()
+                    && ui.input(|i| !i.raw.hovered_files.is_empty()) =>
+                {
+                    self.file_drop_hint().into()
+                }
                 Some((s, t)) if t.elapsed() < Duration::from_secs(8) => s.clone(),
                 _ if self.config_file.blocked() => return,
                 _ => crate::i18n::tr(
@@ -605,10 +664,13 @@ impl SettingsApp {
                 Ok(snapshot) => self.replacement = Some(snapshot),
                 Err(e) => {
                     self.confirm = None;
-                    self.set_status(format!("{}: {e}", crate::i18n::tr(
-                        "Cannot verify the current file. Replacement cancelled",
-                        "現在のファイルを確認できないため上書きを中止しました",
-                    )));
+                    self.set_status(format!(
+                        "{}: {e}",
+                        crate::i18n::tr(
+                            "Cannot verify the current file. Replacement cancelled",
+                            "現在のファイルを確認できないため上書きを中止しました",
+                        )
+                    ));
                     return;
                 }
             }
@@ -653,6 +715,14 @@ impl SettingsApp {
                 )
                 .to_string(),
             ),
+            Confirm::ResetPage(Page::Running) => (
+                crate::i18n::tr("Reset to Defaults", "初期値に戻す"),
+                crate::i18n::tr(
+                    "Reset running indicators and window management to their defaults. Dock items and other tabs stay as they are. Continue?",
+                    "起動中の印とウィンドウ操作を初期値に戻します。ドックのアイテムとほかのタブはそのまま残ります。よろしいですか？",
+                )
+                .to_string(),
+            ),
             Confirm::ResetPage(Page::Dock) => (
                 crate::i18n::tr("Reset to Defaults", "初期値に戻す"),
                 crate::i18n::tr(
@@ -673,30 +743,39 @@ impl SettingsApp {
         let mut reload = false;
         let mut close = false;
         let mut ok = false;
-        let resp = egui::Modal::new(egui::Id::unique("golideck-confirm")).frame(ui::dialog_frame(ctx)).show(ctx, |ui| {
-            ui.set_width(400.0);
-            ui.label(RichText::new(title).size(17.0).strong());
-            ui.add_space(6.0);
-            ui.label(body);
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if kind == Confirm::Conflict {
-                    reload = ui.button(crate::i18n::tr("Reload file", "ファイルを読み込む")).clicked();
-                    ok = ui.button(crate::i18n::tr("Back up and overwrite", "退避して上書き")).clicked();
-                    return;
-                }
-                if ui
-                    .add(egui::Button::new(crate::i18n::tr("Yes", "はい")).min_size(Vec2::new(80.0, 26.0)))
-                    .clicked()
-                {
-                    ok = true;
-                    close = true;
-                }
-                if ui.button(crate::i18n::tr("Cancel", "キャンセル")).clicked() {
-                    close = true;
-                }
+        let resp = egui::Modal::new(egui::Id::unique("golideck-confirm"))
+            .frame(ui::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(RichText::new(title).size(17.0).strong());
+                ui.add_space(6.0);
+                ui.label(body);
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if kind == Confirm::Conflict {
+                        reload = ui
+                            .button(crate::i18n::tr("Reload file", "ファイルを読み込む"))
+                            .clicked();
+                        ok = ui
+                            .button(crate::i18n::tr("Back up and overwrite", "退避して上書き"))
+                            .clicked();
+                        return;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(crate::i18n::tr("Yes", "はい"))
+                                .min_size(Vec2::new(80.0, 26.0)),
+                        )
+                        .clicked()
+                    {
+                        ok = true;
+                        close = true;
+                    }
+                    if ui.button(crate::i18n::tr("Cancel", "キャンセル")).clicked() {
+                        close = true;
+                    }
+                });
             });
-        });
         if reload {
             self.replacement = None;
             match self.config_file.load(false) {
@@ -712,14 +791,22 @@ impl SettingsApp {
         } else if ok {
             match kind {
                 Confirm::Conflict => {
-                    let Some(original) = self.replacement.take() else { return };
-                    match self.config_file.replace_confirmed(&self.cfg.clone().sanitized(), &original) {
+                    let Some(original) = self.replacement.take() else {
+                        return;
+                    };
+                    match self
+                        .config_file
+                        .replace_confirmed(&self.cfg.clone().sanitized(), &original)
+                    {
                         Ok(_) => self.mark_saved(),
                         Err(e) => {
-                            self.set_status(format!("{}: {e}", crate::i18n::tr(
-                                "File changed or save failed. Edits still pending",
-                                "ファイルが変わったか、保存に失敗しました。変更は未保存です",
-                            )));
+                            self.set_status(format!(
+                                "{}: {e}",
+                                crate::i18n::tr(
+                                    "File changed or save failed. Edits still pending",
+                                    "ファイルが変わったか、保存に失敗しました。変更は未保存です",
+                                )
+                            ));
                             self.confirm = None;
                         }
                     }
@@ -776,7 +863,11 @@ impl eframe::App for SettingsApp {
     /// The whole window is painted by `ui::paint_background`; a transparent window
     /// starts clear so the blurred desktop can show through.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if self.transparent_window { [0.0; 4] } else { [0.0, 0.0, 0.0, 1.0] }
+        if self.transparent_window {
+            [0.0; 4]
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -821,12 +912,21 @@ impl eframe::App for SettingsApp {
         // cards for their shadows.)
         let avail = (ctx.content_rect().width() - 44.0).max(200.0);
         self.wide = avail >= TWO_COLUMNS_FROM;
-        self.col_w = avail.min(if self.wide { TWO_COLUMNS_MAX } else { ONE_COLUMN_MAX });
+        self.col_w = avail.min(if self.wide {
+            TWO_COLUMNS_MAX
+        } else {
+            ONE_COLUMN_MAX
+        });
         let col_w = self.col_w;
 
         // The dock's items stay on top whatever the tab, with the tabs below them.
         egui::Panel::top("tabs")
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, right: 22, top: 10, bottom: 2 }))
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                left: 22,
+                right: 22,
+                top: 10,
+                bottom: 2,
+            }))
             .show_separator_line(false)
             .show(ui, |ui| {
                 ui::centered(ui, col_w, |ui| {
@@ -839,7 +939,12 @@ impl eframe::App for SettingsApp {
                 });
             });
         egui::Panel::bottom("status")
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 22, right: 22, top: 2, bottom: 8 }))
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                left: 22,
+                right: 22,
+                top: 2,
+                bottom: 8,
+            }))
             .show_separator_line(false)
             .show(ui, |ui| {
                 ui::centered(ui, col_w, |ui| {
@@ -849,28 +954,42 @@ impl eframe::App for SettingsApp {
                     });
                 });
             });
-        let _page_scroll_y = egui::CentralPanel::no_frame().show(ui, |ui| {
-            let searching = !self.search.trim().is_empty();
-            let margin = egui::Margin { left: 22, right: 22, top: 12, bottom: 16 };
-            // Each tab keeps its own scroll position (one opened for the first time starts at the top).
-            let salt = if searching { None } else { Some(self.page) };
-            egui::ScrollArea::vertical().id_salt(("page-scroll", salt)).auto_shrink([false, false]).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
-                    ui::centered(ui, col_w, |ui| {
-                        if searching {
-                            self.search_results(ui);
-                            return;
-                        }
-                        match self.page {
-                            Page::Items => self.item_editor_area(ui),
-                            Page::Icons => self.icons_page(ui),
-                            Page::Dock => self.dock_page(ui),
-                            Page::General => self.general_page(ui),
-                        }
-                    });
-                });
-            }).state.clamped_offset().y
-        }).inner;
+        let _page_scroll_y = egui::CentralPanel::no_frame()
+            .show(ui, |ui| {
+                let searching = !self.search.trim().is_empty();
+                let margin = egui::Margin {
+                    left: 22,
+                    right: 22,
+                    top: 12,
+                    bottom: 16,
+                };
+                // Each tab keeps its own scroll position (one opened for the first time starts at the top).
+                let salt = if searching { None } else { Some(self.page) };
+                egui::ScrollArea::vertical()
+                    .id_salt(("page-scroll", salt))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                            ui::centered(ui, col_w, |ui| {
+                                if searching {
+                                    self.search_results(ui);
+                                    return;
+                                }
+                                match self.page {
+                                    Page::Items => self.item_editor_area(ui),
+                                    Page::Icons => self.icons_page(ui),
+                                    Page::Running => self.running_page(ui),
+                                    Page::Dock => self.dock_page(ui),
+                                    Page::General => self.general_page(ui),
+                                }
+                            });
+                        });
+                    })
+                    .state
+                    .clamped_offset()
+                    .y
+            })
+            .inner;
         self.drag_ghost(&ctx);
         self.settings_file_drop(&ctx);
         self.shortcut_dialog(&ctx);
@@ -901,20 +1020,38 @@ fn set_window_icon(cc: &eframe::CreationContext<'_>) {
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON,
-        SendMessageW, WM_SETICON,
+        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON,
+        SM_CXSMICON, SendMessageW, WM_SETICON,
     };
-    let Ok(handle) = cc.window_handle() else { return };
-    let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+    let Ok(handle) = cc.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else {
+        return;
+    };
     let hwnd = HWND(h.hwnd.get() as *mut _);
     unsafe {
-        let Ok(module) = GetModuleHandleW(None) else { return };
+        let Ok(module) = GetModuleHandleW(None) else {
+            return;
+        };
         for (which, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
             let px = GetSystemMetrics(metric);
             // MAKEINTRESOURCE(1)
             let name = windows::core::PCWSTR(std::ptr::dangling::<u16>());
-            if let Ok(icon) = LoadImageW(Some(module.into()), name, IMAGE_ICON, px, px, LR_DEFAULTCOLOR) {
-                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
+            if let Ok(icon) = LoadImageW(
+                Some(module.into()),
+                name,
+                IMAGE_ICON,
+                px,
+                px,
+                LR_DEFAULTCOLOR,
+            ) {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(which as usize)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
             }
         }
     }
@@ -922,7 +1059,9 @@ fn set_window_icon(cc: &eframe::CreationContext<'_>) {
 
 /// Brings an already open settings window to the front. Returns true if one exists.
 fn focus_existing() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
     unsafe {
         for name in [crate::ipc::SETTINGS_TITLE_EN, crate::ipc::SETTINGS_TITLE_JA] {
             let title = windows::core::HSTRING::from(name);
@@ -970,13 +1109,21 @@ fn take_request() -> Option<(ItemKind, usize)> {
     let _ = std::fs::remove_file(&path);
     let mut parts = text.split_whitespace();
     let kind = kind_from_arg(parts.next()?);
-    let pos = parts.next().and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
+    let pos = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(usize::MAX);
     Some((kind, pos))
 }
 
 /// Opens the settings window. `item` selects an item; `new` starts adding an item of
 /// that kind at that position (from the dock's menu).
-pub fn run(item: Option<usize>, new: Option<(ItemKind, usize)>, page: Option<&str>, ui_script: Option<&str>) {
+pub fn run(
+    item: Option<usize>,
+    new: Option<(ItemKind, usize)>,
+    page: Option<&str>,
+    ui_script: Option<&str>,
+) {
     // A window driven by a test script (debug builds) stays out of the way: it opens in
     // the background, under another title, and talks to no dock.
     #[cfg(debug_assertions)]
@@ -997,7 +1144,10 @@ pub fn run(item: Option<usize>, new: Option<(ItemKind, usize)>, page: Option<&st
         let _ = std::fs::remove_file(request_path());
     }
     unsafe {
-        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let _ = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        );
     }
     let mut file = ConfigFile::new();
     let cfg = crate::dock::load_or_create_config(&mut file);
@@ -1015,7 +1165,9 @@ pub fn run(item: Option<usize>, new: Option<(ItemKind, usize)>, page: Option<&st
         // No eframe icon: the window gets the exe's own icon below.
         .with_icon(egui::IconData::default());
     if isolated {
-        viewport = viewport.with_active(false).with_position([-24000.0, -24000.0]);
+        viewport = viewport
+            .with_active(false)
+            .with_position([-24000.0, -24000.0]);
     }
     // Windows 11: a transparent window, so the system backdrop (blurred desktop) can show
     // through the glass. A test window stays opaque, so its screenshots show the colors.
@@ -1023,7 +1175,10 @@ pub fn run(item: Option<usize>, new: Option<(ItemKind, usize)>, page: Option<&st
     if transparent {
         viewport = viewport.with_transparent(true);
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
     let mut app = SettingsApp::new(cfg, file, item, new, page, isolated);
     app.transparent_window = transparent;
     #[cfg(debug_assertions)]

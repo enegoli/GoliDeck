@@ -146,9 +146,10 @@ impl Dock {
             self.reload_icons();
         }
         if let Some(owner) = self.stack_owner()
-            && owners.contains(&owner) {
-                self.open_stack(owner);
-            }
+            && owners.contains(&owner)
+        {
+            self.open_stack(owner);
+        }
     }
 
     /// Titles are per page; an existing site icon doesn't imply the page has a title.
@@ -184,7 +185,12 @@ impl Dock {
         if let Some(title) = &info.title {
             let untitled =
                 |it: &Item| same(it) && crate::web::placeholder_title(&it.title, &info.url);
-            if self.cfg.items.iter().any(|it| untitled(it) || it.children.iter().any(untitled)) {
+            if self
+                .cfg
+                .items
+                .iter()
+                .any(|it| untitled(it) || it.children.iter().any(untitled))
+            {
                 let mut edit = self.cfg.clone();
                 for item in &mut edit.items {
                     if untitled(item) {
@@ -204,9 +210,10 @@ impl Dock {
         if info.icon.is_some() {
             for (i, item) in self.cfg.items.iter().enumerate() {
                 if (same(item) || item.children.iter().any(same))
-                    && let Some(slot) = self.icons.get_mut(i) {
-                        *slot = None;
-                    }
+                    && let Some(slot) = self.icons.get_mut(i)
+                {
+                    *slot = None;
+                }
             }
             self.stack_icons.clear();
             self.reload_icons();
@@ -223,7 +230,13 @@ impl Dock {
     }
 
     pub(crate) fn check_recycle(&mut self) {
-        if !self.window_visible || !self.cfg.items.iter().any(|i| i.kind == ItemKind::RecycleBin) {
+        if !self.window_visible
+            || !self
+                .cfg
+                .items
+                .iter()
+                .any(|i| i.kind == ItemKind::RecycleBin)
+        {
             return;
         }
         let full = query_recycle_full();
@@ -231,9 +244,10 @@ impl Dock {
             self.recycle_full = full;
             for (i, item) in self.cfg.items.iter().enumerate() {
                 if item.kind == ItemKind::RecycleBin
-                    && let Some(slot) = self.icons.get_mut(i) {
-                        *slot = None;
-                    }
+                    && let Some(slot) = self.icons.get_mut(i)
+                {
+                    *slot = None;
+                }
             }
             self.reload_icons();
         }

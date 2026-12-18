@@ -326,6 +326,11 @@ fn resolve(item: &Item, path: &Path) -> Result<Item, Reason> {
     direct(item.clone(), inspect(path)?)
 }
 
+/// Read-only registration lookup. Never copy a link, preserve icons or launch a target.
+pub(crate) fn window_target(item: &Item) -> Option<Item> {
+    resolve(item, &source_path(item)).ok()
+}
+
 fn preserve_icon(item: &mut Item, original: &Item) {
     if original.icon.is_empty() && !item.icon.is_empty() {
         item.icon = storage::preserve_icon(&item.icon, &item.target);

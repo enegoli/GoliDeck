@@ -29,7 +29,9 @@ use windows::core::{HSTRING, PCWSTR, w};
 use super::Bmp;
 use super::gfx::{Mask, RectF};
 use super::menu::MenuEdits;
-use super::{Action, DOCK_HWND, Dock, MAX_FOLDER_WATCHES, launch, lparam_point, run_action, with_dock};
+use super::{
+    Action, DOCK_HWND, Dock, MAX_FOLDER_WATCHES, launch, lparam_point, run_action, with_dock,
+};
 use crate::config::{Item, ItemKind, StackEffect};
 use crate::watch::DirWatch;
 
@@ -55,7 +57,13 @@ pub(crate) struct Entry {
 
 impl Entry {
     fn new(item: Item, child: Option<usize>, placeholder: bool) -> Self {
-        Self { item, child, placeholder, icon: None, label: None }
+        Self {
+            item,
+            child,
+            placeholder,
+            icon: None,
+            label: None,
+        }
     }
 
     /// An empty target uses only the built-in fallback, even if the first
@@ -183,12 +191,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if (wp.0 as u16) == VK_ESCAPE.0 && !MENU_OPEN.load(Ordering::SeqCst) {
                 unsafe {
-                    let _ = PostMessageW(
-                        Some(dock_hwnd()),
-                        WM_APP_STACK_CLOSE,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
+                    let _ =
+                        PostMessageW(Some(dock_hwnd()), WM_APP_STACK_CLOSE, WPARAM(0), LPARAM(0));
                 }
                 return LRESULT(0);
             }
@@ -201,12 +205,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 && other != DOCK_HWND.load(Ordering::SeqCst)
             {
                 unsafe {
-                    let _ = PostMessageW(
-                        Some(dock_hwnd()),
-                        WM_APP_STACK_CLOSE,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
+                    let _ =
+                        PostMessageW(Some(dock_hwnd()), WM_APP_STACK_CLOSE, WPARAM(0), LPARAM(0));
                 }
             }
             return LRESULT(0);
@@ -264,7 +264,9 @@ fn locked_group_allows_navigation_but_not_removal_or_moving() {
 fn show_menu(req: &MenuReq) -> u32 {
     let owner = dock_hwnd();
     unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return 0 };
+        let Ok(menu) = CreatePopupMenu() else {
+            return 0;
+        };
         let add = |id: u32, text: &str| {
             let flags = if stack_command_enabled(id, req.edits.enabled()) {
                 MF_STRING
@@ -274,14 +276,26 @@ fn show_menu(req: &MenuReq) -> u32 {
             let _ = AppendMenuW(menu, flags, id as usize, &HSTRING::from(text));
         };
         if launch::locatable(&req.item) {
-            add(SCMD_LOCATE, crate::i18n::tr("Open File Location", "ファイルの場所を開く"));
+            add(
+                SCMD_LOCATE,
+                crate::i18n::tr("Open File Location", "ファイルの場所を開く"),
+            );
         }
         if req.child.is_some() {
-            add(SCMD_TO_DOCK, crate::i18n::tr("Move to Dock", "ドックへ移動"));
-            add(SCMD_REMOVE, crate::i18n::tr("Remove from Group", "グループから削除"));
+            add(
+                SCMD_TO_DOCK,
+                crate::i18n::tr("Move to Dock", "ドックへ移動"),
+            );
+            add(
+                SCMD_REMOVE,
+                crate::i18n::tr("Remove from Group", "グループから削除"),
+            );
         }
         if req.folder.is_some() {
-            add(SCMD_OPEN_FOLDER, crate::i18n::tr("Open Folder", "フォルダを開く"));
+            add(
+                SCMD_OPEN_FOLDER,
+                crate::i18n::tr("Open Folder", "フォルダを開く"),
+            );
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         add(
@@ -330,7 +344,11 @@ impl FolderEntry {
         let placeholder = self.attributes & (0x1000 | 0x40000 | 0x400000) != 0;
         let path = self.path.to_string_lossy();
         let item = if placeholder {
-            let name = if self.file { self.path.file_stem() } else { self.path.file_name() };
+            let name = if self.file {
+                self.path.file_stem()
+            } else {
+                self.path.file_name()
+            };
             Item::shortcut(name.unwrap_or_default().to_string_lossy(), path)
         } else {
             load_local(&path)
@@ -350,11 +368,17 @@ fn first_entries(
     for entry in entries {
         if first.len() < limit {
             first.push(entry);
-        } else if let Some(mut last) = first.peek_mut() && entry < *last {
+        } else if let Some(mut last) = first.peek_mut()
+            && entry < *last
+        {
             *last = entry;
         }
     }
-    first.into_sorted_vec().into_iter().map(|e| e.into_entry(&mut load_local)).collect()
+    first
+        .into_sorted_vec()
+        .into_iter()
+        .map(|e| e.into_entry(&mut load_local))
+        .collect()
 }
 
 /// Items shown by a stack, or a message when there is nothing to show.
@@ -400,8 +424,11 @@ pub(crate) fn contents(stack: &Item, limit: usize) -> (Vec<Entry>, Option<String
             return None;
         }
         Some(FolderEntry {
-            file: !meta.is_dir(), key: name.to_lowercase(), order,
-            path: e.path(), attributes: meta.file_attributes(),
+            file: !meta.is_dir(),
+            key: name.to_lowercase(),
+            order,
+            path: e.path(),
+            attributes: meta.file_attributes(),
         })
     });
     let items = first_entries(entries, limit.min(MAX_FOLDER_ENTRIES), |path| {
@@ -436,7 +463,9 @@ impl Dock {
         if self.stack_owner() == Some(idx) {
             self.close_stack();
         } else {
-            if !self.offscreen && let Some(item) = self.cfg.items.get(idx).filter(|i| i.is_folder_stack()) {
+            if !self.offscreen
+                && let Some(item) = self.cfg.items.get(idx).filter(|i| i.is_folder_stack())
+            {
                 let path = PathBuf::from(crate::util::expand_env(item.target.trim()));
                 DirWatch::ensure_folder(&mut self.watches, path, MAX_FOLDER_WATCHES);
             }
@@ -555,13 +584,21 @@ impl Dock {
 
     pub(crate) fn stack_click(&mut self, x: i32, y: i32) -> Option<Action> {
         let i = self.stack_hit(x, y)?;
-        let item = self.stack.as_ref()?.entries.get(i)?.item.clone();
+        let (item, owner, child) = {
+            let p = self.stack.as_ref()?;
+            let e = p.entries.get(i)?;
+            (e.item.clone(), p.owner, e.child)
+        };
         self.close_stack();
         match item.kind {
             ItemKind::Settings => Some(Action::OpenSettings(None)),
             ItemKind::Quit => Some(Action::Quit),
             ItemKind::Shortcut | ItemKind::RecycleBin | ItemKind::Web | ItemKind::Command => {
-                launch::launch(&item, Vec::new());
+                if let Some(child) = child {
+                    self.activate_running(owner, Some(child));
+                } else {
+                    launch::launch(&item, Vec::new());
+                }
                 None
             }
             ItemKind::Separator | ItemKind::ScrollBoundary | ItemKind::Stack | ItemKind::Group => {
@@ -652,7 +689,6 @@ impl Dock {
             _ => None,
         }
     }
-
 }
 
 #[cfg(test)]

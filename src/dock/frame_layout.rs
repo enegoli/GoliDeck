@@ -78,13 +78,17 @@ impl FrameLayout {
     /// Which scroll button (if any) contains `pos`.
     pub fn hit_scroll_btn(&self, pos: f32) -> Option<ScrollDir> {
         if let Some((a, b)) = self.btn_prev
-            && pos >= a && pos < b {
-                return Some(ScrollDir::Prev);
-            }
+            && pos >= a
+            && pos < b
+        {
+            return Some(ScrollDir::Prev);
+        }
         if let Some((a, b)) = self.btn_next
-            && pos >= a && pos < b {
-                return Some(ScrollDir::Next);
-            }
+            && pos >= a
+            && pos < b
+        {
+            return Some(ScrollDir::Next);
+        }
         None
     }
 
@@ -92,14 +96,15 @@ impl FrameLayout {
     /// so scrolled-out items never cross into fixed prefix/suffix regions.
     pub fn slot_is_before(&self, si: usize, along: f32) -> bool {
         if self.is_scrollable_slot(si)
-            && let Some((c0, c1)) = self.clip {
-                if along < c0 {
-                    return false;
-                }
-                if along > c1 {
-                    return true;
-                }
+            && let Some((c0, c1)) = self.clip
+        {
+            if along < c0 {
+                return false;
             }
+            if along > c1 {
+                return true;
+            }
+        }
         self.slots
             .get(si)
             .map(|s| along > s.center())
@@ -114,9 +119,10 @@ impl FrameLayout {
         for (si, s) in self.slots.iter().enumerate() {
             if self.is_scrollable_slot(si)
                 && let Some((a, b)) = self.clip
-                    && (pos < a || pos >= b) {
-                        continue;
-                    }
+                && (pos < a || pos >= b)
+            {
+                continue;
+            }
             if pos >= s.start && pos < s.end() {
                 return Some(si);
             }
@@ -170,13 +176,15 @@ impl Dock {
             .map(SlotRef::Item)
             .collect();
         if let Some(d) = &self.drag
-            && !d.off {
-                order.insert(d.insert.min(order.len()), SlotRef::Gap);
-            }
+            && !d.off
+        {
+            order.insert(d.insert.min(order.len()), SlotRef::Gap);
+        }
         if let Some(e) = &self.ext_drag
-            && let DropAt::Insert(i) = e.at {
-                order.insert(i.min(order.len()), SlotRef::Gap);
-            }
+            && let DropAt::Insert(i) = e.at
+        {
+            order.insert(i.min(order.len()), SlotRef::Gap);
+        }
         // Removed items shrinking away, at the place they had.
         for (k, gh) in self.ghosts.iter().enumerate() {
             let mut pos = 0;
@@ -189,7 +197,19 @@ impl Dock {
             }
             order.insert(pos, SlotRef::Ghost(k));
         }
+        if self.show_minimized_slot() {
+            order.push(SlotRef::Minimized);
+        }
         order
+    }
+
+    fn show_minimized_slot(&self) -> bool {
+        self.cfg.running.management
+            && self.running.minimized_count() > 0
+            && !matches!(
+                self.cfg.running.minimized_view,
+                crate::config::MinimizedView::Registered
+            )
     }
 
     pub(crate) fn compute_layout(&self) -> FrameLayout {
@@ -205,7 +225,7 @@ impl Dock {
                 .map(|it| it.kind == ItemKind::Separator)
                 .unwrap_or(false),
             SlotRef::Ghost(k) => self.ghosts.get(k).map(|g| g.separator).unwrap_or(false),
-            SlotRef::Gap => false,
+            SlotRef::Gap | SlotRef::Minimized => false,
         }
     }
 
@@ -217,7 +237,7 @@ impl Dock {
                 .get(i)
                 .map(|it| it.kind == ItemKind::ScrollBoundary)
                 .unwrap_or(false),
-            SlotRef::Ghost(_) | SlotRef::Gap => false,
+            SlotRef::Ghost(_) | SlotRef::Gap | SlotRef::Minimized => false,
         }
     }
 
@@ -253,7 +273,7 @@ impl Dock {
                 Some(gh) => 1.0 - ease(now.duration_since(gh.started).as_secs_f32() / dur),
                 None => 0.0,
             },
-            SlotRef::Gap => 1.0,
+            SlotRef::Gap | SlotRef::Minimized => 1.0,
         }
     }
 
@@ -331,9 +351,10 @@ impl Dock {
         // Items that are gliding to a new place are drawn where they are now.
         for (r, slot) in order.iter().zip(sec.rest.iter_mut()) {
             if let SlotRef::Item(i) = r
-                && let Some(p) = self.ids.get(*i).and_then(|id| self.content_pos.get(id)) {
-                    slot.0 = *p;
-                }
+                && let Some(p) = self.ids.get(*i).and_then(|id| self.content_pos.get(id))
+            {
+                slot.0 = *p;
+            }
         }
         let view_len = if order.is_empty() {
             g.size
@@ -367,7 +388,8 @@ impl Dock {
         let mid_r1 = mid_r0 + sec.middle_view_len;
         let clip = scrolling.then(|| axis.map_span(mid_r0, mid_r1));
         let scroll_range = scrolling.then_some((sec.mid_start, sec.mid_end));
-        let btn_prev = (sec.btn_w > 0.0).then(|| axis.map_span(rest_start + sec.prefix_len, mid_r0));
+        let btn_prev =
+            (sec.btn_w > 0.0).then(|| axis.map_span(rest_start + sec.prefix_len, mid_r0));
         let btn_next = (sec.btn_w > 0.0).then(|| axis.map_span(mid_r1, mid_r1 + sec.btn_w));
 
         let slide = matches!(
@@ -436,7 +458,7 @@ impl Dock {
         let i = self.layout.hit(along)?;
         match self.layout.order.get(i)? {
             SlotRef::Item(idx) => Some(*idx),
-            SlotRef::Gap | SlotRef::Ghost(_) => None,
+            SlotRef::Gap | SlotRef::Ghost(_) | SlotRef::Minimized => None,
         }
     }
 }
@@ -486,10 +508,11 @@ pub(crate) fn matching_ids(old: &[Item], new: &[Item]) -> Vec<Option<usize>> {
         for (k, n) in (run_start..i).enumerate() {
             if let Some(&j) = candidates.get(k)
                 && (old[j].kind == new[n].kind
-                    || (new[n].kind == ItemKind::Web && crate::shortcuts::is_shortcut(&old[j]))) {
-                    out[n] = Some(j);
-                    used[j] = true;
-                }
+                    || (new[n].kind == ItemKind::Web && crate::shortcuts::is_shortcut(&old[j])))
+            {
+                out[n] = Some(j);
+                used[j] = true;
+            }
         }
     }
     out
@@ -542,12 +565,36 @@ mod tests {
         let mut lay = FrameLayout {
             order: (0..6).map(SlotRef::Item).collect(),
             slots: vec![
-                Slot { start: 100.0, len: 48.0, scale: 1.0 },
-                Slot { start: 128.0, len: 48.0, scale: 1.0 },
-                Slot { start: 176.0, len: 48.0, scale: 1.0 },
-                Slot { start: 224.0, len: 48.0, scale: 1.0 },
-                Slot { start: 272.0, len: 48.0, scale: 1.0 },
-                Slot { start: 300.0, len: 48.0, scale: 1.0 },
+                Slot {
+                    start: 100.0,
+                    len: 48.0,
+                    scale: 1.0,
+                },
+                Slot {
+                    start: 128.0,
+                    len: 48.0,
+                    scale: 1.0,
+                },
+                Slot {
+                    start: 176.0,
+                    len: 48.0,
+                    scale: 1.0,
+                },
+                Slot {
+                    start: 224.0,
+                    len: 48.0,
+                    scale: 1.0,
+                },
+                Slot {
+                    start: 272.0,
+                    len: 48.0,
+                    scale: 1.0,
+                },
+                Slot {
+                    start: 300.0,
+                    len: 48.0,
+                    scale: 1.0,
+                },
             ],
             clip: Some((176.0, 272.0)),
             scroll_range: Some((1, 5)),

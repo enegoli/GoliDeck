@@ -82,18 +82,19 @@ impl Dock {
         let n = p.cells.len();
         // Pill or panel of liquid glass: cool tinted body, curved top gloss, faint lower
         // caustic bounce and a crisp prism-tinted rim.
-        let framed = |cv: &mut Canvas, r: &RectF, radius: f32, rgb: [u8; 3], a: f32, border: f32| {
-            cv.fill_round_rect(r, radius, rgb, a);
-            let h = r.bottom - r.top;
-            let gloss = rectf(r.left, r.top, r.right, r.top + h * 0.46);
-            cv.set_clip(Some(&gloss));
-            cv.fill_round_rect(r, radius, [224, 242, 255], 0.11 * a);
-            let caustic = rectf(r.left, r.bottom - h * 0.24, r.right, r.bottom);
-            cv.set_clip(Some(&caustic));
-            cv.fill_round_rect(r, radius, [232, 224, 255], 0.06 * a);
-            cv.set_clip(None);
-            cv.stroke_round_rect(r, radius, [235, 246, 255], border);
-        };
+        let framed =
+            |cv: &mut Canvas, r: &RectF, radius: f32, rgb: [u8; 3], a: f32, border: f32| {
+                cv.fill_round_rect(r, radius, rgb, a);
+                let h = r.bottom - r.top;
+                let gloss = rectf(r.left, r.top, r.right, r.top + h * 0.46);
+                cv.set_clip(Some(&gloss));
+                cv.fill_round_rect(r, radius, [224, 242, 255], 0.11 * a);
+                let caustic = rectf(r.left, r.bottom - h * 0.24, r.right, r.bottom);
+                cv.set_clip(Some(&caustic));
+                cv.fill_round_rect(r, radius, [232, 224, 255], 0.06 * a);
+                cv.set_clip(None);
+                cv.stroke_round_rect(r, radius, [235, 246, 255], border);
+            };
         // The popups follow the built-in theme (a skin keeps the neutral dark look).
         let (body, hover_body) = if self.uses_theme_colors() && !self.dark {
             ([42, 52, 74], [74, 90, 122])
@@ -139,12 +140,28 @@ impl Dock {
                     let cy = lerp(p.origin.1, fy, pi);
                     let k = lerp(0.55, 1.0, pi) * if hovered { 1.12 } else { 1.0 };
                     let half = p.icon_px * k * 0.5;
+                    let icon = rectf(cx - half, cy - half, cx + half, cy + half);
                     if let Some(bmp) = &e.icon {
-                        draw_fit(
+                        draw_fit(&mut cv, bmp, &icon, pi);
+                    }
+                    if let Some(child) = e.child {
+                        let pad = 18.0 * s;
+                        let bounds = rectf(
+                            icon.left - pad,
+                            icon.top - pad,
+                            icon.right + pad,
+                            icon.bottom + pad,
+                        );
+                        self.draw_stack_indicator(
                             &mut cv,
-                            bmp,
-                            &rectf(cx - half, cy - half, cx + half, cy + half),
-                            pi,
+                            super::super::render::indicator::StackMark {
+                                owner: p.owner,
+                                child,
+                                icon,
+                                bounds,
+                                image: e.icon.as_deref(),
+                                opacity: pi,
+                            },
                         );
                     }
                 }
@@ -181,7 +198,12 @@ impl Dock {
                     cv.draw_mask(l, p.title_pos.0, p.title_pos.1, text_rgb, t * text_a);
                     let y = (p.title_pos.1 + th + 4.0 * s).round();
                     cv.fill_rect(
-                        &rectf(p.panel.left + 12.0 * s, y, p.panel.right - 12.0 * s, y + 1.0),
+                        &rectf(
+                            p.panel.left + 12.0 * s,
+                            y,
+                            p.panel.right - 12.0 * s,
+                            y + 1.0,
+                        ),
                         [255, 255, 255],
                         0.15 * t,
                     );
@@ -192,6 +214,23 @@ impl Dock {
                     }
                     if let Some(bmp) = &e.icon {
                         draw_fit(&mut cv, bmp, &c.icon, t);
+                    }
+                    if let Some(child) = e.child {
+                        let mut bounds = c.hit;
+                        if e.label.is_some() {
+                            bounds.bottom = bounds.bottom.min(c.text.1);
+                        }
+                        self.draw_stack_indicator(
+                            &mut cv,
+                            super::super::render::indicator::StackMark {
+                                owner: p.owner,
+                                child,
+                                icon: c.icon,
+                                bounds,
+                                image: e.icon.as_deref(),
+                                opacity: t,
+                            },
+                        );
                     }
                     if let Some((l, _, _)) = &e.label {
                         cv.draw_mask(l, c.text.0, c.text.1, text_rgb, t * text_a);
@@ -204,7 +243,10 @@ impl Dock {
         self.stack_surf = surf;
         if !self.offscreen {
             let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-            if let Err(e) = self.stack_surf.present_alpha(self.stack_hwnd, p.pos, None, a) {
+            if let Err(e) = self
+                .stack_surf
+                .present_alpha(self.stack_hwnd, p.pos, None, a)
+            {
                 crate::util::log(&format!("stack present failed: {e}"));
             }
         }

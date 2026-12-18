@@ -44,6 +44,7 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 - Translucent Liquid Glass-style default background, plus native support for RocketDock skins (`Background.png` / `Separator.png` and `.ini`)
 - Configurable hover glow, reflections, click bounce, and add/remove/reorder/show-hide animations, with a one-click Lightweight Mode to disable them all
 - Custom icons from images (`png`, `ico`, `svg`, `jpg`), `exe`/`dll` resources, or an integrated icon library (Lucide, Material Symbols, Tabler Icons, Fluent UI System Icons, Simple Icons) with global and per-item styling (colors, backgrounds, shapes, borders, shadows, glass)
+- Optional running-app indicators and window actions (activate, minimize, list). Both start off so a click still launches the item. Inbox launchers such as Notepad still match the Store app they open
 - Automatic disable when a fullscreen or borderless-fullscreen window covers the dock's monitor, with a configurable exclusion list
 - Automatic one-time import of existing RocketDock settings on first launch (items, position, skins, fonts, auto-hide, etc.)
 - Lightweight CPU software rendering for the dock (no resident GPU context needed; ~5–8 MB Private Working Set while idle — see [Memory Usage](#memory-usage)), single standalone executable, no Visual C++ Redistributable required
@@ -62,7 +63,7 @@ The dock renders using a lightweight software renderer without keeping a GPU con
 
 | Action | Behavior |
 | --- | --- |
-| Click an icon | Launch item (drop files/folders onto an icon to open with that app, copy/move to a folder, or send to the Recycle Bin) |
+| Click an icon | Launch item. With window management on, a click can also activate, minimize, or list windows. Shift+click always launches a new instance |
 | Drag | Reorder items; drag outside the dock to remove (hold `Ctrl` while items are locked) |
 | Drop from Explorer | Add file, folder, or shortcut to the dock |
 | Drop browser address bar / link | Add as a web page item (automatically fetches title and favicon) |
@@ -104,12 +105,13 @@ Standalone icon images are saved under `icons\` when possible. EXE/DLL resource 
 
 ### Settings Window
 
-The settings window is organized into four tabs (switching to a two-column layout when widened), with a search bar at the top to jump directly to any setting:
+The settings window is organized into five tabs (switching to a two-column layout when widened), with a search bar at the top to jump directly to any setting:
 
 | Tab | Contents |
 | --- | --- |
 | Items | Item list (drag to reorder or drag into a group), add/duplicate/remove, lock items on dock, edit item properties and per-item appearance |
 | Icons | Size, spacing, opacity, hover zoom and glow, labels, shared icon styling, click and stack/group animations, add/remove/reorder animations |
+| Running | Running-app indicators, window actions, minimized-window display, and the window list. Both features start off |
 | Dock | Monitor and screen edge, visible item count and scrolling, background (glass / skin / none), theme and reflection, z-order / auto-hide / hotkey, fullscreen suppression |
 | General | Language (Match Windows / English / Japanese), settings theme (light/dark/system, optional translucent backdrop on Windows 11 22H2+), start with Windows, lightweight mode, RocketDock import, config folder, licenses |
 
@@ -234,7 +236,7 @@ Developer command-line arguments:
 | Argument | Description |
 | --- | --- |
 | `--settings [--item N]` | Open settings window (optionally selecting 0-based item `N`) |
-| `--settings --page <tab>` | Open settings at a specific tab (`items` / `icons` / `dock` / `general`) |
+| `--settings --page <tab>` | Open settings at a specific tab (`items` / `icons` / `running` / `dock` / `general`) |
 | `--settings --new <web\|command\|group\|shortcut> --at N` | Open the new-item dialog at position `N` |
 | `--import-rocketdock` | Re-import RocketDock settings into `config.toml` |
 | `--render-test out.png [0..1] [top\|bottom\|left\|right]` | Render a dock frame to PNG |
@@ -244,7 +246,7 @@ Developer command-line arguments:
 ## Differences from RocketDock (Not Implemented)
 
 - Third-party Docklet plugins (Stacks Docklet functionality is built in as Stacks)
-- Running-application indicators and minimizing windows to the dock
+- Removing windows from the Windows taskbar or hiding them outside the standard minimize behavior
 
 ## Feedback & Bug Reports
 
