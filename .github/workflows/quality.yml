@@ -52,7 +52,7 @@ jobs:
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v0.1.6 --repo enegoli/GoliDeck --pattern GoliDeck-Setup-0.1.6.exe --dir "$env:RUNNER_TEMP"
+        run: gh release download v0.1.7 --repo enegoli/GoliDeck --pattern GoliDeck-Setup-0.1.7.exe --dir "$env:RUNNER_TEMP"
       - name: Package and verify install, upgrade and removal
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release/v')
         shell: powershell
