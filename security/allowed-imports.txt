@@ -52,6 +52,8 @@ gdi32.dll!GetDeviceCaps
 gdi32.dll!GetStockObject
 gdi32.dll!SelectObject
 gdi32.dll!SetBitmapBits
+# Background of the search field in an open folder stack (WM_CTLCOLOREDIT).
+gdi32.dll!SetBkColor
 gdi32.dll!SetBkMode
 gdi32.dll!SetDCBrushColor
 gdi32.dll!SetPixelFormat
@@ -86,6 +88,8 @@ kernel32.dll!EncodePointer
 kernel32.dll!EnterCriticalSection
 kernel32.dll!ExitProcess
 kernel32.dll!ExpandEnvironmentStringsW
+# Local date and time of files in the list view of a folder stack.
+kernel32.dll!FileTimeToSystemTime
 kernel32.dll!FindClose
 kernel32.dll!FindCloseChangeNotification
 kernel32.dll!FindFirstChangeNotificationW
@@ -199,6 +203,7 @@ kernel32.dll!SetWaitableTimer
 kernel32.dll!Sleep
 kernel32.dll!SleepEx
 kernel32.dll!SwitchToThread
+kernel32.dll!SystemTimeToTzSpecificLocalTime
 kernel32.dll!TerminateProcess
 kernel32.dll!UnhandledExceptionFilter
 kernel32.dll!VirtualProtect

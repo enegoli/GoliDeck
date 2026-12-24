@@ -63,7 +63,9 @@ fn main() {
             "bottom" => Some(config::Edge::Bottom),
             _ => None,
         });
-        if let Err(e) = dock::stack_test(&out, idx, edge) {
+        let option = |name: &str| arg(name).and_then(|i| args.get(i + 1)).map(String::as_str);
+        let path: Vec<&str> = option("--path").map_or(Vec::new(), |p| p.split('\\').collect());
+        if let Err(e) = dock::stack_test(&out, idx, edge, &path, option("--search")) {
             util::log(&format!("stack test failed: {e}"));
             std::process::exit(1);
         }

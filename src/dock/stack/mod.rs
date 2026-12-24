@@ -1,58 +1,85 @@
 //! Stack popup: a second layered window that shows the contents of a stack item
 //! next to the dock, either as a "fan" (a column of icons with labels, like
-//! RocketDock's Stacks Docklet) or as a grid panel.
+//! RocketDock's Stacks Docklet), as a grid panel or as a list with one line per entry.
 //!
 //! The popup behaves like a standard Windows flyout: it takes focus while open and
 //! closes on `Esc`, when focus moves to another window (`WM_ACTIVATE` / `WA_INACTIVE`),
 //! when an item is launched, or when the stack icon is clicked again. No global
 //! keyboard or mouse hooks are installed.
+//!
+//! `browse` knows what is shown, `folder` reads folders and icons on worker threads
+//! (`jobs`), `layout` and `render` draw it, `keys` and `search` handle the keyboard.
 
+mod browse;
+mod folder;
+mod jobs;
+mod keys;
 mod layout;
 mod render;
+mod search;
 
 use std::borrow::Cow;
-use std::collections::BinaryHeap;
-use std::os::windows::fs::MetadataExt;
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
+    GetCapture, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_CONTROL, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
+use self::browse::{Browse, Id};
+use self::folder::{Done, Listing, Trouble};
+pub(crate) use self::folder::{
+    Jobs, PREVIEW_ENTRIES, PreviewJob, WM_APP_STACK_JOBS, folder_of, preview_entries,
+};
+pub(crate) use self::jobs::Request;
+use self::keys::Key;
+use self::layout::{Anchor, Label};
+pub(crate) use self::search::Field;
 use super::Bmp;
 use super::gfx::{Mask, RectF};
 use super::menu::MenuEdits;
-use super::{
-    Action, DOCK_HWND, Dock, MAX_FOLDER_WATCHES, launch, lparam_point, run_action, with_dock,
-};
+use super::{Action, DOCK_HWND, Dock, MAX_FOLDER_WATCHES, launch, lparam_point, run_action, with_dock};
 use crate::config::{Item, ItemKind, StackEffect};
-use crate::watch::DirWatch;
+use crate::watch::{DirWatch, WatchKind};
 
 pub(crate) const STACK_CLASS: PCWSTR = w!("GoliDeck.Stack");
 pub(crate) const WM_APP_STACK_CLOSE: u32 = WM_APP + 3;
 
-const MAX_FOLDER_ENTRIES: usize = 150;
 /// "Auto" uses the fan up to this many items.
 pub(super) const AUTO_FAN_MAX: usize = 10;
+/// A folder that answers within this time appears without "Loading".
+const QUICK: Duration = Duration::from_millis(30);
+/// Delay before the full name of a shortened entry is shown.
+const TIP_MS: u32 = 400;
+const TIMER_TIP: usize = 1;
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+static STACK_HWND: AtomicIsize = AtomicIsize::new(0);
 
 pub(crate) struct Entry {
     pub item: Item,
     placeholder: bool,
     /// Index in the stack's `children` (None for the contents of a folder).
     pub child: Option<usize>,
-    pub(super) icon: Option<Bmp>,
-    pub(super) label: Option<(Rc<Mask>, f32, f32)>,
+    /// Contents of a folder: the full file name and what the listing says about it.
+    name: String,
+    folder: bool,
+    /// A junction or link to a folder.
+    link: bool,
+    modified: u64,
+    size: u64,
+    // Only while the entry is visible.
+    icon: Option<Bmp>,
+    icon_key: String,
+    label: Option<Label>,
 }
 
 impl Entry {
@@ -61,7 +88,13 @@ impl Entry {
             item,
             child,
             placeholder,
+            name: String::new(),
+            folder: false,
+            link: false,
+            modified: 0,
+            size: 0,
             icon: None,
+            icon_key: String::new(),
             label: None,
         }
     }
@@ -75,23 +108,50 @@ impl Entry {
             Cow::Borrowed(&self.item)
         }
     }
+
+    fn id(&self) -> Id {
+        match self.child {
+            Some(child) => Id::Child(child),
+            None => Id::Name(self.name.clone()),
+        }
+    }
+
+    fn hide(&mut self) {
+        self.icon = None;
+        self.icon_key.clear();
+        self.label = None;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum View {
     Fan,
     Grid,
+    List,
 }
 
-/// Placement of one entry, in window-local coordinates (final position).
-#[derive(Clone, Copy, Debug)]
+/// Placement of one visible entry, in window-local coordinates (final position).
+#[derive(Clone, Debug)]
 pub(super) struct Cell {
+    /// Index in the entries.
+    pub(super) entry: usize,
     pub(super) icon: RectF,
-    /// Fan: the label pill. Grid: the cell (hover highlight).
+    /// Fan: the label pill. Grid and list: the cell (hover highlight).
     pub(super) pill: RectF,
     /// Top-left of the label text.
     pub(super) text: (f32, f32),
     pub(super) hit: RectF,
+}
+
+/// The rows of a grid or list, in window-local coordinates.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Tiles {
+    pub(super) area: RectF,
+    pub(super) cell: (f32, f32),
+    /// Visible rows.
+    pub(super) rows: usize,
+    /// List: widths of the date and size columns (0 = none).
+    pub(super) columns: (f32, f32),
 }
 
 /// Part of the popup under the mouse.
@@ -99,38 +159,74 @@ pub(super) struct Cell {
 pub(crate) enum Hit {
     Entry(usize),
     OpenFolder,
+    Search,
+    ClearSearch,
+    Back,
+    /// A parent folder, this many levels below the registered one.
+    Crumb(usize),
+    Retry,
+    /// Lift the saved conditions of the stack.
+    ShowAll,
+    More,
 }
 
-/// "Open Folder" button of a folder stack, in window-local coordinates.
-pub(super) struct FolderButton {
+/// A button, in window-local coordinates.
+pub(super) struct Button {
+    pub(super) hit: Hit,
+    pub(super) enabled: bool,
+    /// Without a frame (breadcrumbs, the cross in the search field).
+    pub(super) flat: bool,
     pub(super) rect: RectF,
     pub(super) glyph: Option<Bmp>,
     pub(super) glyph_rect: RectF,
-    pub(super) label: Rc<Mask>,
+    pub(super) label: Option<Rc<Mask>>,
     pub(super) text: (f32, f32),
+}
+
+/// Text that is not part of an entry or button.
+pub(super) struct Caption {
+    pub(super) mask: Rc<Mask>,
+    pub(super) at: (f32, f32),
+    pub(super) opacity: f32,
+}
+
+pub(super) struct Tip {
+    pub(super) label: Label,
+    pub(super) rect: RectF,
 }
 
 pub(crate) struct Popup {
     pub owner: usize,
     pub view: View,
-    pub entries: Vec<Entry>,
+    pub browse: Browse,
+    pub(super) anchor: Anchor,
     pub(super) cells: Vec<Cell>,
+    pub(super) tiles: Tiles,
     pub(super) pos: POINT,
     pub(super) w: i32,
     pub(super) h: i32,
     /// Center of the stack icon in the dock (local coordinates).
     pub(super) origin: (f32, f32),
-    /// Unit vector pointing away from the dock.
-    pub(super) dir: (f32, f32),
     pub(super) icon_px: f32,
     pub(super) panel: RectF,
-    pub(super) title: Option<(Rc<Mask>, f32, f32)>,
-    pub(super) title_pos: (f32, f32),
-    /// Shown instead of entries when the stack is empty.
-    pub(super) message: Option<(Rc<Mask>, f32, f32)>,
+    /// Bottom of the panel's header.
+    pub(super) line_y: f32,
+    pub(super) captions: Vec<Caption>,
+    pub(super) buttons: Vec<Button>,
+    /// Fan: shown instead of entries when there are none.
+    pub(super) message: Option<Label>,
     pub(super) message_pill: RectF,
-    pub(super) folder_button: Option<FolderButton>,
+    /// The search field.
+    pub(super) field: Option<RectF>,
+    pub(super) tip: Option<Tip>,
     pub hover: Option<Hit>,
+    /// What the mouse button went down on. Whatever moves meanwhile, only this is opened.
+    press: Option<(Hit, Option<Id>)>,
+    /// The last click went into another folder: its double-click must not go on there.
+    clicked_through: bool,
+    /// A listing that arrived while the mouse button was down.
+    held_back: Option<Result<Listing, Trouble>>,
+    wheel: i32,
     pub(super) opened: Instant,
     /// 0 = closed, 1 = fully open. Runs back to 0 while closing.
     pub(super) anim: f32,
@@ -146,6 +242,11 @@ pub(crate) struct Popup {
 impl Popup {
     pub fn animating(&self) -> bool {
         self.anim < 1.0 || self.needs_redraw
+    }
+
+    #[cfg(all(test, feature = "live-os-tests"))]
+    fn button(&self, hit: Hit) -> Option<&Button> {
+        self.buttons.iter().find(|b| b.hit == hit)
     }
 }
 
@@ -175,6 +276,8 @@ pub(crate) fn create_window() -> windows::core::Result<HWND> {
         let hinst = GetModuleHandleW(None)?;
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            // Tells the second click of a double-click apart.
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             hInstance: hinst.into(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
@@ -182,7 +285,7 @@ pub(crate) fn create_window() -> windows::core::Result<HWND> {
             ..Default::default()
         };
         RegisterClassExW(&wc);
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             STACK_CLASS,
             w!("GoliDeck Stack"),
@@ -195,7 +298,9 @@ pub(crate) fn create_window() -> windows::core::Result<HWND> {
             None,
             Some(hinst.into()),
             None,
-        )
+        )?;
+        STACK_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        Ok(hwnd)
     }
 }
 
@@ -203,31 +308,93 @@ fn dock_hwnd() -> HWND {
     HWND(DOCK_HWND.load(Ordering::SeqCst) as *mut _)
 }
 
+fn request_close() {
+    unsafe {
+        let _ = PostMessageW(Some(dock_hwnd()), WM_APP_STACK_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// The popup or its search field lost the focus to the window `other`.
+fn focus_lost(other: isize) {
+    let ours = [DOCK_HWND.load(Ordering::SeqCst), search::hwnd()];
+    let popup = STACK_HWND.load(Ordering::SeqCst);
+    if !MENU_OPEN.load(Ordering::SeqCst) && other != popup && (other == 0 || !ours.contains(&other)) {
+        request_close();
+    }
+}
+
+/// A key pressed in the popup or its search field. False if it means nothing here.
+fn on_key(wp: WPARAM, lp: LPARAM, typing: bool) -> bool {
+    if MENU_OPEN.load(Ordering::SeqCst) {
+        return false;
+    }
+    let press = keys::Press {
+        vk: wp.0 as u16,
+        ctrl: super::key_down(VK_CONTROL.0 as i32),
+        alt: super::key_down(VK_MENU.0 as i32),
+        repeat: lp.0 & (1 << 30) != 0,
+        typing,
+    };
+    let Some(key) = keys::command(press) else {
+        return false;
+    };
+    let action = with_dock(|d| d.stack_key(key)).flatten();
+    run_action(dock_hwnd(), action);
+    true
+}
+
+/// The edit control of an open search.
+pub(super) fn is_field(hwnd: HWND) -> bool {
+    !hwnd.is_invalid() && hwnd.0 as isize == search::hwnd()
+}
+
+fn on_wheel(wp: WPARAM) {
+    let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+    with_dock(|d| d.stack_wheel(delta));
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            if (wp.0 as u16) == VK_ESCAPE.0 && !MENU_OPEN.load(Ordering::SeqCst) {
-                unsafe {
-                    let _ =
-                        PostMessageW(Some(dock_hwnd()), WM_APP_STACK_CLOSE, WPARAM(0), LPARAM(0));
-                }
+            if on_key(wp, lp, false) {
                 return LRESULT(0);
             }
         }
+        // Alt+F4 must not destroy the window: it is used again.
+        WM_CLOSE => {
+            request_close();
+            return LRESULT(0);
+        }
+        WM_MOUSEACTIVATE if search::hwnd() != 0 => {
+            // Clicks don't take the focus from the search field.
+            return LRESULT(MA_NOACTIVATE as isize);
+        }
         WM_ACTIVATE => {
-            let state = (wp.0 & 0xFFFF) as u32;
-            let other = lp.0;
-            if state == WA_INACTIVE
-                && !MENU_OPEN.load(Ordering::SeqCst)
-                && other != DOCK_HWND.load(Ordering::SeqCst)
-            {
+            if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                focus_lost(lp.0);
+            } else {
                 unsafe {
-                    let _ =
-                        PostMessageW(Some(dock_hwnd()), WM_APP_STACK_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ = SetFocus(Some(hwnd));
                 }
             }
             return LRESULT(0);
         }
+        WM_COMMAND if lp.0 != 0 && lp.0 == search::hwnd() => {
+            if (wp.0 >> 16) as u32 == EN_CHANGE {
+                with_dock(|d| d.stack_query_changed());
+            }
+            return LRESULT(0);
+        }
+        WM_CTLCOLOREDIT => return search::colors(wp),
+        WM_TIMER if wp.0 == TIMER_TIP => {
+            with_dock(|d| d.show_stack_tip());
+            return LRESULT(0);
+        }
+        WM_MOUSEWHEEL => {
+            on_wheel(wp);
+            return LRESULT(0);
+        }
+        WM_MOUSEHWHEEL => return LRESULT(0),
         WM_MOUSEMOVE => {
             let (x, y) = lparam_point(lp);
             with_dock(|d| d.stack_mouse_move(x, y));
@@ -237,10 +404,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_dock(|d| d.stack_mouse_leave());
             return LRESULT(0);
         }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let (x, y) = lparam_point(lp);
+            with_dock(|d| d.stack_press(x, y, msg == WM_LBUTTONDBLCLK));
+            return LRESULT(0);
+        }
         WM_LBUTTONUP => {
             let (x, y) = lparam_point(lp);
             let action = with_dock(|d| d.stack_click(x, y)).flatten();
             run_action(dock_hwnd(), action);
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED => {
+            with_dock(|d| d.stack_press_lost());
             return LRESULT(0);
         }
         WM_RBUTTONUP => {
@@ -251,7 +427,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 MENU_OPEN.store(false, Ordering::SeqCst);
                 let action = with_dock(|d| {
                     d.modal_open = false;
-                    d.stack_menu_command(cmd, &req)
+                    let action = d.stack_menu_command(cmd, &req);
+                    d.focus_stack();
+                    action
                 })
                 .flatten();
                 run_action(dock_hwnd(), action);
@@ -292,7 +470,8 @@ fn show_menu(req: &MenuReq) -> u32 {
             };
             let _ = AppendMenuW(menu, flags, id as usize, &HSTRING::from(text));
         };
-        if launch::locatable(&req.item) {
+        // An entry of a folder was just listed: don't ask a slow share again.
+        if req.child.is_none() || launch::locatable(&req.item) {
             add(
                 SCMD_LOCATE,
                 crate::i18n::tr("Open File Location", "ファイルの場所を開く"),
@@ -345,118 +524,10 @@ fn show_menu(req: &MenuReq) -> u32 {
 // Contents
 // ---------------------------------------------------------------------------
 
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
-struct FolderEntry {
-    file: bool,
-    key: String,
-    order: usize,
-    path: PathBuf,
-    attributes: u32,
-}
-
-impl FolderEntry {
-    fn into_entry(self, load_local: impl FnOnce(&str) -> Item) -> Entry {
-        // OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS. In particular don't
-        // parse .url contents or ask Shell to resolve a cloud-only .lnk.
-        let placeholder = self.attributes & (0x1000 | 0x40000 | 0x400000) != 0;
-        let path = self.path.to_string_lossy();
-        let item = if placeholder {
-            let name = if self.file {
-                self.path.file_stem()
-            } else {
-                self.path.file_name()
-            };
-            Item::shortcut(name.unwrap_or_default().to_string_lossy(), path)
-        } else {
-            load_local(&path)
-        };
-        Entry::new(item, None, placeholder)
-    }
-}
-
-/// Keep the same stable, folder-first order without sorting or retaining
-/// thousands of paths that cannot be displayed.
-fn first_entries(
-    entries: impl Iterator<Item = FolderEntry>,
-    limit: usize,
-    mut load_local: impl FnMut(&str) -> Item,
-) -> Vec<Entry> {
-    let mut first = BinaryHeap::new();
-    for entry in entries {
-        if first.len() < limit {
-            first.push(entry);
-        } else if let Some(mut last) = first.peek_mut()
-            && entry < *last
-        {
-            *last = entry;
-        }
-    }
-    first
-        .into_sorted_vec()
-        .into_iter()
-        .map(|e| e.into_entry(&mut load_local))
-        .collect()
-}
-
-/// Items shown by a stack, or a message when there is nothing to show.
-pub(crate) fn contents(stack: &Item, limit: usize) -> (Vec<Entry>, Option<String>) {
-    if !stack.is_folder_stack() {
-        let items: Vec<_> = stack
-            .children
-            .iter()
-            .take(limit)
-            .cloned()
-            .enumerate()
-            .map(|(i, it)| Entry::new(it, Some(i), false))
-            .collect();
-        let msg = if items.is_empty() {
-            Some(
-                crate::i18n::tr(
-                    "Empty group (drop items here to add)",
-                    "空のグループです（アイテムをドロップすると追加できます）",
-                )
-                .to_string(),
-            )
-        } else {
-            None
-        };
-        return (items, msg);
-    }
-    let dir = crate::util::expand_env(stack.target.trim());
-    let Ok(rd) = std::fs::read_dir(&dir) else {
-        return (
-            Vec::new(),
-            Some(crate::i18n::tr("Folder unavailable", "フォルダにアクセスできません").into()),
-        );
-    };
-    let entries = rd.flatten().enumerate().filter_map(|(order, e)| {
-        let meta = e.metadata().ok()?;
-        // FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
-        if meta.file_attributes() & 0x6 != 0 {
-            return None;
-        }
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if name.eq_ignore_ascii_case("desktop.ini") {
-            return None;
-        }
-        Some(FolderEntry {
-            file: !meta.is_dir(),
-            key: name.to_lowercase(),
-            order,
-            path: e.path(),
-            attributes: meta.file_attributes(),
-        })
-    });
-    let items = first_entries(entries, limit.min(MAX_FOLDER_ENTRIES), |path| {
-        crate::shortcuts::stack_entry(super::item_from_path(path))
-    });
-    let msg = if items.is_empty() {
-        Some(crate::i18n::tr("Folder is empty", "フォルダは空です").to_string())
-    } else {
-        None
-    };
-    (items, msg)
+/// The items of a group, in their manual order.
+pub(crate) fn group_entries(group: &Item, limit: usize) -> Vec<Entry> {
+    let children = group.children.iter().take(limit).cloned().enumerate();
+    children.map(|(i, it)| Entry::new(it, Some(i), false)).collect()
 }
 
 pub(super) fn contains(r: &RectF, x: f32, y: f32) -> bool {
@@ -480,14 +551,78 @@ impl Dock {
         if self.stack_owner() == Some(idx) {
             self.close_stack();
         } else {
-            if !self.offscreen
-                && let Some(item) = self.cfg.items.get(idx).filter(|i| i.is_folder_stack())
-            {
-                let path = PathBuf::from(crate::util::expand_env(item.target.trim()));
-                DirWatch::ensure_folder(&mut self.watches, path, MAX_FOLDER_WATCHES);
-            }
             self.open_stack(idx);
+            self.watch_opened_folder(idx);
         }
+    }
+
+    pub(crate) fn open_stack(&mut self, idx: usize) {
+        self.close_stack();
+        self.finish_closing();
+        let Some(stack) = self.cfg.items.get(idx).filter(|i| i.kind.is_container()) else {
+            return;
+        };
+        let browse = Browse::new(stack);
+        let Some(anchor) = self.stack_anchor(idx) else {
+            return;
+        };
+        let effect = self.cfg.effects.stack_effect;
+        let open_secs = if effect == StackEffect::None {
+            0.0
+        } else {
+            self.cfg.effects.stack_ms as f32 / 1000.0
+        };
+        self.stack = Some(Popup {
+            owner: idx,
+            view: View::Fan,
+            browse,
+            anchor,
+            cells: Vec::new(),
+            tiles: Tiles::default(),
+            pos: POINT::default(),
+            w: 1,
+            h: 1,
+            origin: (0.0, 0.0),
+            icon_px: 0.0,
+            panel: RectF::default(),
+            line_y: 0.0,
+            captions: Vec::new(),
+            buttons: Vec::new(),
+            message: None,
+            message_pill: RectF::default(),
+            field: None,
+            tip: None,
+            hover: None,
+            press: None,
+            clicked_through: false,
+            held_back: None,
+            wheel: 0,
+            opened: Instant::now(),
+            anim: if self.offscreen || open_secs <= 0.0 { 1.0 } else { 0.0 },
+            open_secs,
+            closing: None,
+            effect,
+            needs_redraw: true,
+            tracking: false,
+        });
+        self.load_stack_folder(true);
+        self.arrange_stack();
+        if !self.offscreen {
+            unsafe {
+                let _ = ShowWindow(self.stack_hwnd, SW_SHOW);
+                let _ = SetWindowPos(
+                    self.stack_hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE,
+                );
+                let _ = SetForegroundWindow(self.stack_hwnd);
+            }
+        }
+        self.needs_redraw = true;
     }
 
     /// Closes the popup, playing its closing animation if it has one.
@@ -495,6 +630,17 @@ impl Dock {
         let Some(mut p) = self.stack.take() else {
             return;
         };
+        self.stack_field = None;
+        self.stack_jobs.cancel_popup();
+        self.watches.retain(|w| !matches!(w.kind, WatchKind::Level(_)));
+        p.browse.release();
+        p.held_back = None;
+        p.tip = None;
+        if p.press.take().is_some() && unsafe { GetCapture() } == self.stack_hwnd {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
         if !self.offscreen && p.open_secs > 0.0 && p.anim > 0.0 && self.window_visible {
             p.closing = Some((Instant::now(), p.anim));
             p.hover = None;
@@ -561,32 +707,270 @@ impl Dock {
         }
     }
 
+    // --- Contents ---
+
+    /// Asks for the contents of the current folder. `wait`: a moment, so that a folder that
+    /// answers at once does not flash "Loading".
+    fn load_stack_folder(&mut self, wait: bool) {
+        let Some(p) = &mut self.stack else { return };
+        let Some(dir) = p.browse.dir() else { return };
+        let below_root = p.browse.depth() > 0;
+        if self.offscreen {
+            p.browse.apply(folder::list(&dir, below_root, &AtomicBool::new(false)));
+            return;
+        }
+        let ticket = self.stack_jobs.next_ticket();
+        p.browse.await_ticket(ticket);
+        self.stack_jobs.list(dir, folder::ListJob { ticket, below_root });
+        if wait && let Some(result) = self.stack_jobs.wait_for(ticket, QUICK) {
+            p.browse.apply(result);
+            self.watch_stack_level();
+        }
+    }
+
+    /// Reads the current folder again. What is shown stays until the result is there.
+    fn refresh_stack(&mut self) {
+        let Some(p) = &mut self.stack else { return };
+        p.browse.retry();
+        self.load_stack_folder(true);
+        self.arrange_stack();
+    }
+
+    /// Results of the worker threads have arrived.
+    pub(crate) fn take_stack_results(&mut self) {
+        let mut rearrange = false;
+        for done in folder::take_done() {
+            match done {
+                Done::Listed { ticket, result } => {
+                    let Some(p) = self.stack.as_mut().filter(|p| p.browse.awaits(ticket)) else {
+                        continue;
+                    };
+                    if p.press.is_some() {
+                        p.held_back = Some(result);
+                    } else {
+                        p.browse.apply(result);
+                        self.watch_stack_level();
+                        rearrange = true;
+                    }
+                }
+                Done::Icon { key, picture } => self.set_stack_icon(key, picture.map(Rc::new)),
+                Done::Preview { key, small, large, outdated } => {
+                    self.set_preview(&key, small, large, outdated);
+                }
+                Done::Probed { path, reachable } => self.folder_probed(path, reachable),
+            }
+        }
+        if rearrange {
+            self.arrange_stack();
+        }
+    }
+
+    /// Goes to another folder inside the popup.
+    fn browse_stack(&mut self, go: impl FnOnce(&mut Browse) -> bool) {
+        let Some(p) = &mut self.stack else { return };
+        if !go(&mut p.browse) {
+            return;
+        }
+        p.hover = None;
+        p.held_back = None;
+        self.watches.retain(|w| !matches!(w.kind, WatchKind::Level(_)));
+        self.load_stack_folder(true);
+        self.arrange_stack();
+    }
+
+    /// Changes something about what is shown of the current folder.
+    fn change_stack(&mut self, change: impl FnOnce(&mut Browse)) {
+        if let Some(p) = &mut self.stack {
+            change(&mut p.browse);
+            self.arrange_stack();
+        }
+    }
+
+    /// A subfolder shown in the popup is watched only as long as it is shown.
+    fn watch_stack_level(&mut self) {
+        let Some(b) = self.stack.as_ref().map(|p| &p.browse) else {
+            return;
+        };
+        if self.offscreen || b.depth() == 0 || !b.is_loaded() {
+            return;
+        }
+        let Some(dir) = b.dir() else { return };
+        let kind = WatchKind::Level(dir.clone());
+        let folders = self.watches.iter().filter(|w| w.kind != WatchKind::Skins);
+        if folders.count() < MAX_FOLDER_WATCHES
+            && !self.watches.iter().any(|w| w.kind == kind)
+            && let Some(watch) = DirWatch::new(&dir, false, kind)
+        {
+            self.watches.push(watch);
+        }
+    }
+
+    /// The contents of `folder` changed: refresh it if it is on screen.
+    pub(super) fn stack_folder_changed(&mut self, folder: &std::path::Path) {
+        let Some(p) = &self.stack else { return };
+        if p.browse.dir().as_deref() == Some(folder) {
+            self.load_stack_folder(false);
+        }
+    }
+
+    /// Self-test: goes through subfolders by name, searches and points at the first entry.
+    pub(super) fn show_stack_place(&mut self, path: &[&str], query: Option<&str>) -> Result<(), String> {
+        for name in path {
+            let entered = |b: &mut Browse| {
+                b.index_of(&Id::Name(name.to_string())).is_some_and(|i| b.enter(i, false))
+            };
+            let depth = |d: &Self| d.stack.as_ref().map_or(0, |p| p.browse.depth());
+            let before = depth(self);
+            self.browse_stack(entered);
+            if depth(self) == before {
+                return Err("the stack does not show this subfolder".into());
+            }
+        }
+        if let Some(text) = query {
+            self.start_stack_search();
+            self.change_stack(|b| {
+                b.search(text);
+            });
+        }
+        if let Some(p) = &mut self.stack {
+            p.hover = Some(Hit::Entry(0));
+        }
+        self.show_stack_tip();
+        Ok(())
+    }
+
+    // --- Search ---
+
+    pub(super) fn start_stack_search(&mut self) {
+        if let Some(p) = &mut self.stack
+            && p.browse.start_search()
+        {
+            self.arrange_stack();
+        }
+    }
+
+    /// The text in the search field changed.
+    fn stack_query_changed(&mut self) {
+        let Some(text) = self.stack_field.as_ref().map(Field::text) else {
+            return;
+        };
+        if let Some(p) = &mut self.stack
+            && p.browse.search(&text)
+        {
+            self.arrange_stack();
+        }
+    }
+
+    /// Keyboard focus back to the popup after its menu.
+    fn focus_stack(&self) {
+        if self.stack.is_none() || self.offscreen {
+            return;
+        }
+        if let Some(field) = &self.stack_field {
+            field.focus();
+        } else {
+            unsafe {
+                let _ = SetForegroundWindow(self.stack_hwnd);
+            }
+        }
+    }
+
+    // --- Keyboard ---
+
+    fn stack_key(&mut self, key: Key) -> Option<Action> {
+        let p = self.stack.as_mut()?;
+        // A dragged or held mouse button and the keyboard don't mix.
+        if p.press.is_some() && key != Key::Escape {
+            return None;
+        }
+        match key {
+            Key::Escape => {
+                if p.browse.end_search() {
+                    self.arrange_stack();
+                } else {
+                    self.close_stack();
+                }
+            }
+            Key::Enter => {
+                let i = p.browse.selected_index()?;
+                return self.open_stack_entry(i, true);
+            }
+            Key::Back => self.browse_stack(Browse::back),
+            Key::Search => self.start_stack_search(),
+            Key::Refresh => self.refresh_stack(),
+            _ => {
+                // A fan grows upward from a dock at the bottom.
+                let key = match key {
+                    Key::Up if p.view == View::Fan && p.anchor.dir.1 < 0.0 => Key::Down,
+                    Key::Down if p.view == View::Fan && p.anchor.dir.1 < 0.0 => Key::Up,
+                    key => key,
+                };
+                let shown = p.browse.entries.len();
+                p.browse.step(key, p.tiles.rows);
+                if p.browse.entries.len() == shown {
+                    self.scroll_stack_view();
+                } else {
+                    self.arrange_stack();
+                }
+                self.start_stack_tip();
+            }
+        }
+        None
+    }
+
+    /// Wheel over the popup (or in its search field).
+    pub(super) fn stack_wheel(&mut self, delta: i32) {
+        let Some(p) = &mut self.stack else { return };
+        p.wheel -= delta;
+        let notches = p.wheel / 120;
+        p.wheel %= 120;
+        let rows = if p.view == View::List { 3 } else { 1 };
+        if notches != 0
+            && p.view != View::Fan
+            && p.press.is_none()
+            && p.browse.scroll_by(notches as isize * rows, p.tiles.rows)
+        {
+            self.scroll_stack_view();
+            // Another entry is under the pointer now.
+            if let Some(p) = &mut self.stack {
+                p.hover = None;
+            }
+        }
+    }
+
+    /// Whether a point of the screen is over the open popup.
+    pub(super) fn over_stack(&self, x: i32, y: i32) -> bool {
+        self.stack.as_ref().is_some_and(|p| {
+            (p.pos.x..p.pos.x + p.w).contains(&x)
+                && (p.pos.y..p.pos.y + p.h).contains(&y)
+                && (p.view == View::Fan || contains(&p.panel, (x - p.pos.x) as f32, (y - p.pos.y) as f32))
+        })
+    }
+
+    // --- Mouse ---
+
     fn stack_hit(&self, x: i32, y: i32) -> Option<Hit> {
         let p = self.stack.as_ref()?;
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-        if p.folder_button
-            .as_ref()
-            .is_some_and(|b| contains(&b.rect, fx, fy))
-        {
-            return Some(Hit::OpenFolder);
+        if let Some(b) = p.buttons.iter().find(|b| contains(&b.rect, fx, fy)) {
+            return b.enabled.then_some(b.hit);
         }
-        let i = p.cells.iter().position(|c| contains(&c.hit, fx, fy))?;
-        Some(Hit::Entry(i))
+        let cell = p.cells.iter().find(|c| contains(&c.hit, fx, fy))?;
+        Some(Hit::Entry(cell.entry))
     }
 
-    /// Folder shown by the stack item `owner` (None for a group).
-    fn stack_folder(&self, owner: usize) -> Option<String> {
-        let stack = self.cfg.items.get(owner)?;
-        stack
-            .is_folder_stack()
-            .then(|| crate::util::expand_env(stack.target.trim()))
+    /// Folder shown by the open popup (None for a group).
+    fn stack_folder(&self) -> Option<String> {
+        let dir = self.stack.as_ref()?.browse.dir()?;
+        Some(dir.to_string_lossy().into_owned())
     }
 
     pub(crate) fn stack_mouse_move(&mut self, x: i32, y: i32) {
         let hit = self.stack_hit(x, y);
         let hwnd = self.stack_hwnd;
         let Some(p) = &mut self.stack else { return };
-        if p.hover != hit {
+        let moved = p.hover != hit;
+        if moved {
             p.hover = hit;
             p.needs_redraw = true;
         }
@@ -603,33 +987,149 @@ impl Dock {
                 }
             }
         }
+        if moved {
+            self.start_stack_tip();
+        }
     }
 
     pub(crate) fn stack_mouse_leave(&mut self) {
         if let Some(p) = &mut self.stack {
             p.tracking = false;
             if p.hover.take().is_some() {
+                p.tip = None;
                 p.needs_redraw = true;
             }
         }
     }
 
+    /// Hides the full name of an entry and shows that of another one after a moment.
+    fn start_stack_tip(&mut self) {
+        let Some(p) = &mut self.stack else { return };
+        if p.tip.take().is_some() {
+            p.needs_redraw = true;
+        }
+        if !self.offscreen {
+            unsafe { SetTimer(Some(self.stack_hwnd), TIMER_TIP, TIP_MS, None) };
+        }
+    }
+
+    fn show_stack_tip(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.stack_hwnd), TIMER_TIP);
+        }
+        let Some(p) = &self.stack else { return };
+        let entry = match p.hover {
+            Some(Hit::Entry(i)) => Some(i),
+            _ => p.browse.selected_index(),
+        };
+        let tip = entry.and_then(|i| self.stack_tip(i));
+        if let Some(p) = &mut self.stack
+            && (tip.is_some() || p.tip.is_some())
+        {
+            p.tip = tip;
+            p.needs_redraw = true;
+        }
+    }
+
+    fn stack_press(&mut self, x: i32, y: i32, second_click: bool) {
+        let hit = self.stack_hit(x, y);
+        let hwnd = self.stack_hwnd;
+        let Some(p) = &mut self.stack else { return };
+        let repeated = std::mem::take(&mut p.clicked_through) && second_click;
+        let Some(hit) = hit else { return };
+        if repeated && matches!(hit, Hit::Entry(_) | Hit::Crumb(_)) {
+            return;
+        }
+        let id = match hit {
+            Hit::Entry(i) => p.browse.entries.get(i).map(Entry::id),
+            _ => None,
+        };
+        p.press = Some((hit, id));
+        if !self.offscreen {
+            unsafe { SetCapture(hwnd) };
+        }
+    }
+
+    fn stack_press_lost(&mut self) {
+        if let Some(p) = &mut self.stack
+            && p.press.take().is_some()
+        {
+            self.apply_held_back();
+        }
+    }
+
+    /// A listing that would have moved entries under the pressed mouse button.
+    fn apply_held_back(&mut self) {
+        if let Some(p) = &mut self.stack
+            && let Some(result) = p.held_back.take()
+        {
+            p.browse.apply(result);
+            self.watch_stack_level();
+            self.arrange_stack();
+        }
+    }
+
+    /// The mouse button was released: acts if that is where it went down.
     pub(crate) fn stack_click(&mut self, x: i32, y: i32) -> Option<Action> {
-        let i = match self.stack_hit(x, y)? {
-            Hit::Entry(i) => i,
-            Hit::OpenFolder => {
-                let folder = self.stack_folder(self.stack_owner()?);
-                self.close_stack();
-                launch::open_path(&folder?);
-                return None;
+        let hit = self.stack_hit(x, y);
+        let (pressed, id) = self.stack.as_mut()?.press.take()?;
+        if !self.offscreen {
+            unsafe {
+                let _ = ReleaseCapture();
             }
+        }
+        let same = match (hit, pressed) {
+            (Some(Hit::Entry(i)), Hit::Entry(_)) => {
+                let p = self.stack.as_ref()?;
+                id.is_some() && p.browse.entries.get(i).map(Entry::id) == id
+            }
+            (hit, pressed) => hit == Some(pressed),
         };
-        let (item, owner, child) = {
-            let p = self.stack.as_ref()?;
-            let e = p.entries.get(i)?;
-            (e.item.clone(), p.owner, e.child)
-        };
+        let action = if same { self.stack_do(hit?) } else { None };
+        self.apply_held_back();
+        action
+    }
+
+    fn stack_do(&mut self, hit: Hit) -> Option<Action> {
+        match hit {
+            Hit::Entry(i) => return self.open_stack_entry(i, false),
+            Hit::OpenFolder => {
+                let folder = self.stack_folder()?;
+                self.close_stack();
+                launch::open_path(&folder);
+            }
+            Hit::Search => self.start_stack_search(),
+            Hit::ClearSearch => self.change_stack(|b| {
+                b.end_search();
+            }),
+            Hit::Back => self.browse_stack(Browse::back),
+            Hit::Crumb(depth) => {
+                self.browse_stack(|b| b.jump(depth));
+                self.stack.as_mut()?.clicked_through = true;
+            }
+            Hit::Retry => self.refresh_stack(),
+            Hit::ShowAll => self.change_stack(Browse::lift_filter),
+            Hit::More => self.change_stack(Browse::show_more),
+        }
+        None
+    }
+
+    fn open_stack_entry(&mut self, i: usize, keyboard: bool) -> Option<Action> {
+        let depth = self.stack.as_ref()?.browse.depth();
+        self.browse_stack(|b| b.enter(i, keyboard));
+        let p = self.stack.as_mut()?;
+        if p.browse.depth() != depth {
+            p.clicked_through = !keyboard;
+            return None;
+        }
+        let e = p.browse.entries.get(i)?;
+        let (mut item, owner, child) = (e.item.clone(), p.owner, e.child);
+        let local = child.is_none() && !e.placeholder && !e.folder;
         self.close_stack();
+        if local {
+            // A .url file opens as the web page it stands for.
+            item = crate::shortcuts::stack_entry(item);
+        }
         match item.kind {
             ItemKind::Settings => Some(Action::OpenSettings(None)),
             ItemKind::Quit => Some(Action::Quit),
@@ -655,14 +1155,14 @@ impl Dock {
             return None;
         };
         let p = self.stack.as_ref()?;
-        let e = p.entries.get(i)?;
+        let e = p.browse.entries.get(i)?;
         let req = MenuReq {
             revision: self.item_revision,
             edits: MenuEdits::capture(self.cfg.behavior.lock_items),
             owner: p.owner,
             child: e.child,
             item: e.item.clone(),
-            folder: self.stack_folder(p.owner),
+            folder: self.stack_folder(),
             x: x + p.pos.x,
             y: y + p.pos.y,
         };
@@ -730,7 +1230,7 @@ impl Dock {
 
 #[cfg(all(test, feature = "live-os-tests"))]
 mod offscreen_tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 
@@ -738,12 +1238,62 @@ mod offscreen_tests {
     use crate::config::{Config, Edge, StackView, tests::file_at};
     use crate::util::ComGuard;
 
+    fn temp(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("golideck-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn dock(cfg: Config) -> Dock {
+        Dock::new(HWND::default(), cfg, file_at(Path::new("")), true).unwrap()
+    }
+
+    /// Everything that can be clicked is inside the window and covers nothing else.
+    fn check_places(p: &Popup, case: &str) {
+        let inside = |r: &RectF| {
+            r.left >= 0.0 && r.top >= 0.0 && r.right <= p.w as f32 && r.bottom <= p.h as f32
+        };
+        let apart = |r: &RectF, o: &RectF| {
+            o.right <= r.left || o.left >= r.right || o.bottom <= r.top || o.top >= r.bottom
+        };
+        for (i, b) in p.buttons.iter().enumerate() {
+            let what = format!("{case}: {:?}", b.hit);
+            assert!(inside(&b.rect), "{what} is outside the window");
+            assert!(p.cells.iter().all(|c| apart(&b.rect, &c.hit)), "{what} covers an entry");
+            assert!(p.message.is_none() || apart(&b.rect, &p.message_pill), "{what} covers the text");
+            for other in &p.buttons[i + 1..] {
+                assert!(apart(&b.rect, &other.rect), "{what} covers {:?}", other.hit);
+            }
+            if b.hit != Hit::ClearSearch {
+                assert!(p.field.is_none_or(|f| apart(&b.rect, &f)), "{what} covers the search");
+            }
+        }
+        assert!(p.cells.iter().all(|c| inside(&c.hit)), "{case}: an entry is cut off");
+    }
+
+    fn click(dock: &mut Dock, r: RectF) {
+        let (x, y) = center(&r);
+        dock.stack_press(x as i32, y as i32, false);
+        assert!(dock.stack_click(x as i32, y as i32).is_none());
+    }
+
+    fn press_button(dock: &mut Dock, hit: Hit) {
+        let r = dock.stack.as_ref().unwrap().button(hit).expect("button").rect;
+        click(dock, r);
+    }
+
+    fn cell(dock: &Dock, name: &str) -> RectF {
+        let p = dock.stack.as_ref().unwrap();
+        let i = p.browse.index_of(&Id::Name(name.into())).unwrap();
+        p.cells.iter().find(|c| c.entry == i).unwrap().hit
+    }
+
     #[test]
     #[ignore = "Offscreen Windows dock with WIC"]
     fn folder_button_is_reachable_in_every_view_and_on_every_edge() {
         let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
-        let root = std::env::temp_dir().join(format!("golideck-stack-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = temp("stack");
         let mut group = Item::group("Group");
         group.children = vec![Item::shortcut("Child", "child.txt")];
         let mut cfg = Config {
@@ -764,35 +1314,206 @@ mod offscreen_tests {
             for view in StackView::ALL {
                 let mut cfg = cfg.clone();
                 cfg.position.edge = edge;
-                for item in &mut cfg.items {
+                for (i, item) in cfg.items.iter_mut().enumerate() {
                     item.view = view;
+                    item.folder.navigate = i % 2 == 0;
                 }
-                let mut dock = Dock::new(HWND::default(), cfg, file_at(Path::new("")), true).unwrap();
+                let mut dock = dock(cfg);
                 dock.open_stack(0);
-                assert!(dock.stack.as_ref().unwrap().folder_button.is_none());
-                assert_eq!(dock.stack_folder(0), None);
+                assert!(dock.stack.as_ref().unwrap().buttons.is_empty());
+                assert_eq!(dock.stack_folder(), None);
                 for owner in 1..dock.cfg.items.len() {
                     let case = format!("{edge:?} {view:?} item {owner}");
                     dock.open_stack(owner);
                     let p = dock.stack.as_ref().unwrap();
-                    let r = p.folder_button.as_ref().expect(&case).rect;
-                    assert!(
-                        r.left >= 0.0 && r.top >= 0.0 && r.right <= p.w as f32 && r.bottom <= p.h as f32,
-                        "{case}: outside the window"
-                    );
-                    let apart = |o: &RectF| {
-                        o.right <= r.left || o.left >= r.right || o.bottom <= r.top || o.top >= r.bottom
-                    };
-                    assert!(p.cells.iter().all(|c| apart(&c.hit)), "{case}: covers an entry");
-                    assert!(p.message.is_none() || apart(&p.message_pill), "{case}: covers the text");
+                    check_places(p, &case);
+                    let r = p.button(Hit::OpenFolder).expect(&case).rect;
                     let (x, y) = center(&r);
                     assert_eq!(dock.stack_hit(x as i32, y as i32), Some(Hit::OpenFolder), "{case}");
                     assert!(dock.stack_menu_request(x as i32, y as i32).is_none());
                     assert!(!dock.modal_open);
-                    let folder = dock.stack_folder(owner).unwrap();
+                    let folder = dock.stack_folder().unwrap();
                     assert_eq!(Path::new(&folder).parent(), Some(root.as_path()));
+
+                    // The same while searching, with and without a match.
+                    dock.start_stack_search();
+                    for text in ["", "2", "no match"] {
+                        dock.change_stack(|b| {
+                            b.search(text);
+                        });
+                        let p = dock.stack.as_ref().unwrap();
+                        check_places(p, &format!("{case} search {text:?}"));
+                        assert!(p.button(Hit::OpenFolder).is_some(), "{case}");
+                    }
                 }
             }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Offscreen Windows dock with WIC"]
+    fn subfolders_open_in_place_and_the_registered_folder_stays_the_drop_target() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        let root = temp("navigate");
+        let drawings = root.join("26045").join("図面");
+        std::fs::create_dir_all(drawings.join("承認済み")).unwrap();
+        for i in 0..60 {
+            std::fs::create_dir(drawings.join(format!("部品{i:02}"))).unwrap();
+        }
+        let mut item = Item::stack("案件", root.to_string_lossy());
+        item.folder.navigate = true;
+        for (edge, scale) in Edge::ALL.into_iter().zip([1.0, 1.25, 1.5, 2.0]) {
+            for view in StackView::ALL {
+                let case = format!("{edge:?} {view:?} {scale}");
+                item.view = view;
+                let mut cfg = Config {
+                    items: vec![item.clone()],
+                    ..Default::default()
+                };
+                cfg.position.edge = edge;
+                let mut dock = dock(cfg);
+                dock.geom.scale = scale;
+                dock.open_stack(0);
+                for name in ["26045", "図面"] {
+                    let r = cell(&dock, name);
+                    click(&mut dock, r);
+                    check_places(dock.stack.as_ref().unwrap(), &case);
+                }
+                assert_eq!(dock.stack_folder().unwrap(), drawings.to_string_lossy(), "{case}");
+
+                // Scroll to the end, where "承認済み" or the last part is, and go there.
+                dock.stack_key(Key::End);
+                let p = dock.stack.as_ref().unwrap();
+                let (scroll, last) = (p.browse.scroll, p.browse.selected.clone());
+                let Some(Id::Name(name)) = last.clone() else { panic!("{case}") };
+                let r = cell(&dock, &name);
+                click(&mut dock, r);
+                // An empty folder still has the way back and its own Explorer button.
+                let p = dock.stack.as_ref().unwrap();
+                check_places(p, &case);
+                assert_eq!(p.browse.path(), ["26045", "図面", name.as_str()], "{case}");
+                for hit in [Hit::Back, Hit::OpenFolder, Hit::Crumb(3)] {
+                    assert!(p.button(hit).is_some(), "{case} {hit:?}");
+                }
+                assert_eq!(dock.stack_folder().unwrap(), drawings.join(&name).to_string_lossy());
+
+                // The stack icon still takes files for the registered folder.
+                let target = launch::folder_candidate(&dock.cfg.items[0]).unwrap();
+                assert_eq!(target, root.to_string_lossy());
+
+                press_button(&mut dock, Hit::Back);
+                let b = &dock.stack.as_ref().unwrap().browse;
+                assert_eq!((b.scroll, b.selected.clone()), (scroll, last), "{case}");
+                press_button(&mut dock, Hit::Crumb(1));
+                assert_eq!(dock.stack_folder().unwrap(), root.join("26045").to_string_lossy());
+                dock.stack_key(Key::Back);
+                assert_eq!(dock.stack_folder().unwrap(), drawings.to_string_lossy());
+                // Opened again it starts at the registered folder.
+                dock.close_stack();
+                dock.open_stack(0);
+                assert_eq!(dock.stack_folder().unwrap(), root.to_string_lossy());
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Offscreen Windows dock with WIC"]
+    fn a_click_never_reaches_an_entry_that_moved_under_the_pointer() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        let root = temp("moving");
+        for name in ["b", "c", "d"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+        let mut item = Item::stack("moving", root.to_string_lossy());
+        item.folder.navigate = true;
+        item.view = StackView::List;
+        let mut dock = dock(Config {
+            items: vec![item],
+            ..Default::default()
+        });
+        dock.open_stack(0);
+        let (x, y) = center(&cell(&dock, "b"));
+        let (x, y) = (x as i32, y as i32);
+        dock.stack_press(x, y, false);
+        std::fs::create_dir(root.join("a")).unwrap();
+        dock.refresh_stack();
+        assert_eq!(dock.stack_hit(x, y), Some(Hit::Entry(0)), "another entry is there now");
+        assert!(dock.stack_click(x, y).is_none());
+        assert_eq!(dock.stack.as_ref().unwrap().browse.depth(), 0);
+        // The entry that is there when the button goes down opens.
+        dock.stack_press(x, y, false);
+        dock.stack_click(x, y);
+        assert_eq!(dock.stack.as_ref().unwrap().browse.path(), ["a"]);
+
+        // The second click of a double-click does not go on in the folder that appears.
+        std::fs::create_dir_all(root.join("c").join("x")).unwrap();
+        dock.open_stack(0);
+        let r = cell(&dock, "c");
+        click(&mut dock, r);
+        let (x, y) = center(&cell(&dock, "x"));
+        dock.stack_press(x as i32, y as i32, true);
+        dock.stack_click(x as i32, y as i32);
+        assert_eq!(dock.stack.as_ref().unwrap().browse.path(), ["c"]);
+        dock.stack_press(x as i32, y as i32, false);
+        dock.stack_click(x as i32, y as i32);
+        assert_eq!(dock.stack.as_ref().unwrap().browse.path(), ["c", "x"]);
+
+        // Deleted while on screen: a message, and still the way back.
+        std::fs::remove_dir_all(root.join("c")).unwrap();
+        dock.stack_key(Key::Refresh);
+        let p = dock.stack.as_ref().unwrap();
+        assert!(p.button(Hit::Retry).is_some() && p.button(Hit::Back).is_some());
+        press_button(&mut dock, Hit::Crumb(0));
+        assert_eq!(dock.stack.as_ref().unwrap().browse.entries.len(), 3);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Offscreen Windows dock with WIC"]
+    fn only_visible_entries_hold_icons_and_long_names_keep_their_end() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        let root = temp("visible");
+        let long = "株式会社サンプル御中_見積書📐_とても長いファイル名の例_2026年度_最終版_承認済み_rev12.xlsx";
+        std::fs::write(root.join(long), b"").unwrap();
+        for i in 0..400 {
+            std::fs::write(root.join(format!("{i:03}.txt")), b"").unwrap();
+        }
+        let mut item = Item::stack("visible", root.to_string_lossy());
+        for view in [StackView::Grid, StackView::List] {
+            item.view = view;
+            let mut dock = dock(Config {
+                items: vec![item.clone()],
+                ..Default::default()
+            });
+            dock.open_stack(0);
+            let mut seen = std::collections::BTreeSet::new();
+            loop {
+                let p = dock.stack.as_ref().unwrap();
+                let held = p.browse.entries.iter().filter(|e| e.icon.is_some()).count();
+                assert_eq!(held, p.cells.len(), "{view:?}");
+                assert!(p.cells.len() < 150, "{view:?}");
+                seen.extend(p.cells.iter().map(|c| p.browse.entries[c.entry].name.clone()));
+                let before = p.browse.scroll;
+                dock.stack_wheel(-120);
+                let p = dock.stack.as_ref().unwrap();
+                if p.browse.scroll > before {
+                    continue;
+                }
+                if p.button(Hit::More).is_none() {
+                    break;
+                }
+                press_button(&mut dock, Hit::More);
+            }
+            assert_eq!(seen.len(), 401, "{view:?}: every entry can be reached");
+
+            let i = dock.stack.as_ref().unwrap().browse.index_of(&Id::Name(long.into())).unwrap();
+            let p = dock.stack.as_ref().unwrap();
+            assert!(p.browse.entries[i].label.as_ref().unwrap().cut, "{view:?}");
+            let tip = dock.stack_tip(i).expect("the whole name");
+            assert!(tip.rect.left >= p.panel.left && tip.rect.right <= p.panel.right, "{view:?}");
+            assert!(tip.rect.top >= 0.0 && tip.rect.bottom <= p.h as f32, "{view:?}");
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -800,44 +1521,50 @@ mod offscreen_tests {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use golideck_core::stack::FileRow;
+
+    use super::folder::first_entries;
     use super::*;
+    use crate::config::FolderOptions;
+
+    fn row(name: String, folder: bool, attributes: u32) -> FileRow {
+        let mut row = FileRow::new(&name, folder);
+        row.attributes = attributes;
+        row
+    }
 
     #[test]
     fn bounded_folder_selection_preserves_order_and_avoids_placeholder_reads() {
-        let entries = (0..5000).rev().map(|i| FolderEntry {
-            file: i < 4998,
-            key: format!("{i:04}"),
-            order: i,
-            path: PathBuf::from(format!("{i:04}.url")),
-            attributes: [0x1000, 0x40000, 0x400000][i % 3],
+        let rows = (0..5000).rev().map(|i| {
+            row(format!("{i:04}.url"), i >= 4998, [0x1000, 0x40000, 0x400000][i % 3])
         });
-        let first = first_entries(entries, 9, |_| panic!("must not load a cloud placeholder"));
+        let first = first_entries(Path::new(r"C:\x"), rows, &FolderOptions::default(), 9, |_| {
+            panic!("must not load a cloud placeholder")
+        });
         assert_eq!(first.len(), 9);
-        assert_eq!(first[0].item.target, "4998.url");
-        assert_eq!(first[1].item.target, "4999.url");
-        assert_eq!(first[2].item.target, "0000.url");
-        assert_eq!(first[8].item.target, "0006.url");
+        assert_eq!(first[0].item.target, r"C:\x\4998.url");
+        assert_eq!(first[1].item.target, r"C:\x\4999.url");
+        assert_eq!(first[2].item.target, r"C:\x\0000.url");
+        assert_eq!(first[8].item.target, r"C:\x\0006.url");
         assert!(first.iter().all(|entry| entry.picture().target.is_empty()));
     }
 
     #[test]
     fn only_visible_local_entries_reach_the_file_loader() {
-        let entries = (0..200).rev().map(|i| FolderEntry {
-            file: true,
-            key: format!("{i:04}"),
-            order: i,
-            path: PathBuf::from(format!("{i:04}.lnk")),
-            attributes: if i == 0 { 0x400000 } else { 0 },
-        });
+        let rows = (0..200)
+            .rev()
+            .map(|i| row(format!("{i:04}.lnk"), false, if i == 0 { 0x400000 } else { 0 }));
         let mut calls = 0;
-        let first = first_entries(entries, MAX_FOLDER_ENTRIES, |path| {
+        let first = first_entries(Path::new("C:"), rows, &FolderOptions::default(), 150, |item| {
             calls += 1;
-            assert_eq!(path, format!("{calls:04}.lnk"));
-            Item::shortcut("Local", path)
+            assert!(item.target.ends_with(&format!("{calls:04}.lnk")));
+            Item::shortcut("Local", item.target)
         });
         assert_eq!(first.len(), 150);
         assert_eq!(calls, 149);
         assert!(first[0].picture().target.is_empty());
-        assert_eq!(first[149].picture().target, "0149.lnk");
+        assert!(first[149].picture().target.ends_with("0149.lnk"));
     }
 }

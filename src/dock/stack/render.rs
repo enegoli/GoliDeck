@@ -1,9 +1,9 @@
-//! Rendering of the stack popup (fan and grid views) onto its layered surface.
+//! Rendering of the stack popup (fan, grid and list views) onto its layered surface.
 
 use windows::Win32::Foundation::RECT;
 use windows_numerics::Matrix3x2;
 
-use super::{FolderButton, Hit, View, center};
+use super::{Button, Hit, View, center};
 use crate::config::{StackEffect, parse_color};
 use crate::dock::gfx::{Canvas, RectF, Surface, rectf};
 use crate::dock::{Bmp, Dock};
@@ -37,6 +37,16 @@ fn draw_fit(cv: &mut Canvas, bmp: &Bmp, dst: &RectF, opacity: f32) {
 }
 
 impl Dock {
+    /// Body of the popup, and of what the pointer is on. The popups follow the built-in
+    /// theme (a skin keeps the neutral dark look).
+    pub(super) fn stack_colors(&self) -> ([u8; 3], [u8; 3]) {
+        if self.uses_theme_colors() && !self.dark {
+            ([42, 52, 74], [74, 90, 122])
+        } else {
+            ([20, 24, 36], [64, 76, 102])
+        }
+    }
+
     pub(crate) fn render_stack(&mut self) {
         if let Some(p) = &mut self.stack {
             p.needs_redraw = false;
@@ -80,13 +90,17 @@ impl Dock {
             m32: p.origin.1 * (1.0 - k),
         });
         let n = p.cells.len();
-        let rows = n + usize::from(p.folder_button.is_some());
-        let button_hovered = p.hover == Some(Hit::OpenFolder) && done;
-        let button_content = |cv: &mut Canvas, b: &FolderButton, a: f32| {
+        let rows = n + usize::from(!p.buttons.is_empty());
+        let selected = p.browse.selected_index().map(Hit::Entry);
+        let lit = |hit: Hit| done && (p.hover == Some(hit) || selected == Some(hit));
+        let button_content = |cv: &mut Canvas, b: &Button, a: f32, text_a: f32| {
+            let a = if b.enabled || b.flat { a } else { a * 0.35 };
             if let Some(glyph) = &b.glyph {
-                cv.draw_bitmap(glyph, &b.glyph_rect, a, None);
+                cv.draw_bitmap(glyph, &b.glyph_rect, a * text_a, None);
             }
-            cv.draw_mask(&b.label, b.text.0, b.text.1, text_rgb, a);
+            if let Some(label) = &b.label {
+                cv.draw_mask(label, b.text.0, b.text.1, text_rgb, a * text_a);
+            }
         };
         // Pill or panel of liquid glass: cool tinted body, curved top gloss, faint lower
         // caustic bounce and a crisp prism-tinted rim.
@@ -103,12 +117,7 @@ impl Dock {
                 cv.set_clip(None);
                 cv.stroke_round_rect(r, radius, [235, 246, 255], border);
             };
-        // The popups follow the built-in theme (a skin keeps the neutral dark look).
-        let (body, hover_body) = if self.uses_theme_colors() && !self.dark {
-            ([42, 52, 74], [74, 90, 122])
-        } else {
-            ([20, 24, 36], [64, 76, 102])
-        };
+        let (body, hover_body) = self.stack_colors();
 
         match p.view {
             View::Fan => {
@@ -124,17 +133,18 @@ impl Dock {
                     };
                     ease_out((anim - delay) / (1.0 - delay).max(0.01))
                 };
-                for (i, (c, e)) in p.cells.iter().zip(p.entries.iter()).enumerate() {
+                for (i, c) in p.cells.iter().enumerate() {
+                    let Some(e) = p.browse.entries.get(c.entry) else { continue };
                     let pi = row_progress(i);
                     if pi <= 0.0 {
                         continue;
                     }
-                    let hovered = p.hover == Some(Hit::Entry(i)) && done;
+                    let hovered = lit(Hit::Entry(c.entry));
                     if done {
                         // Invisible fill so the whole row receives the mouse.
                         cv.fill_rect(&c.hit, [0, 0, 0], 1.0 / 255.0);
                     }
-                    if let Some((l, _, _)) = &e.label {
+                    if let Some(l) = &e.label {
                         let a = ((pi - 0.55) / 0.45).clamp(0.0, 1.0);
                         if a > 0.0 {
                             let radius = (c.pill.bottom - c.pill.top) * 0.5;
@@ -143,7 +153,7 @@ impl Dock {
                             } else {
                                 framed(&mut cv, &c.pill, radius, body, 0.80 * a, 0.30 * a);
                             }
-                            cv.draw_mask(l, c.text.0, c.text.1, text_rgb, a * text_a);
+                            cv.draw_mask(&l.mask, c.text.0, c.text.1, text_rgb, a * text_a);
                         }
                     }
                     let (fx, fy) = center(&c.icon);
@@ -176,69 +186,85 @@ impl Dock {
                         );
                     }
                 }
-                if let Some(b) = &p.folder_button {
+                for b in &p.buttons {
                     let a = ((row_progress(n) - 0.55) / 0.45).clamp(0.0, 1.0);
                     let radius = (b.rect.bottom - b.rect.top) * 0.5;
-                    if button_hovered {
+                    if lit(b.hit) {
                         framed(&mut cv, &b.rect, radius, hover_body, 0.92 * a, 0.55 * a);
                     } else {
                         framed(&mut cv, &b.rect, radius, body, 0.80 * a, 0.30 * a);
                     }
-                    button_content(&mut cv, b, a * text_a);
+                    button_content(&mut cv, b, a, text_a);
                 }
-                if let Some((l, _, th)) = &p.message {
+                if let Some(l) = &p.message {
                     let a = t;
                     let r = &p.message_pill;
                     let radius = (r.bottom - r.top) * 0.5;
                     framed(&mut cv, r, radius, body, 0.85 * a, 0.3 * a);
                     cv.draw_mask(
-                        l,
+                        &l.mask,
                         r.left + 10.0 * s,
-                        (r.top + r.bottom) * 0.5 - th * 0.5,
+                        (r.top + r.bottom) * 0.5 - l.h * 0.5,
                         text_rgb,
                         a * text_a,
                     );
                 }
                 cv.set_transform(Matrix3x2::identity());
             }
-            View::Grid => {
+            View::Grid | View::List => {
                 // Fly: the panel slides out of the dock while fading in.
                 let slide = ((1.0 - t) * 14.0 * s).round();
+                let dir = p.anchor.dir;
                 let m = zoom_m.unwrap_or(Matrix3x2 {
                     m11: 1.0,
                     m12: 0.0,
                     m21: 0.0,
                     m22: 1.0,
-                    m31: -p.dir.0 * slide,
-                    m32: -p.dir.1 * slide,
+                    m31: -dir.0 * slide,
+                    m32: -dir.1 * slide,
                 });
                 cv.set_transform(m);
                 let radius = 16.0 * s;
                 framed(&mut cv, &p.panel, radius, body, 0.92 * t, 0.38 * t);
-                if let Some((l, _, th)) = &p.title {
-                    cv.draw_mask(l, p.title_pos.0, p.title_pos.1, text_rgb, t * text_a);
-                    let y = (p.title_pos.1 + th + 4.0 * s).round();
-                    cv.fill_rect(
-                        &rectf(
-                            p.panel.left + 12.0 * s,
-                            y,
-                            p.panel.right - 12.0 * s,
-                            y + 1.0,
-                        ),
-                        [255, 255, 255],
-                        0.15 * t,
-                    );
+                cv.fill_rect(
+                    &rectf(
+                        p.panel.left + 12.0 * s,
+                        p.line_y,
+                        p.panel.right - 12.0 * s,
+                        p.line_y + 1.0,
+                    ),
+                    [255, 255, 255],
+                    0.15 * t,
+                );
+                if let Some(f) = &p.field {
+                    // The edit control lies on top of this, in the same color.
+                    cv.fill_round_rect(f, 8.0 * s, body, t);
+                    cv.stroke_round_rect(f, 8.0 * s, [255, 255, 255], 0.45 * t);
                 }
-                for (i, (c, e)) in p.cells.iter().zip(p.entries.iter()).enumerate() {
-                    if p.hover == Some(Hit::Entry(i)) && done {
+                for c in &p.captions {
+                    cv.draw_mask(&c.mask, c.at.0, c.at.1, text_rgb, c.opacity * t * text_a);
+                }
+                if p.view == View::List {
+                    for c in self.stack_columns(p) {
+                        cv.draw_mask(&c.mask, c.at.0, c.at.1, text_rgb, c.opacity * t * text_a);
+                    }
+                }
+                for c in &p.cells {
+                    let Some(e) = p.browse.entries.get(c.entry) else { continue };
+                    if lit(Hit::Entry(c.entry)) {
                         cv.fill_round_rect(&c.pill, 8.0 * s, [255, 255, 255], 0.16);
+                    }
+                    if selected == Some(Hit::Entry(c.entry)) && done {
+                        cv.stroke_round_rect(&c.pill, 8.0 * s, [255, 255, 255], 0.35);
                     }
                     if let Some(bmp) = &e.icon {
                         draw_fit(&mut cv, bmp, &c.icon, t);
                     }
                     if let Some(child) = e.child {
                         let mut bounds = c.hit;
-                        if e.label.is_some() {
+                        if p.view == View::List {
+                            bounds.right = bounds.right.min(c.text.0);
+                        } else if e.label.is_some() {
                             bounds.bottom = bounds.bottom.min(c.text.1);
                         }
                         self.draw_stack_indicator(
@@ -253,19 +279,46 @@ impl Dock {
                             },
                         );
                     }
-                    if let Some((l, _, _)) = &e.label {
-                        cv.draw_mask(l, c.text.0, c.text.1, text_rgb, t * text_a);
+                    if let Some(l) = &e.label {
+                        cv.draw_mask(&l.mask, c.text.0, c.text.1, text_rgb, t * text_a);
                     }
                 }
-                if let Some(b) = &p.folder_button {
-                    let radius = (b.rect.bottom - b.rect.top) * 0.5;
-                    let fill = if button_hovered { 0.26 } else { 0.12 };
+                for b in &p.buttons {
+                    let radius = if b.flat { 6.0 * s } else { b.rect.height() * 0.5 };
+                    let fill = match (lit(b.hit), b.flat) {
+                        (true, _) if b.enabled => 0.26,
+                        (_, true) => 0.0,
+                        _ => 0.12,
+                    };
                     cv.fill_round_rect(&b.rect, radius, [255, 255, 255], fill * t);
-                    cv.stroke_round_rect(&b.rect, radius, [255, 255, 255], 0.28 * t);
-                    button_content(&mut cv, b, t * text_a);
+                    if !b.flat {
+                        let border = if b.enabled { 0.28 } else { 0.12 };
+                        cv.stroke_round_rect(&b.rect, radius, [255, 255, 255], border * t);
+                    }
+                    button_content(&mut cv, b, t, text_a);
+                }
+                let range = p.browse.max_scroll(p.tiles.rows);
+                if range > 0 && p.browse.is_loaded() {
+                    // Where the visible rows are.
+                    let track = p.tiles.area;
+                    let share = p.tiles.rows as f32 / (range + p.tiles.rows) as f32;
+                    let h = (track.height() * share).max(16.0 * s);
+                    let y = track.top + (track.height() - h) * p.browse.scroll as f32 / range as f32;
+                    let x = p.panel.right - 8.0 * s;
+                    let bar = rectf(x, y, x + 3.0 * s, y + h);
+                    cv.fill_round_rect(&bar, 1.5 * s, [255, 255, 255], 0.4 * t);
                 }
                 cv.set_transform(Matrix3x2::identity());
             }
+        }
+        if let Some(tip) = p.tip.as_ref().filter(|_| done) {
+            let r = &tip.rect;
+            let radius = 8.0 * s;
+            cv.fill_round_rect(r, radius, hover_body, 0.98);
+            cv.stroke_round_rect(r, radius, [235, 246, 255], 0.55);
+            let x = (r.left + r.right - tip.label.w) * 0.5;
+            let y = (r.top + r.bottom - tip.label.h) * 0.5;
+            cv.draw_mask(&tip.label.mask, x, y, text_rgb, 1.0);
         }
 
         self.stack_surf = surf;

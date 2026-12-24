@@ -9,16 +9,92 @@ use egui::{Color32, RichText, Sense, Vec2};
 use super::style_editor::{background_editor, image_editor};
 use super::{Place, RowDrag, image, kind_hint};
 use crate::config::{
-    IconShape, Item, ItemKind, RunMode, StackPreview, StackView, is_web_url, parse_color,
+    FolderOptions, IconShape, Item, ItemKind, RunMode, StackPreview, StackShow, StackSort, StackView,
+    is_web_url, parse_color,
 };
 use crate::i18n::tr;
-use crate::settings::ui::{self, card, combo, glyph, hint, icon_button, row, toggle};
+use crate::settings::ui::{self, card, combo, glyph, hint, icon_button, row, segments, toggle, toggle_row};
 use crate::settings::{Page, PathCheck, SettingsApp, pick_icon_file};
 
 fn path_edit(value: &mut String) -> egui::TextEdit<'_> {
     // The Japanese UI font can draw U+005C as ¥. Monospace uses Latin glyphs
     // first and falls back to the Japanese font for CJK names.
     egui::TextEdit::singleline(value).font(egui::TextStyle::Monospace)
+}
+
+/// Which entries a folder stack shows, their order, and what a subfolder does.
+fn folder_options(ui: &mut egui::Ui, options: &mut FolderOptions, salt: &str) {
+    row(ui, tr("Show in stack", "表示する対象"), "", |ui| {
+        combo(ui, ("show", salt), &mut options.show, &StackShow::ALL, StackShow::label);
+    });
+    row(
+        ui,
+        tr("File extensions", "ファイルの拡張子"),
+        tr(
+            "Only files of these types. Empty = all files. Folders are not affected.",
+            "指定した種類のファイルだけを表示します。空欄ならすべてです。フォルダには適用しません。",
+        ),
+        |ui| {
+            ui.add_enabled(
+                options.show != StackShow::Folders,
+                egui::TextEdit::singleline(&mut options.extensions)
+                    .hint_text("PDF, xlsx, .png")
+                    .desired_width(ui::fit(ui, 240.0, 0.0)),
+            );
+        },
+    );
+    row(ui, tr("Sort by", "並べ替え"), "", |ui| {
+        combo(ui, ("sort", salt), &mut options.sort, &StackSort::ALL, StackSort::label);
+        ui.add_space(4.0);
+        segments(ui, &mut options.descending, &[false, true], |down| {
+            if down { tr("Descending", "降順") } else { tr("Ascending", "昇順") }
+        });
+        if options.sort == StackSort::Modified {
+            hint(
+                ui,
+                tr(
+                    "Descending shows the most recently changed files first.",
+                    "降順にすると、最近更新したファイルが先頭に並びます。",
+                ),
+            );
+        }
+    });
+    toggle_row(
+        ui,
+        tr("Folders first", "フォルダを先に表示"),
+        "",
+        &mut options.folders_first,
+    );
+    row(
+        ui,
+        tr("Click on a subfolder", "サブフォルダのクリック"),
+        "",
+        |ui| {
+            segments(ui, &mut options.navigate, &[false, true], |inside| {
+                if inside {
+                    tr("Browse in the stack", "スタック内で移動")
+                } else {
+                    tr("Open as usual", "従来どおり開く")
+                }
+            });
+        },
+    );
+    row(
+        ui,
+        tr("List columns", "リストに表示する情報"),
+        tr(
+            "Shown in the list view and while searching.",
+            "リスト表示と検索結果に表示します。",
+        ),
+        |ui| {
+            for (on, label) in [
+                (&mut options.show_modified, tr("Date modified", "更新日時")),
+                (&mut options.show_size, tr("Size", "サイズ")),
+            ] {
+                ui.checkbox(on, label);
+            }
+        },
+    );
 }
 
 /// Check only filesystem registrations. A bare program name, protocol or
@@ -585,6 +661,7 @@ impl SettingsApp {
             });
         });
         self.container_fields(ui, item, salt);
+        folder_options(ui, &mut item.folder, salt);
     }
 
     fn group_fields(&mut self, ui: &mut egui::Ui, item: &mut Item, salt: &str) {

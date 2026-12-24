@@ -40,7 +40,7 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 - Place the dock on any screen edge (top, bottom, left, right) on any monitor, with smooth bubble or plateau magnification on hover
 - Pin apps, files, folders, web pages (with automatic page title and favicon fetching), and Run-dialog style commands (`cmd`, `regedit`, `ms-settings:`, `shell:startup`, etc.)
 - Unlimited items with horizontal mouse-wheel scrolling when a maximum visible count is set, plus optional scroll boundaries to pin items to the ends
-- Built-in **Groups** (combine multiple items under a single icon) and **Stacks** (display a folder's contents in a fan or grid popup, equivalent to RocketDock's Stacks Docklet)
+- Built-in **Groups** (combine multiple items under a single icon) and **Stacks** (display a folder's contents in a fan, grid or list popup, equivalent to RocketDock's Stacks Docklet, with sorting, filtering, search and optional browsing of subfolders)
 - Translucent Liquid Glass-style default background, plus native support for RocketDock skins (`Background.png` / `Separator.png` and `.ini`)
 - Configurable hover glow, reflections, click bounce, and add/remove/reorder/show-hide animations, with a one-click Lightweight Mode to disable them all
 - Custom icons from images (`png`, `ico`, `svg`, `jpg`), `exe`/`dll` resources, or an integrated icon library (Lucide, Material Symbols, Tabler Icons, Fluent UI System Icons, Simple Icons) with global and per-item styling (colors, backgrounds, shapes, borders, shadows, glass)
@@ -76,14 +76,35 @@ Open the settings window from the dock's right-click menu ("Dock Settings") or b
 - With **Lock Items** enabled, hold **Ctrl** while right-clicking to remove an item from the dock or a group, move it from a group to the dock, or undo/redo a dock edit. Release Ctrl once the menu opens. You can still edit items in Settings.
 - Press **Esc** during a dock item drag to cancel. Right-click the dock for **Undo Dock Item Change** or **Redo Dock Item Change** after adding, removing, reordering or grouping registrations. GoliDeck keeps up to 16 saved dock changes within an estimated 1 MiB shared budget. A new edit discards redo. Oversized changes, restarts or changing the item list elsewhere (including previews and fetched web titles) clear history. File copies, moves and recycling are never included.
 - **Items → Target → Check path** runs on demand without launching or changing anything. For a missing `.exe` under `%ProgramFiles%`, GoliDeck may show an **unverified** same-name entry under that root from machine-wide Windows App Paths. This is not proof of identity. The check does not inspect `.lnk` contents, resolve bare program names or check UNC or `shell:` targets. Check disconnected drives and the publisher first, then choose a replacement manually and review its arguments and working folder.
-- Use the **Open Folder** button in a folder stack's popup to open that folder in Explorer. It is also there when the folder is empty.
-- Folder stacks keep the first 150 candidates in folder-first name order (9 for miniature previews). Entries marked offline or recall-on-access/open use a generic icon without reading the file. Enumerating a slow folder can still take time.
-- If notifications stop after a drive disconnects, reconnect and reopen the stack. GoliDeck retries the missing watch for that folder only, subject to the existing watch limit.
+- Use the **Open Folder** button in a folder stack's popup to open the folder shown there in Explorer. It is also there when the folder is empty. See [Folder Stacks](#folder-stacks) for views, sorting, search and subfolders.
 - In **Icons → Item Labels**, choose **On hover** (default), **Always show**, or **Never show**. Existing settings are preserved. On horizontal docks, long always-visible names are shortened to fit the icon spacing.
 - To open dropped files or URLs with an app or to specify a custom browser, use an `.exe`, a `.com`, or a `.lnk` pointing directly to one. GoliDeck does not pass these arguments to command hosts such as PowerShell and `cmd.exe`, batch files, or unresolved shortcuts. Ordinary shortcut clicks are unaffected.
 - If a shortcut cannot accept a drop or a stack's folder is unavailable, GoliDeck displays the reason when you drop the file.
 - Missing page titles are retried after 24 hours, even when the favicon is already cached. Automatic retries leave custom titles alone.
 - Page and icon downloads use a WinHTTP feature available since Windows 10 version 21H1. If the destination IP cannot be pinned, GoliDeck skips the download. You can still open saved URLs.
+
+### Folder Stacks
+
+Each stack has its own settings under **Items**. Existing stacks keep their look and behavior: Auto view, folders first, by name, all entries, and subfolders open in Explorer.
+
+| Setting | Choices (default first) |
+| --- | --- |
+| View style | Auto (fan up to 10 entries, then grid) / Fan / Grid / List |
+| Show in stack | Files and folders / Files only / Folders only |
+| File extensions | Empty = all. `PDF`, `xlsx` and `.png` all work, in any case, separated by commas or spaces. Folders are not affected |
+| Sort by | Name / Date modified / Type / Size, ascending or descending |
+| Folders first | On / Off, independent of the sort order |
+| Click on a subfolder | Open as usual / Browse in the stack |
+| List columns | Date modified and size, both off. The total size of a folder is not calculated |
+
+- **Search**: press **Ctrl+F** or the search button in an open stack and type part of a name. Only the folder on screen is searched. Use the arrow keys and **Enter** to open. **Esc** first belongs to the IME, then ends the search, then closes the stack. Results are shown as a list, and the text is never saved.
+- **Browse in the stack**: a subfolder replaces the contents of the popup. Go back with **Alt+Left** or **Back**, or click a parent in the breadcrumbs. Selection, scroll position and search come back with the folder. A stack always opens at its registered folder and never goes above it. Links and junctions to folders open in Explorer.
+- Files dropped on the stack icon always go to the registered folder, whatever the popup shows.
+- Sorting and searching cover the whole folder. 150 entries are shown at first; **Show More** or scrolling with the arrow keys continues. Reading stops at 100,000 entries or after 15 seconds. The popup then says that only a part is shown and offers **Try Again** and **Open Folder**.
+- Long names keep their end and extension. Point at a shortened name to see all of it.
+- The miniature preview on the dock shows the first 9 entries by the saved settings. Searching and browsing do not change it.
+- Entries marked offline or recall-on-access/open use a generic icon without reading the file. Slow folders are read in the background, so the dock stays usable.
+- If notifications stop after a drive disconnects, reconnect and reopen the stack, or press **F5** in the popup. GoliDeck retries the missing watch for that folder only, subject to the existing watch limit.
 
 ### Automatic Shortcut Resolution
 
@@ -251,7 +272,7 @@ Developer command-line arguments:
 | `--settings --new <web\|command\|group\|shortcut> --at N` | Open the new-item dialog at position `N` |
 | `--import-rocketdock` | Re-import RocketDock settings into `config.toml` |
 | `--render-test out.png [0..1] [top\|bottom\|left\|right]` | Render a dock frame to PNG |
-| `--stack-test out.png N [top\|bottom\|left\|right]` | Render stack item `N` open to PNG |
+| `--stack-test out.png N [top\|bottom\|left\|right] [--path a\b] [--search text]` | Render stack item `N` open to PNG, optionally in a subfolder or while searching |
 | `--fs-check out.txt` | Write fullscreen detection diagnostics for each monitor |
 
 ## Differences from RocketDock (Not Implemented)

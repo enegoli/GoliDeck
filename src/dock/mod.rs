@@ -696,7 +696,8 @@ impl Dock {
                 self.running.system_event(wp.0 as u32, lp.0);
                 if wp.0 as u32 == EVENT_SYSTEM_FOREGROUND {
                     let fg = unsafe { GetForegroundWindow() };
-                    if fg != self.stack_hwnd && fg != self.hwnd && fg != self.windows_hwnd {
+                    let ours = [self.stack_hwnd, self.hwnd, self.windows_hwnd];
+                    if !ours.contains(&fg) && !stack::is_field(fg) {
                         self.close_stack();
                         if self.window_list.as_ref().is_some_and(|p| !p.hover) {
                             self.close_window_list();
@@ -711,6 +712,11 @@ impl Dock {
             }
             stack::WM_APP_STACK_CLOSE => {
                 self.close_stack();
+                return Some(LRESULT(0));
+            }
+            stack::WM_APP_STACK_JOBS => {
+                self.take_stack_results();
+                self.frame();
                 return Some(LRESULT(0));
             }
             WM_APP_WINDOWS_CLOSE => {
@@ -748,6 +754,14 @@ impl Dock {
                 return Some(LRESULT(0));
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                // Windows can send the wheel to the dock although the pointer is on the popup.
+                let (x, y) = lparam_point(lp);
+                if self.over_stack(x, y) {
+                    if msg == WM_MOUSEWHEEL {
+                        self.stack_wheel(((wp.0 >> 16) & 0xFFFF) as i16 as i32);
+                    }
+                    return Some(LRESULT(0));
+                }
                 if !self.cfg.icons.scroll_wheel {
                     return Some(LRESULT(0));
                 }

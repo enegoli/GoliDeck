@@ -13,7 +13,8 @@ use super::skin::Skin;
 use super::state::Dock;
 use super::undo::ItemChange;
 use super::{MAX_FOLDER_WATCHES, TIMER_SETTINGS, TIMER_WATCH, WEB_DONE_QUEUE, WM_APP_WEB_DONE};
-use crate::config::{Item, ItemKind, Layering};
+use crate::config::{Item, ItemKind, Layering, StackPreview};
+use crate::watch::{DirWatch, WatchKind};
 
 pub(crate) fn query_recycle_full() -> bool {
     let mut info = SHQUERYRBINFO {
@@ -72,12 +73,10 @@ impl Dock {
             .map(|d| (d, true, crate::watch::WatchKind::Skins))
             .collect();
         let mut folders: Vec<PathBuf> = Vec::new();
-        for item in &self.cfg.items {
-            if item.is_folder_stack() {
-                let p = PathBuf::from(crate::util::expand_env(item.target.trim()));
-                if !folders.contains(&p) && folders.len() < MAX_FOLDER_WATCHES {
-                    folders.push(p);
-                }
+        for item in self.cfg.items.iter().filter(|i| i.is_folder_stack()) {
+            let p = super::stack::folder_of(item);
+            if !folders.contains(&p) && folders.len() < MAX_FOLDER_WATCHES {
+                folders.push(p);
             }
         }
         wanted.extend(
@@ -87,12 +86,61 @@ impl Dock {
         );
         // Keep the watches that are still wanted, open the new ones.
         let mut old = std::mem::take(&mut self.watches);
+        self.probing.clear();
         for (path, subtree, kind) in wanted {
             if let Some(k) = old.iter().position(|w| w.path == path && w.kind == kind) {
                 self.watches.push(old.swap_remove(k));
+            } else if matches!(kind, WatchKind::Folder(_)) && !crate::shortcuts::fixed_disk(&path) {
+                self.probing.push(path);
             } else if let Some(w) = crate::watch::DirWatch::new(&path, subtree, kind) {
                 self.watches.push(w);
             }
+        }
+        // The subfolder on screen in an open stack.
+        self.watches.extend(old.into_iter().filter(|w| matches!(w.kind, WatchKind::Level(_))));
+        self.stack_jobs.probe(self.probing.clone());
+    }
+
+    /// A stack was opened: its folder may be available again (a drive was reconnected).
+    /// Disconnected folders are never polled.
+    pub(super) fn watch_opened_folder(&mut self, idx: usize) {
+        if self.offscreen {
+            return;
+        }
+        let Some(item) = self.cfg.items.get(idx).filter(|i| i.is_folder_stack()) else {
+            return;
+        };
+        let path = super::stack::folder_of(item);
+        let kind = WatchKind::Folder(path.clone());
+        if self.watches.iter().any(|w| w.kind == kind) {
+            return;
+        }
+        if crate::shortcuts::fixed_disk(&path) {
+            self.watch_folder(path);
+        } else {
+            if !self.probing.contains(&path) {
+                self.probing.push(path);
+            }
+            self.stack_jobs.probe(self.probing.clone());
+        }
+    }
+
+    fn watch_folder(&mut self, path: PathBuf) {
+        let before = self.watches.len();
+        DirWatch::ensure_folder(&mut self.watches, path.clone(), MAX_FOLDER_WATCHES);
+        if self.watches.len() > before {
+            // The preview may be from before the folder was lost. One that is still being
+            // made is not.
+            self.preview_folder_changed(&path, false);
+        }
+    }
+
+    /// Asking a share or removable drive can take long: a worker did.
+    pub(super) fn folder_probed(&mut self, path: PathBuf, reachable: bool) {
+        let wanted = self.probing.len();
+        self.probing.retain(|p| *p != path);
+        if reachable && self.probing.len() < wanted {
+            self.watch_folder(path);
         }
     }
 
@@ -113,11 +161,12 @@ impl Dock {
         let hits = std::mem::take(&mut self.watch_hits);
         for kind in hits {
             match kind {
-                crate::watch::WatchKind::Skins => {
+                WatchKind::Skins => {
                     crate::util::log("skin folder changed: reloading the skin");
                     self.reload_skin();
                 }
-                crate::watch::WatchKind::Folder(path) => self.folder_changed(&path),
+                WatchKind::Folder(path) => self.folder_changed(&path),
+                WatchKind::Level(path) => self.stack_folder_changed(&path),
             }
         }
         self.frame();
@@ -125,10 +174,13 @@ impl Dock {
 
     /// The contents of a folder stack's folder changed.
     fn folder_changed(&mut self, path: &Path) {
-        let matches = |item: &Item| {
-            item.is_folder_stack()
-                && Path::new(&crate::util::expand_env(item.target.trim())) == path
-        };
+        self.preview_folder_changed(path, true);
+        self.stack_folder_changed(path);
+    }
+
+    /// Makes new previews of a folder; those being made start again only if `restart`.
+    fn preview_folder_changed(&mut self, path: &Path, restart: bool) {
+        let matches = |item: &Item| item.is_folder_stack() && super::stack::folder_of(item) == path;
         let owners: Vec<usize> = self
             .cfg
             .items
@@ -138,18 +190,12 @@ impl Dock {
             .map(|(i, _)| i)
             .collect();
         for &i in &owners {
-            if let Some(slot) = self.icons.get_mut(i) {
-                *slot = None;
+            if let (item, Some(Some(icon))) = (&self.cfg.items[i], self.icons.get_mut(i)) {
+                // The old picture stays until the new one is made.
+                icon.stale = item.preview == StackPreview::Mini;
             }
         }
-        if !owners.is_empty() {
-            self.reload_icons();
-        }
-        if let Some(owner) = self.stack_owner()
-            && owners.contains(&owner)
-        {
-            self.open_stack(owner);
-        }
+        self.request_previews(if restart { &owners } else { &[] });
     }
 
     /// Titles are per page; an existing site icon doesn't imply the page has a title.

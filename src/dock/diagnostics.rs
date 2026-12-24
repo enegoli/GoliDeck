@@ -52,8 +52,15 @@ pub fn render_test(out: &str, hover: Option<f32>, edge: Option<Edge>) -> Result<
     Ok(())
 }
 
-/// Renders the popup of the stack item `idx` into a PNG (self-test).
-pub fn stack_test(out: &str, idx: usize, edge: Option<Edge>) -> Result<(), String> {
+/// Renders the popup of the stack item `idx` into a PNG (self-test). `path` = names of
+/// subfolders to go through, `query` = text in the search field.
+pub fn stack_test(
+    out: &str,
+    idx: usize,
+    edge: Option<Edge>,
+    path: &[&str],
+    query: Option<&str>,
+) -> Result<(), String> {
     init_process();
     let mut file = ConfigFile::new();
     let mut cfg = file.load(false)
@@ -73,9 +80,7 @@ pub fn stack_test(out: &str, idx: usize, edge: Option<Edge>) -> Result<(), Strin
     if dock.stack.is_none() {
         return Err(format!("item {idx} is not a stack"));
     }
-    if let Some(p) = &mut dock.stack {
-        p.hover = Some(super::stack::Hit::Entry(0));
-    }
+    dock.show_stack_place(path, query)?;
     dock.render_stack();
     let px = dock.stack_surf.pixels().to_vec();
     dock.loader
