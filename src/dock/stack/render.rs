@@ -3,7 +3,7 @@
 use windows::Win32::Foundation::RECT;
 use windows_numerics::Matrix3x2;
 
-use super::{View, center};
+use super::{FolderButton, Hit, View, center};
 use crate::config::{StackEffect, parse_color};
 use crate::dock::gfx::{Canvas, RectF, Surface, rectf};
 use crate::dock::{Bmp, Dock};
@@ -80,6 +80,14 @@ impl Dock {
             m32: p.origin.1 * (1.0 - k),
         });
         let n = p.cells.len();
+        let rows = n + usize::from(p.folder_button.is_some());
+        let button_hovered = p.hover == Some(Hit::OpenFolder) && done;
+        let button_content = |cv: &mut Canvas, b: &FolderButton, a: f32| {
+            if let Some(glyph) = &b.glyph {
+                cv.draw_bitmap(glyph, &b.glyph_rect, a, None);
+            }
+            cv.draw_mask(&b.label, b.text.0, b.text.1, text_rgb, a);
+        };
         // Pill or panel of liquid glass: cool tinted body, curved top gloss, faint lower
         // caustic bounce and a crisp prism-tinted rim.
         let framed =
@@ -107,18 +115,21 @@ impl Dock {
                 if let Some(m) = zoom_m {
                     cv.set_transform(m);
                 }
-                for (i, (c, e)) in p.cells.iter().zip(p.entries.iter()).enumerate() {
-                    // Items fly out one after another.
-                    let delay = if n > 1 {
-                        i as f32 / n as f32 * 0.35
+                // Rows fly out one after another.
+                let row_progress = |i: usize| {
+                    let delay = if rows > 1 {
+                        i as f32 / rows as f32 * 0.35
                     } else {
                         0.0
                     };
-                    let pi = ease_out((anim - delay) / (1.0 - delay).max(0.01));
+                    ease_out((anim - delay) / (1.0 - delay).max(0.01))
+                };
+                for (i, (c, e)) in p.cells.iter().zip(p.entries.iter()).enumerate() {
+                    let pi = row_progress(i);
                     if pi <= 0.0 {
                         continue;
                     }
-                    let hovered = p.hover == Some(i) && done;
+                    let hovered = p.hover == Some(Hit::Entry(i)) && done;
                     if done {
                         // Invisible fill so the whole row receives the mouse.
                         cv.fill_rect(&c.hit, [0, 0, 0], 1.0 / 255.0);
@@ -165,6 +176,16 @@ impl Dock {
                         );
                     }
                 }
+                if let Some(b) = &p.folder_button {
+                    let a = ((row_progress(n) - 0.55) / 0.45).clamp(0.0, 1.0);
+                    let radius = (b.rect.bottom - b.rect.top) * 0.5;
+                    if button_hovered {
+                        framed(&mut cv, &b.rect, radius, hover_body, 0.92 * a, 0.55 * a);
+                    } else {
+                        framed(&mut cv, &b.rect, radius, body, 0.80 * a, 0.30 * a);
+                    }
+                    button_content(&mut cv, b, a * text_a);
+                }
                 if let Some((l, _, th)) = &p.message {
                     let a = t;
                     let r = &p.message_pill;
@@ -209,7 +230,7 @@ impl Dock {
                     );
                 }
                 for (i, (c, e)) in p.cells.iter().zip(p.entries.iter()).enumerate() {
-                    if p.hover == Some(i) && done {
+                    if p.hover == Some(Hit::Entry(i)) && done {
                         cv.fill_round_rect(&c.pill, 8.0 * s, [255, 255, 255], 0.16);
                     }
                     if let Some(bmp) = &e.icon {
@@ -235,6 +256,13 @@ impl Dock {
                     if let Some((l, _, _)) = &e.label {
                         cv.draw_mask(l, c.text.0, c.text.1, text_rgb, t * text_a);
                     }
+                }
+                if let Some(b) = &p.folder_button {
+                    let radius = (b.rect.bottom - b.rect.top) * 0.5;
+                    let fill = if button_hovered { 0.26 } else { 0.12 };
+                    cv.fill_round_rect(&b.rect, radius, [255, 255, 255], fill * t);
+                    cv.stroke_round_rect(&b.rect, radius, [255, 255, 255], 0.28 * t);
+                    button_content(&mut cv, b, t * text_a);
                 }
                 cv.set_transform(Matrix3x2::identity());
             }

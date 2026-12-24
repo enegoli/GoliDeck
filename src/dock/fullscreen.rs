@@ -20,6 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
+use crate::monitors::Monitor;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
     pub hwnd: isize,
@@ -187,16 +189,88 @@ pub fn check(
     ctx.result
 }
 
-/// True if a fullscreen window is shown on the monitor.
-pub fn is_fullscreen(monitor: HMONITOR, mon_rect: RECT, ignore: &[String]) -> bool {
-    check(monitor, mon_rect, ignore, None)
-        .map(|f| f.fullscreen)
-        .unwrap_or(false)
+/// The fullscreen window shown on the monitor, if any.
+pub(super) fn covering(monitor: &Monitor, ignore: &[String]) -> Option<Finding> {
+    check(monitor.handle, monitor.bounds, ignore, None).filter(|f| f.fullscreen)
+}
+
+/// Name of the monitor that takes the dock while `window` covers `home`: the chosen one,
+/// else the one it is already on, else the primary one, else any other. A monitor that
+/// `window` also spans, or that is `busy` with a fullscreen window of its own, is no use.
+pub(super) fn refuge(
+    monitors: &[Monitor],
+    home: &Monitor,
+    window: &RECT,
+    chosen: &str,
+    current: Option<&str>,
+    busy: impl Fn(&Monitor) -> bool,
+) -> Option<String> {
+    let is = |m: &Monitor, name: &str| m.name.eq_ignore_ascii_case(name);
+    let mut others: Vec<&Monitor> = monitors
+        .iter()
+        .filter(|m| !is(m, &home.name) && !covers(window, &m.bounds))
+        .collect();
+    others.sort_by_key(|m| {
+        (
+            !is(m, chosen),
+            !current.is_some_and(|name| is(m, name)),
+            !m.primary,
+        )
+    });
+    others.into_iter().find(|m| !busy(m)).map(|m| m.name.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn monitor(name: &str, left: i32, primary: bool) -> Monitor {
+        let bounds = RECT { left, top: 0, right: left + 1920, bottom: 1080 };
+        Monitor {
+            handle: HMONITOR::default(),
+            name: name.into(),
+            bounds,
+            work: bounds,
+            dpi: 96,
+            primary,
+        }
+    }
+
+    #[test]
+    fn refuge_prefers_the_chosen_then_the_current_then_the_primary_monitor() {
+        let list = [
+            monitor("A", -1920, false),
+            monitor("B", 0, true),
+            monitor("C", 1920, false),
+            monitor("D", 3840, false),
+        ];
+        let home = &list[2];
+        let go = |chosen: &str, current: Option<&str>, busy: &[&str]| {
+            refuge(&list, home, &home.bounds, chosen, current, |m| {
+                busy.contains(&m.name.as_str())
+            })
+        };
+        assert_eq!(go("", None, &[]).as_deref(), Some("B"));
+        assert_eq!(go("d", None, &[]).as_deref(), Some("D"));
+        // It stays where it went, unless the chosen monitor is free again.
+        assert_eq!(go("", Some("A"), &[]).as_deref(), Some("A"));
+        assert_eq!(go("D", Some("A"), &[]).as_deref(), Some("D"));
+        assert_eq!(go("D", Some("A"), &["D"]).as_deref(), Some("A"));
+        assert_eq!(go("", None, &["B"]).as_deref(), Some("A"));
+        // Its own monitor or an unplugged one is not a destination.
+        assert_eq!(go("C", None, &[]).as_deref(), Some("B"));
+        assert_eq!(go("X", Some("Y"), &[]).as_deref(), Some("B"));
+        assert_eq!(go("D", Some("B"), &["A", "B", "D"]), None);
+    }
+
+    #[test]
+    fn refuge_needs_a_monitor_the_fullscreen_window_does_not_span() {
+        let list = [monitor("A", 0, true), monitor("B", 1920, false)];
+        let both = RECT { left: 0, top: 0, right: 3840, bottom: 1080 };
+        assert_eq!(refuge(&list, &list[0], &both, "B", Some("B"), |_| false), None);
+        let one = [monitor("A", 0, true)];
+        assert_eq!(refuge(&one, &one[0], &one[0].bounds, "", None, |_| false), None);
+    }
 
     #[test]
     fn ignore_rules() {

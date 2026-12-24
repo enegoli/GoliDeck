@@ -6,7 +6,8 @@ use egui::{Color32, RichText, Sense, TextureHandle, Vec2};
 
 use super::split_preview;
 use crate::config::{
-    BlurMode, DockBackground, Edge, Item, ItemKind, Layering, ShowEffect, ThemeMode, scroll_bounds,
+    BlurMode, DockBackground, Edge, FullscreenMode, Item, ItemKind, Layering, ShowEffect,
+    ThemeMode, scroll_bounds,
 };
 use crate::i18n::tr;
 use crate::settings::anim_preview;
@@ -256,7 +257,19 @@ impl SettingsApp {
                 },
             );
             let normal_layer = self.cfg.position.layering == Layering::Normal;
+            let bottom_layer = self.cfg.position.layering == Layering::Bottom;
             let b = &mut self.cfg.behavior;
+            ui.add_enabled_ui(bottom_layer, |ui| {
+                toggle_row(
+                    ui,
+                    tr("Stay visible on Show desktop", "デスクトップの表示中も表示"),
+                    tr(
+                        "In \"Always on bottom\" layering, brings the dock to the front while Windows shows the desktop (Win+D or the end of the taskbar).",
+                        "重なり順が「常に奥」のとき、Win+D やタスクバーの端でデスクトップを表示している間だけ、ドックを手前に出します。",
+                    ),
+                    &mut b.visible_on_show_desktop,
+                );
+            });
             ui.add_enabled_ui(normal_layer && !b.auto_hide, |ui| {
                 toggle_row(
                     ui,
@@ -363,16 +376,24 @@ impl SettingsApp {
 
     fn fullscreen_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         card(ui, tr("Fullscreen", "フルスクリーン"), |ui| {
-            toggle_row(
+            let mut mode = self.cfg.behavior.fullscreen_mode();
+            row(
                 ui,
-                tr("Disable in fullscreen", "フルスクリーンのときは無効にする"),
+                tr("When an app is fullscreen", "フルスクリーンのとき"),
                 tr(
-                    "Hides the dock while a fullscreen or borderless-fullscreen window covers its monitor. Use the toggle hotkey to show it temporarily.",
-                    "ドックのあるモニターにフルスクリーン／ボーダレスのウィンドウがある間は、ドックを隠します。表示切り替えキーで一時的に表示できます。",
+                    "What the dock does while a fullscreen or borderless-fullscreen window covers its monitor. Use the toggle hotkey to show a hidden dock temporarily.",
+                    "ドックのあるモニターにフルスクリーン／ボーダレスのウィンドウがある間の動作です。隠れているドックは表示切り替えキーで一時的に表示できます。",
                 ),
-                &mut self.cfg.behavior.hide_on_fullscreen,
+                |ui| {
+                    if segments(ui, &mut mode, &FullscreenMode::ALL, FullscreenMode::label) {
+                        self.cfg.behavior.set_fullscreen_mode(mode);
+                    }
+                },
             );
-            let on = self.cfg.behavior.hide_on_fullscreen;
+            if mode == FullscreenMode::Move {
+                self.fullscreen_monitor_row(ui);
+            }
+            let on = mode != FullscreenMode::Ignore;
             ui::divider(ui);
             row(
                 ui,
@@ -484,6 +505,62 @@ impl SettingsApp {
                 },
             );
         });
+    }
+
+    fn fullscreen_monitor_row(&mut self, ui: &mut egui::Ui) {
+        let monitors = &self.monitors;
+        let p = &self.cfg.position;
+        let home = crate::monitors::pick(monitors, &p.monitor_name, p.monitor_index)
+            .map(|m| m.name)
+            .unwrap_or_default();
+        let chosen = &mut self.cfg.behavior.fullscreen_monitor;
+        row(
+            ui,
+            tr("Monitor during fullscreen", "フルスクリーン中のモニター"),
+            tr(
+                "If it is unavailable or also fullscreen, another free monitor is used. With none free the dock is hidden.",
+                "使えないときやそこもフルスクリーンのときは、空いている別のモニターに表示します。空きがなければ隠します。",
+            ),
+            |ui| {
+                let auto = tr("Automatic", "自動");
+                let text = if chosen.is_empty() {
+                    auto.to_string()
+                } else {
+                    crate::monitors::index_of(monitors, chosen)
+                        .filter(|&i| !monitors[i].name.eq_ignore_ascii_case(&home))
+                        .map(|i| monitors[i].describe(i))
+                        .unwrap_or_else(|| {
+                            tr("(Unavailable: automatic)", "（使えません：自動で選択）").into()
+                        })
+                };
+                egui::ComboBox::from_id_salt("fullscreen-mon")
+                    .width(ui::fit(ui, 340.0, 0.0))
+                    .selected_text(text)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(chosen.is_empty(), auto).clicked() {
+                            chosen.clear();
+                        }
+                        for (i, m) in monitors.iter().enumerate() {
+                            if m.name.eq_ignore_ascii_case(&home) {
+                                continue;
+                            }
+                            let current = m.name.eq_ignore_ascii_case(chosen);
+                            if ui.selectable_label(current, m.describe(i)).clicked() {
+                                *chosen = m.name.clone();
+                            }
+                        }
+                    });
+                if monitors.len() < 2 {
+                    hint(
+                        ui,
+                        tr(
+                            "Only one monitor is connected, so the dock is hidden.",
+                            "モニターが 1 台だけなので、ドックは隠れます。",
+                        ),
+                    );
+                }
+            },
+        );
     }
 
     fn background_card(

@@ -31,7 +31,7 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 > - To run the downloaded installer or executable, click **"More info"** → **"Run anyway"**.
 > - You can verify file integrity against `SHA256SUMS.txt` attached to each release:
 >   ```powershell
->   Get-FileHash .\GoliDeck-Setup-0.1.8.exe -Algorithm SHA256
+>   Get-FileHash .\GoliDeck-Setup-0.1.9.exe -Algorithm SHA256
 >   ```
 > - If you prefer not to run prebuilt binaries, you can build from source yourself (see [Building & Verification](#building--verification)) and run `scripts\security-harness.ps1` to audit the compiled binary's Win32 PE import table against `security\allowed-imports.txt`.
 
@@ -45,7 +45,7 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 - Configurable hover glow, reflections, click bounce, and add/remove/reorder/show-hide animations, with a one-click Lightweight Mode to disable them all
 - Custom icons from images (`png`, `ico`, `svg`, `jpg`), `exe`/`dll` resources, or an integrated icon library (Lucide, Material Symbols, Tabler Icons, Fluent UI System Icons, Simple Icons) with global and per-item styling (colors, backgrounds, shapes, borders, shadows, glass)
 - Optional running-app indicators and window actions (activate, minimize, list). Both start off so a click still launches the item. Inbox launchers such as Notepad still match the Store app they open
-- Automatic disable when a fullscreen or borderless-fullscreen window covers the dock's monitor, with a configurable exclusion list
+- Hides automatically or moves to another monitor while a fullscreen or borderless-fullscreen window covers the dock's monitor, with a configurable exclusion list
 - Automatic one-time import of existing RocketDock settings on first launch (items, position, skins, fonts, auto-hide, etc.)
 - Lightweight CPU software rendering for the dock (no resident GPU context needed; ~5–8 MB Private Working Set while idle — see [Memory Usage](#memory-usage)), single standalone executable, no Visual C++ Redistributable required
 
@@ -68,14 +68,15 @@ The dock renders using a lightweight software renderer without keeping a GPU con
 | Drop from Explorer | Add file, folder, or shortcut to the dock |
 | Drop browser address bar / link | Add as a web page item (automatically fetches title and favicon) |
 | Mouse wheel | Scroll horizontally when a maximum visible item count is configured (auto-scrolls near edges while reordering) |
-| Right-click | Item settings, add items (app/file, folder, web page, command, group, stack, etc.), edge, monitor, auto-hide, fullscreen disable, settings window, quit |
-| `Ctrl+Alt+R` (configurable) | Toggle dock visibility (temporarily shows the dock even while suppressed by a fullscreen app) |
+| Right-click | Item settings, add items (app/file, folder, web page, command, group, stack, etc.), edge, monitor, auto-hide, fullscreen behavior, settings window, quit |
+| `Ctrl+Alt+R` (configurable) | Toggle dock visibility (temporarily shows the dock even while hidden by a fullscreen app) |
 
 Open the settings window from the dock's right-click menu ("Dock Settings") or by running `GoliDeck.exe --settings`. Changes apply live and are saved shortly after. While the settings window is open, the dock stays visible even if auto-hide is enabled.
 
 - With **Lock Items** enabled, hold **Ctrl** while right-clicking to remove an item from the dock or a group, move it from a group to the dock, or undo/redo a dock edit. Release Ctrl once the menu opens. You can still edit items in Settings.
 - Press **Esc** during a dock item drag to cancel. Right-click the dock for **Undo Dock Item Change** or **Redo Dock Item Change** after adding, removing, reordering or grouping registrations. GoliDeck keeps up to 16 saved dock changes within an estimated 1 MiB shared budget. A new edit discards redo. Oversized changes, restarts or changing the item list elsewhere (including previews and fetched web titles) clear history. File copies, moves and recycling are never included.
 - **Items → Target → Check path** runs on demand without launching or changing anything. For a missing `.exe` under `%ProgramFiles%`, GoliDeck may show an **unverified** same-name entry under that root from machine-wide Windows App Paths. This is not proof of identity. The check does not inspect `.lnk` contents, resolve bare program names or check UNC or `shell:` targets. Check disconnected drives and the publisher first, then choose a replacement manually and review its arguments and working folder.
+- Use the **Open Folder** button in a folder stack's popup to open that folder in Explorer. It is also there when the folder is empty.
 - Folder stacks keep the first 150 candidates in folder-first name order (9 for miniature previews). Entries marked offline or recall-on-access/open use a generic icon without reading the file. Enumerating a slow folder can still take time.
 - If notifications stop after a drive disconnects, reconnect and reopen the stack. GoliDeck retries the missing watch for that folder only, subject to the existing watch limit.
 - In **Icons → Item Labels**, choose **On hover** (default), **Always show**, or **Never show**. Existing settings are preserved. On horizontal docks, long always-visible names are shortened to fit the icon spacing.
@@ -112,7 +113,7 @@ The settings window is organized into five tabs (switching to a two-column layou
 | Items | Item list (drag to reorder or drag into a group), add/duplicate/remove, lock items on dock, edit item properties and per-item appearance |
 | Icons | Size, spacing, opacity, hover zoom and glow, labels, shared icon styling, click and stack/group animations, add/remove/reorder animations |
 | Running | Running-app indicators, window actions, minimized-window display, and the window list. Both features start off |
-| Dock | Monitor and screen edge, visible item count and scrolling, background (glass / skin / none), theme and reflection, z-order / auto-hide / hotkey, fullscreen suppression |
+| Dock | Monitor and screen edge, visible item count and scrolling, background (glass / skin / none), theme and reflection, z-order / auto-hide / hotkey, fullscreen behavior |
 | General | Language (Match Windows / English / Japanese), settings theme (light/dark/system, optional translucent backdrop on Windows 11 22H2+), start with Windows, lightweight mode, RocketDock import, config folder, licenses |
 
 Under **Items → Appearance**, turn on **Customize icon image** and leave **Customize icon background** off to recolor one icon while keeping its background in sync with **Icons → Shared Icon Look**. You can also override just the background. Existing per-item styles keep both switches on.
@@ -151,9 +152,19 @@ Close the dock and Settings. Use only stable, private, trusted local directories
 
 The script copies `config.toml`, optional `iconlib.toml`, managed copies in `shortcuts`, and supported images and INI files in `icons` and `skins`. Use `-ConfigOnly` for just `config.toml`. Back up external assets, referenced originals and any required cache separately. Check the preview for omissions. A SHA-256 manifest checks integrity, not authorship, TOML semantics or image validity. No registration is launched or rewritten. Reparse/offline entries are rejected; limits are 8 levels, 4,096 visited entries, 64 MiB per file and 256 MiB total. Verify the new directory before switching profiles. Keep the original separately for rollback. For a portable setup, add the trusted application and `portable` marker separately.
 
-### Fullscreen Suppression
+### Show Desktop
 
-When a normal foreground window covers the entire monitor where the dock resides (excluding maximized windows with a title bar), the dock automatically hides. Small always-on-top windows and click-through overlays are ignored. Apps such as wallpaper utilities can be added to the exclusion list in Settings → Dock → Fullscreen (by selecting a running process, browsing an `.exe`, or typing a process name/path).
+With **Layering** set to **Always on bottom**, Show desktop (`Win+D` or the end of the taskbar) also covers the dock. Turn on **Settings → Dock → Show & Hide → Stay visible on Show desktop** to bring the dock to the front for that time. It goes back to the bottom when the windows return or a new one opens. This option is off by default.
+
+### Fullscreen Behavior
+
+Choose what the dock does while a normal foreground window covers its entire monitor (excluding maximized windows with a title bar) in **Settings → Dock → Fullscreen** or from the right-click menu. Small always-on-top windows and click-through overlays are ignored.
+
+- **Hide** (default): hides the dock.
+- **Show on another monitor**: temporarily moves the dock to a monitor without a fullscreen window and returns it afterwards. Pick the destination under **Monitor during fullscreen**; **Automatic** prefers the primary monitor. If the chosen monitor is unavailable, another free one is used, and with none free the dock is hidden. The dock's configured monitor is not changed.
+- **Keep showing**: does nothing.
+
+Apps such as wallpaper utilities can be added to the exclusion list on the same card (by selecting a running process, browsing an `.exe`, or typing a process name/path).
 
 ## Installation & Migrating from RocketDock
 

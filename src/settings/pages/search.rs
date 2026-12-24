@@ -458,6 +458,12 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
     ),
     (
         Page::Dock,
+        "Stay visible on Show desktop",
+        "デスクトップの表示中も表示",
+        "win+d always on bottom layering minimize all 常に奥 重なり順 最小化",
+    ),
+    (
+        Page::Dock,
         "Auto-hide",
         "自動的に隠す",
         "hide autohide 非表示 オートハイド",
@@ -488,9 +494,15 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
     ),
     (
         Page::Dock,
-        "Disable in fullscreen",
-        "フルスクリーンのときは無効にする",
-        "game video fullscreen ゲーム 動画 全画面 フルスクリーン",
+        "When an app is fullscreen",
+        "フルスクリーンのとき",
+        "disable hide move another monitor display game video 無効 隠す 移動 別のモニター ディスプレイ ゲーム 動画 全画面",
+    ),
+    (
+        Page::Dock,
+        "Monitor during fullscreen",
+        "フルスクリーン中のモニター",
+        "another display second screen 別のモニター ディスプレイ 表示先 全画面",
     ),
     (
         Page::Dock,

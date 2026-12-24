@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::frame_layout::ScrollDir;
 use super::fullscreen;
 use super::state::{Dock, DropAt, SlotRef};
-use crate::config::{Layering, ZoomEffect};
+use crate::config::{FullscreenMode, Layering, ZoomEffect};
 use crate::monitors;
 
 pub(crate) fn approach(v: &mut f32, target: f32, step: f32) -> bool {
@@ -331,8 +331,8 @@ impl Dock {
                 if at_edge {
                     let since = *self.edge_since.get_or_insert(now);
                     if now.duration_since(since) >= delay {
-                        self.check_fullscreen();
-                        if !self.suppressed() {
+                        let moved = self.check_fullscreen();
+                        if !moved && !self.suppressed() {
                             self.reveal_state = true;
                             self.leave_since = None;
                         }
@@ -412,8 +412,8 @@ impl Dock {
             if self.cursor_at_edge(p) || self.hovering {
                 let since = *self.edge_since.get_or_insert(now);
                 if now.duration_since(since) >= delay {
-                    self.check_fullscreen();
-                    if !self.suppressed() {
+                    let moved = self.check_fullscreen();
+                    if !moved && !self.suppressed() {
                         self.popped = true;
                         self.apply_layering();
                     }
@@ -488,30 +488,62 @@ impl Dock {
         self.update_stack();
     }
 
-    pub(crate) fn check_fullscreen(&mut self) {
-        if !self.cfg.behavior.hide_on_fullscreen {
-            self.fs_active = false;
-            return;
-        }
-        let Some(mon) = &self.monitor else { return };
-        let fs = fullscreen::is_fullscreen(
-            mon.handle,
-            mon.bounds,
-            &self.cfg.behavior.fullscreen_ignore,
-        );
-        if fs != self.fs_active {
-            self.fs_active = fs;
-            self.fs_override = false;
-            if fs {
-                self.reveal = 0.0;
-                self.reveal_state = false;
-                self.zoom = 0.0;
-                self.set_window_visible(false);
-            } else if !self.cfg.behavior.auto_hide {
-                self.reveal_state = true;
+    /// Hides the dock, or moves it to another monitor, while a fullscreen window covers its
+    /// own; undoes that afterwards. Returns true if the dock is now on a different monitor.
+    pub(crate) fn check_fullscreen(&mut self) -> bool {
+        let b = &self.cfg.behavior;
+        let mode = b.fullscreen_mode();
+        let mut refuge = None;
+        let mut fs = false;
+        if mode != FullscreenMode::Ignore {
+            // The monitors are changing: the relayout that follows checks again.
+            if self.layout_pending {
+                return false;
             }
-            self.needs_redraw = true;
+            let mons = monitors::enumerate();
+            let Some(home) = self.home_monitor(&mons) else {
+                return false;
+            };
+            if let Some(window) = fullscreen::covering(&home, &b.fullscreen_ignore) {
+                if mode == FullscreenMode::Move {
+                    refuge = fullscreen::refuge(
+                        &mons,
+                        &home,
+                        &window.rect,
+                        &b.fullscreen_monitor,
+                        self.refuge.as_deref(),
+                        |m| fullscreen::covering(m, &b.fullscreen_ignore).is_some(),
+                    );
+                }
+                fs = refuge.is_none();
+            }
         }
+        let moved = refuge != self.refuge;
+        if fs == self.fs_active && !moved {
+            return false;
+        }
+        self.refuge = refuge;
+        self.fs_active = fs;
+        self.fs_override = false;
+        if fs || moved {
+            // Leave at once; it comes in again with its usual effect where it belongs.
+            self.reveal = 0.0;
+            self.reveal_state = false;
+            self.zoom = 0.0;
+            self.set_window_visible(false);
+        }
+        if moved {
+            self.close_window_list();
+            self.popped = false;
+            self.edge_since = None;
+            self.leave_since = None;
+            self.relayout();
+        }
+        if !fs && !self.cfg.behavior.auto_hide {
+            self.reveal_state = true;
+        }
+        self.needs_redraw = true;
+        moved
     }
 }
 

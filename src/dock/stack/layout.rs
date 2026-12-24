@@ -9,10 +9,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 
-use super::{AUTO_FAN_MAX, Cell, Entry, Popup, View, contents};
-use crate::config::{Edge, Item, StackEffect, StackView};
+use super::{AUTO_FAN_MAX, Cell, Entry, FolderButton, Popup, View, contents};
+use crate::config::{Edge, Item, StackEffect, StackView, parse_color};
 use crate::dock::gfx::{Mask, RectF, rectf};
 use crate::dock::{Bmp, Dock, SlotRef, shapes};
+use crate::i18n::tr;
+
+/// A folder with an arrow pointing out of it.
+const OPEN_FOLDER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19.5H4.5A1.5 1.5 0 0 1 3 18V6A1.5 1.5 0 0 1 4.5 4.5H9L11 7H19.5A1.5 1.5 0 0 1 21 8.5V10"/><path d="M15 20L21 14M16.5 14H21V18.5"/></svg>"##;
 
 fn union(a: RectF, b: RectF) -> RectF {
     rectf(
@@ -25,6 +29,14 @@ fn union(a: RectF, b: RectF) -> RectF {
 
 fn offset(r: RectF, dx: f32, dy: f32) -> RectF {
     rectf(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy)
+}
+
+impl FolderButton {
+    fn offset(&mut self, dx: f32, dy: f32) {
+        self.rect = offset(self.rect, dx, dy);
+        self.glyph_rect = offset(self.glyph_rect, dx, dy);
+        self.text = (self.text.0 + dx, self.text.1 + dy);
+    }
 }
 
 impl Dock {
@@ -74,6 +86,30 @@ impl Dock {
             let mask = Rc::new(self.gfx.rasterize(&layout)?);
             Some((mask, m.width.min(max_w), m.height))
         }
+    }
+
+    /// The "Open Folder" button with its top-left corner at the origin.
+    fn folder_button(&self) -> Option<FolderButton> {
+        let s = self.geom.scale;
+        let text = tr("Open Folder", "フォルダを開く");
+        let (label, tw, th) = self.text_layout(text, self.geom.label_max_w, false)?;
+        let (pad, gap) = ((12.0 * s).round(), (6.0 * s).round());
+        let glyph_px = th.round().max(1.0);
+        let h = (th + 10.0 * s).round();
+        let top = ((h - glyph_px) * 0.5).round();
+        let color = parse_color(&self.cfg.style.font_color);
+        let glyph = self
+            .loader
+            .from_svg(OPEN_FOLDER_SVG, glyph_px as u32, Some(color))
+            .ok()
+            .and_then(|src| self.make_bitmap(&src, glyph_px));
+        Some(FolderButton {
+            rect: rectf(0.0, 0.0, pad + glyph_px + gap + tw.ceil() + pad, h),
+            glyph,
+            glyph_rect: rectf(pad, top, pad + glyph_px, top + glyph_px),
+            label,
+            text: (pad + glyph_px + gap, (h - th) * 0.5),
+        })
     }
 
     /// Screen position of a canonical (along, cross) point of the dock.
@@ -126,8 +162,19 @@ impl Dock {
         let n = entries.len();
         let ip = g.size.max(32.0 * s).round();
         let gap = (10.0 * s).round();
-        let step = ip + (14.0 * s).round();
+        let row_gap = (14.0 * s).round();
+        let step = ip + row_gap;
         let margin = 8.0 * s;
+        let mut button = if stack.is_folder_stack() {
+            self.folder_button()
+        } else {
+            None
+        };
+        let (bw, bh) = button
+            .as_ref()
+            .map_or((0.0, 0.0), |b| (b.rect.width(), b.rect.height()));
+        // Length the button adds to a fan or to the panel.
+        let button_len = if button.is_some() { row_gap + bh } else { 0.0 };
 
         // Space available away from the dock and along it.
         let avail_cross = match g.edge {
@@ -143,9 +190,9 @@ impl Dock {
             wb - wt
         } - margin * 2.0;
         let fan_fits = if g.edge.is_horizontal() {
-            n as f32 * step <= avail_cross
+            n as f32 * step + button_len <= avail_cross
         } else {
-            n as f32 * step <= avail_along
+            n as f32 * step + button_len <= avail_along
         };
         let view = if n == 0 {
             View::Fan
@@ -186,7 +233,7 @@ impl Dock {
                         centers.push((icon_c.0 + curve * k * k, far.1 + dir.1 * cross));
                     }
                 } else {
-                    let total = (n.max(1) - 1) as f32 * step + ip;
+                    let total = (n.max(1) - 1) as f32 * step + ip + button_len;
                     let top = (icon_c.1 - total * 0.5)
                         .clamp(wt + margin, (wb - margin - total).max(wt + margin));
                     for i in 0..n {
@@ -253,6 +300,28 @@ impl Dock {
                             rectf(cx - pw * 0.5, cy - ph * 0.5, cx + pw * 0.5, cy + ph * 0.5);
                         message_layout = Some(l);
                     }
+                if let Some(b) = &mut button {
+                    // The last row: the end of the fan away from a horizontal dock, below
+                    // the entries (or the message) beside a vertical one. The fan already
+                    // reserves the space; a message near the screen edge does not.
+                    let anchor = cells.last().map_or(message_pill, |c| c.icon);
+                    let left = if cells.is_empty() && g.edge.is_horizontal() {
+                        (anchor.left + anchor.right - bw) * 0.5
+                    } else if labels_right {
+                        anchor.left
+                    } else {
+                        anchor.right - bw
+                    };
+                    let above = anchor.top - row_gap - bh;
+                    let below = anchor.bottom + row_gap;
+                    let no_room = cells.is_empty() && below + bh > wb - margin;
+                    let top = if g.edge == Edge::Bottom || (!g.edge.is_horizontal() && no_room) {
+                        above
+                    } else {
+                        below
+                    };
+                    b.offset(left.clamp(wl + 4.0, (wr - 4.0 - bw).max(wl + 4.0)).round(), top.round());
+                }
             }
             View::Grid => {
                 let pad = (14.0 * s).round();
@@ -266,20 +335,22 @@ impl Dock {
                 let (cell_w, cell_h) = loop {
                     let cw = (gi * 1.9).max(84.0 * s).round();
                     let ch = (gi + 6.0 * s + line_h + 10.0 * s).round();
-                    let pw = pad * 2.0 + cols as f32 * cw;
-                    let ph = pad * 2.0 + title_h + rows as f32 * ch;
+                    let pw = pad * 2.0 + (cols as f32 * cw).max(bw);
+                    let ph = pad * 2.0 + title_h + rows as f32 * ch + button_len;
                     let (pc, pa) = if g.edge.is_horizontal() {
                         (ph, pw)
                     } else {
                         (pw, ph)
                     };
                     if (pc <= avail_cross && pa <= avail_along) || gi <= 28.0 * s {
-                        let max_rows = if g.edge.is_horizontal() {
-                            ((avail_cross - pad * 2.0 - title_h) / ch).floor()
+                        let avail = if g.edge.is_horizontal() {
+                            avail_cross
                         } else {
-                            ((avail_along - pad * 2.0 - title_h) / ch).floor()
-                        }
-                        .max(1.0) as usize;
+                            avail_along
+                        };
+                        let max_rows = ((avail - pad * 2.0 - title_h - button_len) / ch)
+                            .floor()
+                            .max(1.0) as usize;
                         if rows > max_rows {
                             rows = max_rows;
                             entries.truncate(rows * cols);
@@ -289,8 +360,10 @@ impl Dock {
                     gi = (gi * 0.85).floor();
                 };
                 icon_px = gi;
-                let pw = pad * 2.0 + cols as f32 * cell_w;
-                let ph = pad * 2.0 + title_h + rows as f32 * cell_h;
+                let pw = pad * 2.0 + (cols as f32 * cell_w).max(bw);
+                let ph = pad * 2.0 + title_h + rows as f32 * cell_h + button_len;
+                // More than the padding if the button is wider than the cells.
+                let inset = ((pw - cols as f32 * cell_w) * 0.5).round();
                 let (left, top) = match g.edge {
                     Edge::Top | Edge::Bottom => {
                         let l = (icon_c.0 - pw * 0.5)
@@ -323,7 +396,7 @@ impl Dock {
                 title_pos = (panel.left + pad, panel.top + pad * 0.6);
                 for (k, e) in entries.iter_mut().enumerate() {
                     let (r, c) = (k / cols, k % cols);
-                    let cl = panel.left + pad + c as f32 * cell_w;
+                    let cl = panel.left + inset + c as f32 * cell_w;
                     let ct = panel.top + pad + title_h + r as f32 * cell_h;
                     let cell = rectf(cl, ct, cl + cell_w, ct + cell_h);
                     let ix = cl + (cell_w - gi) * 0.5;
@@ -346,6 +419,10 @@ impl Dock {
                         text: (cl + 4.0 * s, icon.bottom + 6.0 * s),
                         hit: cell,
                     });
+                }
+                if let Some(b) = &mut button {
+                    let left = (panel.left + panel.right - bw) * 0.5;
+                    b.offset(left.round(), (panel.bottom - pad - bh).round());
                 }
             }
         }
@@ -370,6 +447,9 @@ impl Dock {
         if message_layout.is_some() {
             bb = union(bb, message_pill);
         }
+        if let Some(b) = &button {
+            bb = union(bb, b.rect);
+        }
         let pad = (12.0 * s).ceil();
         let b = mon.bounds;
         let left = ((bb.left - pad).floor() as i32).max(b.left);
@@ -382,6 +462,9 @@ impl Dock {
             c.pill = offset(c.pill, dx, dy);
             c.hit = offset(c.hit, dx, dy);
             c.text = (c.text.0 + dx, c.text.1 + dy);
+        }
+        if let Some(b) = &mut button {
+            b.offset(dx, dy);
         }
         let effect = self.cfg.effects.stack_effect;
         let open_secs = if effect == StackEffect::None {
@@ -405,6 +488,7 @@ impl Dock {
             title_pos: (title_pos.0 + dx, title_pos.1 + dy),
             message: message_layout,
             message_pill: offset(message_pill, dx, dy),
+            folder_button: button,
             hover: None,
             opened: Instant::now(),
             anim: if self.offscreen || open_secs <= 0.0 {

@@ -1,6 +1,7 @@
 //! The dock: a single layered window drawn by a small software renderer (see `gfx`).
 
 mod animation;
+mod desktop;
 mod diagnostics;
 pub mod dragdrop;
 mod frame_layout;
@@ -58,6 +59,7 @@ pub(crate) use self::state::{Action, Dock, DropAt, IconRes, SlotRef};
 use crate::config::{Config, ConfigFile, Item, Layering, SaveError};
 
 pub(crate) const TIMER_POLL: usize = 1;
+/// Polls for fullscreen windows and the shown desktop, in case an event was missed.
 pub(crate) const TIMER_FULLSCREEN: usize = 2;
 pub(crate) const TIMER_FS_DEBOUNCE: usize = 3;
 pub(crate) const TIMER_RECYCLE: usize = 4;
@@ -625,10 +627,14 @@ impl Dock {
                             self.frame();
                         }
                     }
-                    TIMER_FULLSCREEN => self.check_fullscreen(),
+                    TIMER_FULLSCREEN => {
+                        self.check_fullscreen();
+                        self.check_desktop();
+                    }
                     TIMER_FS_DEBOUNCE => unsafe {
                         let _ = KillTimer(Some(self.hwnd), TIMER_FS_DEBOUNCE);
                         self.check_fullscreen();
+                        self.check_desktop();
                     },
                     TIMER_RECYCLE => {
                         self.check_recycle();
@@ -647,6 +653,10 @@ impl Dock {
                         self.frame_interval = animation::display_frame_interval();
                         self.sync_theme();
                         self.relayout();
+                        if let Some(marker) = &self.desktop_marker {
+                            marker.sink();
+                        }
+                        self.check_desktop();
                         self.apply_layering();
                         self.check_fullscreen();
                         self.frame();
@@ -693,7 +703,8 @@ impl Dock {
                         }
                     }
                 }
-                if self.cfg.behavior.hide_on_fullscreen {
+                self.check_desktop();
+                if self.cfg.behavior.hide_on_fullscreen || self.watches_desktop() {
                     unsafe { SetTimer(Some(self.hwnd), TIMER_FS_DEBOUNCE, 150, None) };
                 }
                 return Some(LRESULT(0));
@@ -792,7 +803,7 @@ impl Dock {
                 return None;
             }
             WM_WINDOWPOSCHANGING => {
-                if self.cfg.position.layering == Layering::Bottom && !self.settings_open {
+                if self.rests_at_bottom() {
                     let wpos = unsafe { &mut *(lp.0 as *mut WINDOWPOS) };
                     wpos.hwndInsertAfter = HWND_BOTTOM;
                     wpos.flags &= !SWP_NOZORDER;

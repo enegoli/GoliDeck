@@ -160,7 +160,11 @@ pub struct Dock {
     pub(crate) text_format: Option<IDWriteTextFormat>,
     /// Rasterized labels: (text mask, width, height).
     pub(crate) label_cache: HashMap<usize, (Rc<Mask>, f32, f32)>,
+    /// The monitor the dock is on: the configured one, or `refuge`.
     pub(crate) monitor: Option<Monitor>,
+    /// Monitor the dock moved to while a fullscreen window covers the configured one.
+    /// Never saved.
+    pub(super) refuge: Option<String>,
     pub(crate) geom: Geom,
     pub(crate) layout: FrameLayout,
 
@@ -187,6 +191,9 @@ pub struct Dock {
     pub(crate) user_hidden: bool,
     pub(crate) fs_active: bool,
     pub(crate) fs_override: bool,
+    /// Windows shows the desktop above all windows and the dock stays in front of it.
+    pub(super) desktop_shown: bool,
+    pub(super) desktop_marker: Option<super::desktop::Marker>,
     pub(crate) recycle_full: bool,
     pub(crate) hotkey_registered: bool,
     pub(crate) reload_msg: u32,
@@ -281,6 +288,7 @@ impl Dock {
             text_format: None,
             label_cache: HashMap::new(),
             monitor: None,
+            refuge: None,
             geom: Geom::default(),
             layout: FrameLayout::default(),
             mouse_along: 0.0,
@@ -305,6 +313,8 @@ impl Dock {
             user_hidden: false,
             fs_active: false,
             fs_override: false,
+            desktop_shown: false,
+            desktop_marker: None,
             recycle_full: false,
             hotkey_registered: false,
             reload_msg: crate::ipc::reload_message(),
@@ -401,13 +411,16 @@ impl Dock {
                 }
             }
             SetTimer(Some(self.hwnd), TIMER_POLL, 50, None);
-            if self.cfg.behavior.hide_on_fullscreen {
+            if self.cfg.behavior.hide_on_fullscreen || self.watches_desktop() {
                 SetTimer(Some(self.hwnd), TIMER_FULLSCREEN, 1000, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_FULLSCREEN);
+            }
+            if !self.cfg.behavior.hide_on_fullscreen {
                 self.fs_active = false;
             }
         }
+        self.check_desktop();
         self.apply_layering();
     }
 
@@ -426,6 +439,7 @@ impl Dock {
                     HWND_NOTOPMOST
                 }
             }
+            Layering::Bottom if self.desktop_shown => HWND_TOPMOST,
             Layering::Bottom => HWND_BOTTOM,
         };
         unsafe {
@@ -441,14 +455,19 @@ impl Dock {
         }
     }
 
+    /// The configured monitor, wherever the dock is shown right now.
+    pub(super) fn home_monitor(&self, mons: &[Monitor]) -> Option<Monitor> {
+        let p = &self.cfg.position;
+        monitors::pick(mons, &p.monitor_name, p.monitor_index)
+    }
+
     /// Recomputes window geometry from the config and the monitor.
     pub(crate) fn relayout(&mut self) {
         let mons = monitors::enumerate();
-        let mon = monitors::pick(
-            &mons,
-            &self.cfg.position.monitor_name,
-            self.cfg.position.monitor_index,
-        );
+        let refuge = self.refuge.as_deref();
+        let mon = refuge
+            .and_then(|name| mons.get(monitors::index_of(&mons, name)?).cloned())
+            .or_else(|| self.home_monitor(&mons));
         let Some(mon) = mon else {
             self.layout_pending = true;
             self.live_glass.stop(self.hwnd);
@@ -793,7 +812,8 @@ impl Dock {
         let behavior_changed =
             old.behavior != new.behavior || old.position.layering != new.position.layering;
         let fullscreen_changed = old.position != new.position
-            || old.behavior.hide_on_fullscreen != new.behavior.hide_on_fullscreen
+            || old.behavior.fullscreen_mode() != new.behavior.fullscreen_mode()
+            || old.behavior.fullscreen_monitor != new.behavior.fullscreen_monitor
             || old.behavior.fullscreen_ignore != new.behavior.fullscreen_ignore;
         if skin_changed {
             self.skin = Skin::load_for(&self.loader, &self.cfg.style);

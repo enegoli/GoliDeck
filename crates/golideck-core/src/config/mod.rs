@@ -21,6 +21,7 @@ pub use style::{
 };
 
 use crate::i18n::tr;
+use item::is_default;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -197,6 +198,30 @@ impl Default for IconConfig {
     }
 }
 
+/// What the dock does while a fullscreen window covers its monitor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FullscreenMode {
+    Ignore,
+    Hide,
+    /// Show it on a monitor without a fullscreen window, or hide it if there is none.
+    Move,
+}
+
+impl FullscreenMode {
+    pub const ALL: [FullscreenMode; 3] = [
+        FullscreenMode::Ignore,
+        FullscreenMode::Hide,
+        FullscreenMode::Move,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            FullscreenMode::Ignore => tr("Keep showing", "そのまま表示"),
+            FullscreenMode::Hide => tr("Hide", "隠す"),
+            FullscreenMode::Move => tr("Show on another monitor", "別のモニターに表示"),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct BehaviorConfig {
@@ -206,10 +231,20 @@ pub struct BehaviorConfig {
     /// In "normal" layering: bring the dock to the front when the mouse touches the edge.
     pub popup_on_mouseover: bool,
     pub popup_delay_ms: u32,
+    /// In "bottom" layering: come to the front while Windows shows the desktop.
+    #[serde(skip_serializing_if = "is_default")]
+    pub visible_on_show_desktop: bool,
     pub click_effect: ClickEffect,
     pub lock_items: bool,
     /// Hide the dock while a fullscreen / borderless fullscreen window is shown on its monitor.
+    /// Off also disables `move_on_fullscreen`; read both with [`Self::fullscreen_mode`].
     pub hide_on_fullscreen: bool,
+    /// Show the dock on another monitor instead. Older versions ignore this and hide it.
+    #[serde(skip_serializing_if = "is_default")]
+    pub move_on_fullscreen: bool,
+    /// Preferred monitor for that (device name). Empty = choose automatically.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub fullscreen_monitor: String,
     /// Applications that never count as fullscreen: an executable name ("wallpaper32.exe")
     /// matches that name anywhere, a full path matches only that executable.
     pub fullscreen_ignore: Vec<String>,
@@ -225,12 +260,30 @@ impl Default for BehaviorConfig {
             auto_hide_duration_ms: 250,
             popup_on_mouseover: false,
             popup_delay_ms: 350,
+            visible_on_show_desktop: false,
             click_effect: ClickEffect::Bounce,
             lock_items: false,
             hide_on_fullscreen: true,
+            move_on_fullscreen: false,
+            fullscreen_monitor: String::new(),
             fullscreen_ignore: Vec::new(),
             toggle_hotkey: "Ctrl+Alt+R".into(),
         }
+    }
+}
+
+impl BehaviorConfig {
+    pub fn fullscreen_mode(&self) -> FullscreenMode {
+        match (self.hide_on_fullscreen, self.move_on_fullscreen) {
+            (false, _) => FullscreenMode::Ignore,
+            (true, false) => FullscreenMode::Hide,
+            (true, true) => FullscreenMode::Move,
+        }
+    }
+
+    pub fn set_fullscreen_mode(&mut self, mode: FullscreenMode) {
+        self.hide_on_fullscreen = mode != FullscreenMode::Ignore;
+        self.move_on_fullscreen = mode == FullscreenMode::Move;
     }
 }
 
@@ -492,6 +545,41 @@ mod tests {
                 Config::from_toml(&toml::to_string_pretty(&cfg).unwrap()).unwrap(),
                 cfg
             );
+        }
+    }
+
+    #[test]
+    fn staying_visible_on_show_desktop_is_opt_in_and_survives_restart() {
+        let mut cfg = Config::from_toml("[position]\nlayering = \"bottom\"\n").unwrap();
+        assert!(!cfg.behavior.visible_on_show_desktop);
+        let saved = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!saved.contains("visible_on_show_desktop"));
+        cfg.behavior.visible_on_show_desktop = true;
+        let back = Config::from_toml(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn moving_on_fullscreen_is_opt_in_and_survives_restart() {
+        for (text, mode) in [
+            ("", FullscreenMode::Hide),
+            ("hide_on_fullscreen = true", FullscreenMode::Hide),
+            ("hide_on_fullscreen = false", FullscreenMode::Ignore),
+        ] {
+            let old = Config::from_toml(&format!("[behavior]\n{text}\n")).unwrap();
+            assert_eq!(old.behavior.fullscreen_mode(), mode);
+            let saved = toml::to_string_pretty(&old).unwrap();
+            assert!(!saved.contains("move_on_") && !saved.contains("fullscreen_monitor"));
+        }
+        for mode in FullscreenMode::ALL {
+            let mut cfg = Config::default();
+            cfg.behavior.set_fullscreen_mode(mode);
+            cfg.behavior.fullscreen_monitor = r"\\.\DISPLAY2".into();
+            let back = Config::from_toml(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+            assert_eq!(back, cfg);
+            assert_eq!(back.behavior.fullscreen_mode(), mode);
+            // A version without this option reads the old switch and still hides the dock.
+            assert_eq!(back.behavior.hide_on_fullscreen, mode != FullscreenMode::Ignore);
         }
     }
 

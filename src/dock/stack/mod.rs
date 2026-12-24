@@ -94,6 +94,22 @@ pub(super) struct Cell {
     pub(super) hit: RectF,
 }
 
+/// Part of the popup under the mouse.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Hit {
+    Entry(usize),
+    OpenFolder,
+}
+
+/// "Open Folder" button of a folder stack, in window-local coordinates.
+pub(super) struct FolderButton {
+    pub(super) rect: RectF,
+    pub(super) glyph: Option<Bmp>,
+    pub(super) glyph_rect: RectF,
+    pub(super) label: Rc<Mask>,
+    pub(super) text: (f32, f32),
+}
+
 pub(crate) struct Popup {
     pub owner: usize,
     pub view: View,
@@ -113,7 +129,8 @@ pub(crate) struct Popup {
     /// Shown instead of entries when the stack is empty.
     pub(super) message: Option<(Rc<Mask>, f32, f32)>,
     pub(super) message_pill: RectF,
-    pub hover: Option<usize>,
+    pub(super) folder_button: Option<FolderButton>,
+    pub hover: Option<Hit>,
     pub(super) opened: Instant,
     /// 0 = closed, 1 = fully open. Runs back to 0 while closing.
     pub(super) anim: f32,
@@ -544,10 +561,25 @@ impl Dock {
         }
     }
 
-    fn stack_hit(&self, x: i32, y: i32) -> Option<usize> {
+    fn stack_hit(&self, x: i32, y: i32) -> Option<Hit> {
         let p = self.stack.as_ref()?;
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-        p.cells.iter().position(|c| contains(&c.hit, fx, fy))
+        if p.folder_button
+            .as_ref()
+            .is_some_and(|b| contains(&b.rect, fx, fy))
+        {
+            return Some(Hit::OpenFolder);
+        }
+        let i = p.cells.iter().position(|c| contains(&c.hit, fx, fy))?;
+        Some(Hit::Entry(i))
+    }
+
+    /// Folder shown by the stack item `owner` (None for a group).
+    fn stack_folder(&self, owner: usize) -> Option<String> {
+        let stack = self.cfg.items.get(owner)?;
+        stack
+            .is_folder_stack()
+            .then(|| crate::util::expand_env(stack.target.trim()))
     }
 
     pub(crate) fn stack_mouse_move(&mut self, x: i32, y: i32) {
@@ -583,7 +615,15 @@ impl Dock {
     }
 
     pub(crate) fn stack_click(&mut self, x: i32, y: i32) -> Option<Action> {
-        let i = self.stack_hit(x, y)?;
+        let i = match self.stack_hit(x, y)? {
+            Hit::Entry(i) => i,
+            Hit::OpenFolder => {
+                let folder = self.stack_folder(self.stack_owner()?);
+                self.close_stack();
+                launch::open_path(&folder?);
+                return None;
+            }
+        };
         let (item, owner, child) = {
             let p = self.stack.as_ref()?;
             let e = p.entries.get(i)?;
@@ -611,26 +651,23 @@ impl Dock {
         if self.modal_open {
             return None;
         }
-        let i = self.stack_hit(x, y)?;
+        let Hit::Entry(i) = self.stack_hit(x, y)? else {
+            return None;
+        };
         let p = self.stack.as_ref()?;
         let e = p.entries.get(i)?;
-        let stack = self.cfg.items.get(p.owner)?;
-        let folder = if stack.is_folder_stack() {
-            Some(crate::util::expand_env(stack.target.trim()))
-        } else {
-            None
-        };
-        self.modal_open = true;
-        Some(MenuReq {
+        let req = MenuReq {
             revision: self.item_revision,
             edits: MenuEdits::capture(self.cfg.behavior.lock_items),
             owner: p.owner,
             child: e.child,
             item: e.item.clone(),
-            folder,
+            folder: self.stack_folder(p.owner),
             x: x + p.pos.x,
             y: y + p.pos.y,
-        })
+        };
+        self.modal_open = true;
+        Some(req)
     }
 
     pub(crate) fn stack_menu_command(&mut self, cmd: u32, req: &MenuReq) -> Option<Action> {
@@ -688,6 +725,76 @@ impl Dock {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(all(test, feature = "live-os-tests"))]
+mod offscreen_tests {
+    use std::path::Path;
+
+    use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
+
+    use super::*;
+    use crate::config::{Config, Edge, StackView, tests::file_at};
+    use crate::util::ComGuard;
+
+    #[test]
+    #[ignore = "Offscreen Windows dock with WIC"]
+    fn folder_button_is_reachable_in_every_view_and_on_every_edge() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        let root = std::env::temp_dir().join(format!("golideck-stack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut group = Item::group("Group");
+        group.children = vec![Item::shortcut("Child", "child.txt")];
+        let mut cfg = Config {
+            items: vec![group],
+            ..Default::default()
+        };
+        for (name, files) in [("empty", 0), ("few", 3), ("many", 170)] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            for i in 0..files {
+                std::fs::write(dir.join(format!("{i:03}.txt")), b"").unwrap();
+            }
+            cfg.items.push(Item::stack(name, dir.to_string_lossy()));
+        }
+        let missing = root.join("missing");
+        cfg.items.push(Item::stack("missing", missing.to_string_lossy()));
+        for edge in Edge::ALL {
+            for view in StackView::ALL {
+                let mut cfg = cfg.clone();
+                cfg.position.edge = edge;
+                for item in &mut cfg.items {
+                    item.view = view;
+                }
+                let mut dock = Dock::new(HWND::default(), cfg, file_at(Path::new("")), true).unwrap();
+                dock.open_stack(0);
+                assert!(dock.stack.as_ref().unwrap().folder_button.is_none());
+                assert_eq!(dock.stack_folder(0), None);
+                for owner in 1..dock.cfg.items.len() {
+                    let case = format!("{edge:?} {view:?} item {owner}");
+                    dock.open_stack(owner);
+                    let p = dock.stack.as_ref().unwrap();
+                    let r = p.folder_button.as_ref().expect(&case).rect;
+                    assert!(
+                        r.left >= 0.0 && r.top >= 0.0 && r.right <= p.w as f32 && r.bottom <= p.h as f32,
+                        "{case}: outside the window"
+                    );
+                    let apart = |o: &RectF| {
+                        o.right <= r.left || o.left >= r.right || o.bottom <= r.top || o.top >= r.bottom
+                    };
+                    assert!(p.cells.iter().all(|c| apart(&c.hit)), "{case}: covers an entry");
+                    assert!(p.message.is_none() || apart(&p.message_pill), "{case}: covers the text");
+                    let (x, y) = center(&r);
+                    assert_eq!(dock.stack_hit(x as i32, y as i32), Some(Hit::OpenFolder), "{case}");
+                    assert!(dock.stack_menu_request(x as i32, y as i32).is_none());
+                    assert!(!dock.modal_open);
+                    let folder = dock.stack_folder(owner).unwrap();
+                    assert_eq!(Path::new(&folder).parent(), Some(root.as_path()));
+                }
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 

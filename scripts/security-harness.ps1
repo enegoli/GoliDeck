@@ -130,6 +130,10 @@ try {
             'config::tests::import_restores_the_immediate_predecessor_after_restart'
             'config::tests::import_keeps_history_on_failure_and_excludes_invalid_originals'
             'config::tests::old_shortcuts_are_not_converted_on_load'
+            'config::tests::moving_on_fullscreen_is_opt_in_and_survives_restart'
+            'config::tests::staying_visible_on_show_desktop_is_opt_in_and_survives_restart'
+            'dock::fullscreen::tests::refuge_prefers_the_chosen_then_the_current_then_the_primary_monitor'
+            'dock::fullscreen::tests::refuge_needs_a_monitor_the_fullscreen_window_does_not_span'
             'shortcuts::tests::direct_launch_preserves_style_arguments_and_drop_guards'
             'shortcuts::tests::selected_percent_names_are_literal_across_registration_and_restart'
             'shortcuts::tests::apps_folder_with_arguments_cannot_fall_back_to_argumentless_explorer'
@@ -244,8 +248,9 @@ try {
     }
 
     if ($RenderSmoke -or $Deep) {
-        Invoke-Step "Offscreen drag-off and animation redraw" {
+        Invoke-Step "Offscreen drag-off, animation redraw and stack popup" {
             $tests = @(
+                'dock::stack::offscreen_tests::folder_button_is_reachable_in_every_view_and_on_every_edge'
                 'dock::render::tests::drag_off_clears_gliding_icons_and_labels'
                 'dock::animation::tests::stationary_click_redraws_through_the_final_rest_frame'
                 'dock::animation::tests::wheel_burst_does_not_animate_time_before_input'
