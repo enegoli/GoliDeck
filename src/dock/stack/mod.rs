@@ -1412,6 +1412,45 @@ mod offscreen_tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A small or strongly scaled screen: a full row of the grid is wider than it.
+    #[test]
+    #[ignore = "Offscreen Windows dock with WIC"]
+    fn popups_stay_inside_a_narrow_screen() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        let root = temp("narrow");
+        for i in 0..60 {
+            std::fs::create_dir(root.join(format!("Folder {i:02}"))).unwrap();
+        }
+        for (edge, scale) in Edge::ALL.into_iter().flat_map(|e| [(e, 1.0), (e, 2.0)]) {
+            for (view, navigate) in StackView::ALL.into_iter().flat_map(|v| [(v, false), (v, true)]) {
+                let case = format!("{edge:?} {view:?} {scale} {navigate}");
+                let mut item = Item::stack("Narrow", root.to_string_lossy());
+                item.view = view;
+                item.folder.navigate = navigate;
+                let mut cfg = Config { items: vec![item], ..Default::default() };
+                cfg.position.edge = edge;
+                let mut dock = dock(cfg);
+                dock.geom.scale = scale;
+                let mon = dock.monitor.as_mut().unwrap();
+                let (left, right) = (mon.bounds.left, mon.bounds.right);
+                let width = (500.0 * scale) as i32;
+                let left = match edge {
+                    Edge::Left => left,
+                    Edge::Right => right - width,
+                    Edge::Top | Edge::Bottom => (left + right - width) / 2,
+                };
+                (mon.bounds.left, mon.bounds.right) = (left, left + width);
+                (mon.work.left, mon.work.right) = (left, left + width);
+                dock.open_stack(0);
+                let p = dock.stack.as_ref().unwrap();
+                check_places(p, &case);
+                assert!(p.panel.left >= 0.0 && p.panel.right <= p.w as f32, "{case}: panel is cut off");
+                assert!(!p.cells.is_empty() && p.button(Hit::OpenFolder).is_some(), "{case}");
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     #[ignore = "Offscreen Windows dock with WIC"]
     fn a_click_never_reaches_an_entry_that_moved_under_the_pointer() {

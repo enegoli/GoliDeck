@@ -654,7 +654,9 @@ impl Dock {
         } else {
             columns = (0.0, 0.0);
             let mut gi = ip;
-            cols = (((n as f32) * 1.5).sqrt().ceil() as usize).clamp(1, 7).min(n.max(1));
+            // As many of the narrowest cells as fit side by side.
+            let fit = ((avail_w - pad * 2.0) / (84.0 * s).round()).floor().max(1.0) as usize;
+            cols = (((n as f32) * 1.5).sqrt().ceil() as usize).clamp(1, 7).min(n.max(1)).min(fit);
             let all = n.div_ceil(cols);
             (rows, cell) = loop {
                 let cw = (gi * 1.9).max(84.0 * s).round();

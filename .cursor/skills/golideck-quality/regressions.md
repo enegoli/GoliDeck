@@ -65,7 +65,7 @@
 ## フォルダスタックの並べ替え・検索・階層移動
 
 - 自動：`the_newest_file_beyond_the_first_page_comes_first_and_is_found`、`pages_lose_and_repeat_nothing`（0・1・9・10・11・149・150・151 件）、`going_back_restores_selection_scroll_pages_and_search`、`only_the_awaited_result_counts`、`only_wanted_results_arrive_and_threads_stay_bounded`、`confirming_a_conversion_never_opens_or_closes_anything`、`folder_options_are_per_stack_and_old_files_stay_as_they_are`、`groups_keep_their_manual_order`。
-- 自動（`-RenderSmoke`）：`subfolders_open_in_place_and_the_registered_folder_stays_the_drop_target`、`a_click_never_reaches_an_entry_that_moved_under_the_pointer`、`only_visible_entries_hold_icons_and_long_names_keep_their_end`。4辺と4種類の表示で、ボタン・検索欄・項目が重ならず、押した項目だけが対象になり、全件に到達できること。
+- 自動（`-RenderSmoke`）：`subfolders_open_in_place_and_the_registered_folder_stays_the_drop_target`、`popups_stay_inside_a_narrow_screen`（幅 500 の画面、拡大率 100% と 200%）、`a_click_never_reaches_an_entry_that_moved_under_the_pointer`、`only_visible_entries_hold_icons_and_long_names_keep_their_end`。4辺と4種類の表示で、ボタン・検索欄・項目が重ならず、押した項目だけが対象になり、全件に到達できること。
 - 実機：日本語 IME で変換中の Enter と Esc がファイルを起動せず、検索も閉じないこと。確定後の Enter で開き、Esc は検索解除、もう一度で閉じること。
 - 実機：遅い共有や切断したドライブのスタックを開き、読み込み中にドックの操作と Esc が効くこと。再接続後の再試行で表示が戻り、古い一覧が混ざらないこと。OneDrive のオンライン専用ファイルは、表示と検索だけでは属性が変わらないこと。
 - 実機：自動で隠す設定で検索や階層移動をしている間、ドックが隠れてもポップアップが閉じないこと。ポップアップ上のホイールでドックがスクロールしないこと。

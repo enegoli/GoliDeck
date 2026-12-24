@@ -277,6 +277,7 @@ try {
             $tests = @(
                 'dock::stack::offscreen_tests::folder_button_is_reachable_in_every_view_and_on_every_edge'
                 'dock::stack::offscreen_tests::subfolders_open_in_place_and_the_registered_folder_stays_the_drop_target'
+                'dock::stack::offscreen_tests::popups_stay_inside_a_narrow_screen'
                 'dock::stack::offscreen_tests::a_click_never_reaches_an_entry_that_moved_under_the_pointer'
                 'dock::stack::offscreen_tests::only_visible_entries_hold_icons_and_long_names_keep_their_end'
                 'dock::window_list::render::offscreen_tests::the_shadow_does_not_count_as_entering_or_leaving_the_list'
