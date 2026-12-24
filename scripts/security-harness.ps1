@@ -131,6 +131,7 @@ try {
             'config::tests::import_keeps_history_on_failure_and_excludes_invalid_originals'
             'config::tests::old_shortcuts_are_not_converted_on_load'
             'config::tests::moving_on_fullscreen_is_opt_in_and_survives_restart'
+            'config::tests::staying_visible_on_show_desktop_is_opt_in_and_survives_restart'
             'dock::fullscreen::tests::refuge_prefers_the_chosen_then_the_current_then_the_primary_monitor'
             'dock::fullscreen::tests::refuge_needs_a_monitor_the_fullscreen_window_does_not_span'
             'shortcuts::tests::direct_launch_preserves_style_arguments_and_drop_guards'

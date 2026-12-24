@@ -51,6 +51,12 @@
 - 自動：`moving_on_fullscreen_is_opt_in_and_survives_restart`、`refuge_prefers_the_chosen_then_the_current_then_the_primary_monitor`、`refuge_needs_a_monitor_the_fullscreen_window_does_not_span`。旧設定の「隠す」「何もしない」を保ち、移動先は選択、現在地、主画面の順で空いている画面に限ること。
 - 実機（モニター2台以上）：「別のモニターに表示」で、ドックの画面にボーダレスの全画面ウィンドウを出すと別の画面へ移り、閉じると戻ること。両方を覆うと隠れ、片方を閉じると空いた画面に出ること。その間 `config.toml` が変わらず、「隠す」「そのまま表示」の動作も維持されること。
 
+## 「デスクトップの表示」
+
+- 自動：`staying_visible_on_show_desktop_is_opt_in_and_survives_restart`。
+- 実機：重なり順「常に奥」でオプションをオンにし、通常のウィンドウを開いて Win+D を押す。ドックが手前に出て、もう一度押すか新しいウィンドウを開くと、そのウィンドウより奥に戻ること。壁紙をクリックしただけでは手前に出ないこと。オフのときは従来どおり隠れること。デスクトップが前面のとき COM の `ToggleDesktop` は効かないことがあるので、キー入力で確かめる。
+- 関連：[デスクトップの表示](https://github.com/enegoli/GoliDeck/issues/20)。
+
 ## スタックの「フォルダを開く」
 
 - 自動（`-RenderSmoke`）：`folder_button_is_reachable_in_every_view_and_on_every_edge`。画面の4辺、自動・ファン・グリッド、空・少数・多数・存在しないフォルダの組み合わせで、ボタンがウィンドウ内にあり、項目やメッセージと重ならないこと。グループには表示しないこと。

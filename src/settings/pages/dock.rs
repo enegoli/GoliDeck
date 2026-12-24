@@ -257,7 +257,19 @@ impl SettingsApp {
                 },
             );
             let normal_layer = self.cfg.position.layering == Layering::Normal;
+            let bottom_layer = self.cfg.position.layering == Layering::Bottom;
             let b = &mut self.cfg.behavior;
+            ui.add_enabled_ui(bottom_layer, |ui| {
+                toggle_row(
+                    ui,
+                    tr("Stay visible on Show desktop", "デスクトップの表示中も表示"),
+                    tr(
+                        "In \"Always on bottom\" layering, brings the dock to the front while Windows shows the desktop (Win+D or the end of the taskbar).",
+                        "重なり順が「常に奥」のとき、Win+D やタスクバーの端でデスクトップを表示している間だけ、ドックを手前に出します。",
+                    ),
+                    &mut b.visible_on_show_desktop,
+                );
+            });
             ui.add_enabled_ui(normal_layer && !b.auto_hide, |ui| {
                 toggle_row(
                     ui,

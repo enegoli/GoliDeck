@@ -4,8 +4,9 @@
 
 - フルスクリーンのとき、ドックを隠す代わりに別のモニターへ一時的に表示できます。「ドック」→「フルスクリーン」か右クリックメニューで選びます。空いているモニターがなければ隠します。初期設定は従来どおり「隠す」です。
 - フォルダのスタックを開いたときに「フォルダを開く」ボタンを表示します。押すとそのフォルダをエクスプローラーで開きます。
+- [#20](https://github.com/enegoli/GoliDeck/issues/20) 重なり順が「常に奥」のとき、Win+D などでデスクトップを表示している間もドックを表示できます。「ドック」→「表示・非表示」の「デスクトップの表示中も表示」でオンにします。初期設定はオフです。
 
-While a fullscreen window covers its monitor, the dock can move to another monitor instead of hiding. Choose it under Dock → Fullscreen or in the right-click menu. With no free monitor it hides. The default is still to hide. Folder stacks have an Open Folder button that opens the folder in Explorer.
+While a fullscreen window covers its monitor, the dock can move to another monitor instead of hiding. Choose it under Dock → Fullscreen or in the right-click menu. With no free monitor it hides. The default is still to hide. Folder stacks have an Open Folder button that opens the folder in Explorer. In "Always on bottom" layering, the new Stay visible on Show desktop option keeps the dock in front while Windows shows the desktop. It is off by default.
 
 ## v0.1.8
 

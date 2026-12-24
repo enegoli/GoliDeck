@@ -231,6 +231,9 @@ pub struct BehaviorConfig {
     /// In "normal" layering: bring the dock to the front when the mouse touches the edge.
     pub popup_on_mouseover: bool,
     pub popup_delay_ms: u32,
+    /// In "bottom" layering: come to the front while Windows shows the desktop.
+    #[serde(skip_serializing_if = "is_default")]
+    pub visible_on_show_desktop: bool,
     pub click_effect: ClickEffect,
     pub lock_items: bool,
     /// Hide the dock while a fullscreen / borderless fullscreen window is shown on its monitor.
@@ -257,6 +260,7 @@ impl Default for BehaviorConfig {
             auto_hide_duration_ms: 250,
             popup_on_mouseover: false,
             popup_delay_ms: 350,
+            visible_on_show_desktop: false,
             click_effect: ClickEffect::Bounce,
             lock_items: false,
             hide_on_fullscreen: true,
@@ -542,6 +546,17 @@ mod tests {
                 cfg
             );
         }
+    }
+
+    #[test]
+    fn staying_visible_on_show_desktop_is_opt_in_and_survives_restart() {
+        let mut cfg = Config::from_toml("[position]\nlayering = \"bottom\"\n").unwrap();
+        assert!(!cfg.behavior.visible_on_show_desktop);
+        let saved = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!saved.contains("visible_on_show_desktop"));
+        cfg.behavior.visible_on_show_desktop = true;
+        let back = Config::from_toml(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(back, cfg);
     }
 
     #[test]

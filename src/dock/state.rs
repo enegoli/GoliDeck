@@ -191,6 +191,9 @@ pub struct Dock {
     pub(crate) user_hidden: bool,
     pub(crate) fs_active: bool,
     pub(crate) fs_override: bool,
+    /// Windows shows the desktop above all windows and the dock stays in front of it.
+    pub(super) desktop_shown: bool,
+    pub(super) desktop_marker: Option<super::desktop::Marker>,
     pub(crate) recycle_full: bool,
     pub(crate) hotkey_registered: bool,
     pub(crate) reload_msg: u32,
@@ -310,6 +313,8 @@ impl Dock {
             user_hidden: false,
             fs_active: false,
             fs_override: false,
+            desktop_shown: false,
+            desktop_marker: None,
             recycle_full: false,
             hotkey_registered: false,
             reload_msg: crate::ipc::reload_message(),
@@ -406,13 +411,16 @@ impl Dock {
                 }
             }
             SetTimer(Some(self.hwnd), TIMER_POLL, 50, None);
-            if self.cfg.behavior.hide_on_fullscreen {
+            if self.cfg.behavior.hide_on_fullscreen || self.watches_desktop() {
                 SetTimer(Some(self.hwnd), TIMER_FULLSCREEN, 1000, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_FULLSCREEN);
+            }
+            if !self.cfg.behavior.hide_on_fullscreen {
                 self.fs_active = false;
             }
         }
+        self.check_desktop();
         self.apply_layering();
     }
 
@@ -431,6 +439,7 @@ impl Dock {
                     HWND_NOTOPMOST
                 }
             }
+            Layering::Bottom if self.desktop_shown => HWND_TOPMOST,
             Layering::Bottom => HWND_BOTTOM,
         };
         unsafe {

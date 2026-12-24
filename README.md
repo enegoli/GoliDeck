@@ -152,6 +152,10 @@ Close the dock and Settings. Use only stable, private, trusted local directories
 
 The script copies `config.toml`, optional `iconlib.toml`, managed copies in `shortcuts`, and supported images and INI files in `icons` and `skins`. Use `-ConfigOnly` for just `config.toml`. Back up external assets, referenced originals and any required cache separately. Check the preview for omissions. A SHA-256 manifest checks integrity, not authorship, TOML semantics or image validity. No registration is launched or rewritten. Reparse/offline entries are rejected; limits are 8 levels, 4,096 visited entries, 64 MiB per file and 256 MiB total. Verify the new directory before switching profiles. Keep the original separately for rollback. For a portable setup, add the trusted application and `portable` marker separately.
 
+### Show Desktop
+
+With **Layering** set to **Always on bottom**, Show desktop (`Win+D` or the end of the taskbar) also covers the dock. Turn on **Settings → Dock → Show & Hide → Stay visible on Show desktop** to bring the dock to the front for that time. It goes back to the bottom when the windows return or a new one opens. This option is off by default.
+
 ### Fullscreen Behavior
 
 Choose what the dock does while a normal foreground window covers its entire monitor (excluding maximized windows with a title bar) in **Settings → Dock → Fullscreen** or from the right-click menu. Small always-on-top windows and click-through overlays are ignored.
