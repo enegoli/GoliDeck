@@ -74,7 +74,7 @@ pub fn stack_test(out: &str, idx: usize, edge: Option<Edge>) -> Result<(), Strin
         return Err(format!("item {idx} is not a stack"));
     }
     if let Some(p) = &mut dock.stack {
-        p.hover = Some(0);
+        p.hover = Some(super::stack::Hit::Entry(0));
     }
     dock.render_stack();
     let px = dock.stack_surf.pixels().to_vec();

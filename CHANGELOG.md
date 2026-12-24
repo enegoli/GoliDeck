@@ -3,8 +3,9 @@
 ## 未リリース / Unreleased
 
 - フルスクリーンのとき、ドックを隠す代わりに別のモニターへ一時的に表示できます。「ドック」→「フルスクリーン」か右クリックメニューで選びます。空いているモニターがなければ隠します。初期設定は従来どおり「隠す」です。
+- フォルダのスタックを開いたときに「フォルダを開く」ボタンを表示します。押すとそのフォルダをエクスプローラーで開きます。
 
-While a fullscreen window covers its monitor, the dock can move to another monitor instead of hiding. Choose it under Dock → Fullscreen or in the right-click menu. With no free monitor it hides. The default is still to hide.
+While a fullscreen window covers its monitor, the dock can move to another monitor instead of hiding. Choose it under Dock → Fullscreen or in the right-click menu. With no free monitor it hides. The default is still to hide. Folder stacks have an Open Folder button that opens the folder in Explorer.
 
 ## v0.1.8
 

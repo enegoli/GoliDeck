@@ -247,8 +247,9 @@ try {
     }
 
     if ($RenderSmoke -or $Deep) {
-        Invoke-Step "Offscreen drag-off and animation redraw" {
+        Invoke-Step "Offscreen drag-off, animation redraw and stack popup" {
             $tests = @(
+                'dock::stack::offscreen_tests::folder_button_is_reachable_in_every_view_and_on_every_edge'
                 'dock::render::tests::drag_off_clears_gliding_icons_and_labels'
                 'dock::animation::tests::stationary_click_redraws_through_the_final_rest_frame'
                 'dock::animation::tests::wheel_burst_does_not_animate_time_before_input'
