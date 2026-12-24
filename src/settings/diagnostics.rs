@@ -80,6 +80,7 @@ mod tests {
         let mut cfg = Config::default();
         let before = report(&cfg, &[], false, true, true);
         cfg.position.monitor_name = "personal display".into();
+        cfg.behavior.fullscreen_monitor = "personal display".into();
         cfg.style.skin = "private skin".into();
         let mut item = Item::web("private", "https://example.org/private");
         item.args = "private args".into();

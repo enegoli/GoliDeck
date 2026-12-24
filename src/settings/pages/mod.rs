@@ -192,7 +192,8 @@ impl SettingsApp {
                 b.popup_on_mouseover = db.popup_on_mouseover;
                 b.popup_delay_ms = db.popup_delay_ms;
                 b.toggle_hotkey = db.toggle_hotkey.clone();
-                b.hide_on_fullscreen = db.hide_on_fullscreen;
+                b.set_fullscreen_mode(db.fullscreen_mode());
+                b.fullscreen_monitor = db.fullscreen_monitor.clone();
                 b.fullscreen_ignore = db.fullscreen_ignore.clone();
                 c.effects.show_effect = d.effects.show_effect;
                 c.effects.reflection = d.effects.reflection;

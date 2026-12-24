@@ -12,7 +12,7 @@ use windows::core::{HSTRING, PCWSTR};
 use super::state::{Action, Dock, MenuReq, SlotRef};
 use super::undo::ItemChange;
 use super::{key_down, launch, lparam_point, modal, with_dock};
-use crate::config::{Edge, Item, ItemKind};
+use crate::config::{Edge, FullscreenMode, Item, ItemKind};
 use crate::i18n::tr;
 use crate::monitors;
 
@@ -40,7 +40,7 @@ const CMD_EDGE_BASE: u32 = 20;
 const CMD_MON_BASE: u32 = 30;
 const CMD_AUTOHIDE: u32 = 60;
 const CMD_LOCK: u32 = 61;
-const CMD_FULLSCREEN: u32 = 62;
+const CMD_FULLSCREEN_BASE: u32 = 62;
 const CMD_SETTINGS: u32 = 70;
 const CMD_QUIT: u32 = 71;
 
@@ -294,7 +294,8 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
         if req.monitors.len() > 1
             && let Ok(sub) = CreatePopupMenu()
         {
-            let cur = with_dock(|d| d.monitor.as_ref().map(|m| m.name.clone()))
+            // The monitor it belongs to, also while it is elsewhere because of a fullscreen app.
+            let cur = with_dock(|d| d.home_monitor(&req.monitors).map(|m| m.name))
                 .flatten()
                 .unwrap_or_default();
             for (k, m) in req.monitors.iter().enumerate() {
@@ -327,16 +328,24 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
             cfg.behavior.lock_items,
             true,
         );
-        add(
-            menu,
-            CMD_FULLSCREEN,
-            tr(
-                "Disable Dock in Fullscreen",
-                "フルスクリーン時はドックを無効にする",
-            ),
-            cfg.behavior.hide_on_fullscreen,
-            true,
-        );
+        if let Ok(sub) = CreatePopupMenu() {
+            let cur = cfg.behavior.fullscreen_mode();
+            for (k, mode) in FullscreenMode::ALL.iter().enumerate() {
+                add(
+                    sub,
+                    CMD_FULLSCREEN_BASE + k as u32,
+                    mode.label(),
+                    cur == *mode,
+                    *mode != FullscreenMode::Move || cur == *mode || req.monitors.len() > 1,
+                );
+            }
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                sub.0 as usize,
+                &HSTRING::from(tr("When an App Is Fullscreen", "フルスクリーンのとき")),
+            );
+        }
         sep(menu);
         add(
             menu,
@@ -531,10 +540,9 @@ impl Dock {
                 self.modify_config(|c| c.behavior.lock_items = !c.behavior.lock_items);
                 None
             }
-            CMD_FULLSCREEN => {
-                self.modify_config(|c| {
-                    c.behavior.hide_on_fullscreen = !c.behavior.hide_on_fullscreen
-                });
+            c if (CMD_FULLSCREEN_BASE..CMD_FULLSCREEN_BASE + 3).contains(&c) => {
+                let mode = FullscreenMode::ALL[(c - CMD_FULLSCREEN_BASE) as usize];
+                self.modify_config(|c| c.behavior.set_fullscreen_mode(mode));
                 None
             }
             CMD_SETTINGS => Some(Action::OpenSettings(None)),

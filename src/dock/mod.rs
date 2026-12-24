@@ -625,7 +625,9 @@ impl Dock {
                             self.frame();
                         }
                     }
-                    TIMER_FULLSCREEN => self.check_fullscreen(),
+                    TIMER_FULLSCREEN => {
+                        self.check_fullscreen();
+                    }
                     TIMER_FS_DEBOUNCE => unsafe {
                         let _ = KillTimer(Some(self.hwnd), TIMER_FS_DEBOUNCE);
                         self.check_fullscreen();

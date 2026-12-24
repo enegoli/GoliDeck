@@ -2,6 +2,10 @@
 
 ## 未リリース / Unreleased
 
+- フルスクリーンのとき、ドックを隠す代わりに別のモニターへ一時的に表示できます。「ドック」→「フルスクリーン」か右クリックメニューで選びます。空いているモニターがなければ隠します。初期設定は従来どおり「隠す」です。
+
+While a fullscreen window covers its monitor, the dock can move to another monitor instead of hiding. Choose it under Dock → Fullscreen or in the right-click menu. With no free monitor it hides. The default is still to hide.
+
 ## v0.1.8
 
 - [#16](https://github.com/enegoli/GoliDeck/issues/16) 設定の「起動中」で、実行中アプリの印とウィンドウの手前表示・最小化・一覧を個別にオンにできます。初期状態はオフです。
