@@ -31,7 +31,7 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 > - To run the downloaded installer or executable, click **"More info"** → **"Run anyway"**.
 > - You can verify file integrity against `SHA256SUMS.txt` attached to each release:
 >   ```powershell
->   Get-FileHash .\GoliDeck-Setup-0.1.8.exe -Algorithm SHA256
+>   Get-FileHash .\GoliDeck-Setup-0.1.9.exe -Algorithm SHA256
 >   ```
 > - If you prefer not to run prebuilt binaries, you can build from source yourself (see [Building & Verification](#building--verification)) and run `scripts\security-harness.ps1` to audit the compiled binary's Win32 PE import table against `security\allowed-imports.txt`.
 
