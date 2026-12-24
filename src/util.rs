@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use windows::Win32::System::Com::{COINIT, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
-use windows::core::{HSTRING, w};
+use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows::core::HSTRING;
 
 use crate::config::Item;
 pub use golideck_core::security::cmd::{
@@ -16,24 +16,28 @@ pub use golideck_core::security::cmd::{
 
 /// Windows build number (0 if unknown). Shared by both backdrop implementations.
 pub fn windows_build() -> u32 {
-    let mut buf = [0u16; 32];
+    let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    registry_string(HKEY_LOCAL_MACHINE, key, "CurrentBuildNumber")
+        .and_then(|build| build.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// A text value of the registry (up to 2047 characters). "" = the default value of the key.
+pub fn registry_string(root: HKEY, key: &str, name: &str) -> Option<String> {
+    let mut buf = vec![0u16; 2048];
     let mut size = (buf.len() * 2) as u32;
-    let ok = unsafe {
+    let result = unsafe {
         RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
-            w!("CurrentBuildNumber"),
+            root,
+            &HSTRING::from(key),
+            &HSTRING::from(name),
             RRF_RT_REG_SZ,
             None,
             Some(buf.as_mut_ptr() as *mut _),
             Some(&mut size),
         )
-        .is_ok()
     };
-    if !ok {
-        return 0;
-    }
-    from_wide(&buf).trim().parse().unwrap_or(0)
+    result.is_ok().then(|| from_wide(&buf))
 }
 
 /// Balance each successful COM initialization (including S_FALSE) on its

@@ -8,8 +8,15 @@
 - サブフォルダをスタック内でたどれます。「サブフォルダのクリック」を「スタック内で移動」にすると、戻る・パンくず・「フォルダを開く」が使えます。初期設定は従来どおりエクスプローラーで開きます。
 - 名前順で 150 件目より後ろのファイルも、並べ替えと検索の対象になりました。続きは「さらに表示」で表示します。
 - フォルダの読み取りとアイコンの取得を裏で行うので、項目の多いフォルダや遅い共有でもドックの操作が止まりません。空のフォルダ・一致なし・読み込み中・アクセス不可を区別して表示します。
+- 描画を見直し、ドックを動かしている間の CPU 使用を減らしました。見た目は変わりません。「起動中」の機能を使うドックにショートカットが多くても、設定を変えたときに表示が止まりません。
+- 細工された Web ページがアイコンの取得を長時間続けさせられないように、調べるアイコンの数とアドレスの長さに上限を設けました。
+- 起動後に Windows が読み込む DLL も、exe と同じフォルダからは読み込まなくなりました。`PATH` でしか見つからない DLL を必要とするシェル拡張は、GoliDeck 内では動きません。
+- `conhost`・`rundll32`・`regsvr32`・`wscript`・`cscript` を登録した項目には、ドロップしたファイルを渡さなくなりました。`cmd` や PowerShell と同じ扱いです。
+- ショートカットが別のコンピューター上のアイコンを指定していても、読みに行かないようにしました。
 
 Folder stacks have a new List view with optional date and size columns. Each stack has its own sort order, folders-first switch, file/folder filter and extension filter. Press Ctrl+F in an open stack to search the folder on screen by name. Subfolders can open inside the stack with Back, breadcrumbs and Open Folder; the default is still to open them in Explorer. Sorting and searching now cover the whole folder instead of the first 150 names, and Show More continues the list. Folders and icons are read in the background, so large or slow folders no longer hold up the dock. Existing stacks look and behave as before.
+
+Drawing uses less CPU while the dock moves and looks the same, and changing settings no longer holds up a dock that uses the Running features with many shortcuts. A crafted web page can no longer keep the icon download busy: the number of icons and the length of their addresses are limited. DLLs that Windows loads after startup no longer come from the folder of the exe either; shell extensions that need a DLL found only through `PATH` do not work inside GoliDeck. Files dropped on items for `conhost`, `rundll32`, `regsvr32`, `wscript` or `cscript` are no longer passed on, as with `cmd` and PowerShell. Icons that a shortcut places on another computer are not requested.
 
 ## v0.1.10
 

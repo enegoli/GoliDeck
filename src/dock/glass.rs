@@ -15,7 +15,7 @@ use windows::UI::Composition::{
     CompositionBackdropBrush, CompositionEllipseGeometry, CompositionGeometricClip,
     CompositionRoundedRectangleGeometry, Compositor, ContainerVisual, SpriteVisual,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     DwmSetWindowAttribute,
@@ -127,7 +127,9 @@ struct Slot {
     blur: SpriteVisual,
     tint: SpriteVisual,
     clip: Clip,
-    shown: Option<(BlurRegion, f32, f32)>,
+    /// Area and window origin it was last placed for.
+    placed: Option<(BlurRegion, (f32, f32))>,
+    tinted: Option<Color>,
 }
 
 /// The composition tree of the window.
@@ -189,7 +191,8 @@ impl Comp {
             blur,
             tint,
             clip,
-            shown: None,
+            placed: None,
+            tinted: None,
         })
     }
 
@@ -242,8 +245,8 @@ impl Comp {
                 }
             }
             let slot = &mut self.slots[i];
-            let wanted = Some((*r, origin.0, origin.1));
-            if slot.shown != wanted {
+            let wanted = Some((*r, origin));
+            if slot.placed != wanted {
                 let (w, h) = (r.width(), r.height());
                 let (x, y) = (r.left - origin.0, r.top - origin.1);
                 match (&slot.clip, r.shape) {
@@ -297,15 +300,15 @@ impl Comp {
                     }
                     _ => {}
                 }
+                slot.placed = wanted;
             }
-            match &tint_brush {
-                Some(b) => {
+            if slot.tinted != tint {
+                if let Some(b) = &tint_brush {
                     slot.tint.SetBrush(b)?;
-                    slot.tint.SetIsVisible(true)?;
                 }
-                None => slot.tint.SetIsVisible(false)?,
+                slot.tint.SetIsVisible(tint.is_some())?;
+                slot.tinted = tint;
             }
-            slot.shown = wanted;
         }
         Ok(())
     }
@@ -315,8 +318,6 @@ pub struct Backdrop {
     hwnd: HWND,
     comp: Option<Comp>,
     unavailable: bool,
-    mode: BlurMode,
-    rect: RECT,
     shown: bool,
     /// Last reading of the Windows transparency switch, and when it was read.
     transparency: (bool, std::time::Instant),
@@ -328,8 +329,6 @@ impl Backdrop {
             hwnd: HWND::default(),
             comp: None,
             unavailable: false,
-            mode: BlurMode::None,
-            rect: RECT::default(),
             shown: false,
             transparency: (transparency_enabled(), std::time::Instant::now()),
         }
@@ -462,25 +461,18 @@ impl Backdrop {
             crate::util::log(&format!("backdrop update: {e}"));
             return;
         }
-        let rect = RECT {
-            left: l as i32,
-            top: t as i32,
-            right: r as i32,
-            bottom: b as i32,
-        };
+        let (x, y) = (l as i32, t as i32);
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
                 Some(above),
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
+                x,
+                y,
+                r as i32 - x,
+                b as i32 - y,
                 SWP_NOACTIVATE | if self.shown { SWP_NOREDRAW } else { SWP_SHOWWINDOW },
             );
         }
-        self.rect = rect;
-        self.mode = mode;
         self.shown = true;
     }
 

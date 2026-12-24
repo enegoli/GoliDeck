@@ -45,7 +45,9 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetKeyState};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -77,7 +79,7 @@ pub(crate) const WM_APP_WEB_DONE: u32 = WM_APP + 5;
 pub(crate) const WM_APP_WINDOWS_CLOSE: u32 = WM_APP + 6;
 /// At most this many folder stacks are watched for changes.
 pub(crate) const MAX_FOLDER_WATCHES: usize = 48;
-const WM_MOUSELEAVE: u32 = 0x02A3;
+pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
 pub(crate) static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
 pub(crate) static WEB_DONE_QUEUE: Mutex<Vec<crate::web::PageInfo>> = Mutex::new(Vec::new());
@@ -566,6 +568,17 @@ pub(crate) fn lparam_point(lp: LPARAM) -> (i32, i32) {
         (lp.0 & 0xFFFF) as i16 as i32,
         ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
     )
+}
+
+/// Asks for one WM_MOUSELEAVE. True if it will come.
+pub(crate) fn track_mouse_leave(hwnd: HWND) -> bool {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    unsafe { TrackMouseEvent(&mut tme).is_ok() }
 }
 
 pub(crate) fn key_down(vk: i32) -> bool {

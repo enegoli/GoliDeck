@@ -90,6 +90,7 @@ fn clone_bytes(items: &[Item]) -> usize {
             + item.icon.len()
             + item.icon2.len()
             + item.browser.len()
+            + item.folder.extensions.len()
             + clone_bytes(&item.children);
         if let Some(style) = &item.style {
             bytes += style.bg_color.len()
@@ -295,6 +296,13 @@ mod tests {
         replay(&mut history, &mut current, Undo);
         save(&mut history, &mut current, Vec::from(items), Edit);
         assert!(history.next(Undo).is_none() && history.next(Redo).is_none());
+    }
+
+    #[test]
+    fn stack_filters_count_toward_the_budget() {
+        let mut stack = Item::group("Stack");
+        stack.folder.extensions = "x".repeat(SPAN_BUDGET);
+        assert!(ItemEdit::between(&[], &[stack]).is_none());
     }
 
     #[test]

@@ -1,8 +1,7 @@
 //! "Run at Windows startup" via HKCU\...\Run.
 
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW, RegGetValueW,
-    RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::core::{HSTRING, w};
 
@@ -10,23 +9,7 @@ const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VALUE: &str = "GoliDeck";
 
 fn read(name: &str) -> Option<String> {
-    unsafe {
-        let mut buf = vec![0u16; 2048];
-        let mut size = (buf.len() * 2) as u32;
-        let r = RegGetValueW(
-            HKEY_CURRENT_USER,
-            &HSTRING::from(RUN_KEY),
-            &HSTRING::from(name),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr() as *mut _),
-            Some(&mut size),
-        );
-        if r.is_err() {
-            return None;
-        }
-        Some(crate::util::from_wide(&buf))
-    }
+    crate::util::registry_string(HKEY_CURRENT_USER, RUN_KEY, name)
 }
 
 fn command() -> String {

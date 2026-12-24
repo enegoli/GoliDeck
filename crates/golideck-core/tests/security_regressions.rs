@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use golideck_core::config::Config;
 use golideck_core::fs_util::{backup_unreadable_config, write_atomic};
+use golideck_core::html::{base_href, icon_links};
 use golideck_core::paths::DataPaths;
 use golideck_core::security::cida::parse_cida;
 use golideck_core::security::cmd::{
@@ -17,7 +18,8 @@ use golideck_core::security::cmd::{
 use golideck_core::security::log::sanitize_log_message;
 use golideck_core::security::path::{is_safe_single_name, safe_relative};
 use golideck_core::security::url::{
-    is_blocked_ip, is_expected_host, split_url, validate_header_value, validate_public_http_url,
+    is_blocked_ip, is_expected_host, join_url, split_url, validate_header_value,
+    validate_public_http_url,
 };
 use golideck_core::vector::render_svg;
 
@@ -152,12 +154,55 @@ fn regression_translated_addresses() {
         "64:ff9b::10.0.0.1",
         "64:ff9b:1::192.168.0.1",
         "2002:7f00:1::1",
+        // Teredo carries an IPv4 address too. The others have no public host.
+        "2001:0:7f00:1::1",
+        "2001:db8::1",
+        "3fff::1",
+        "100::1",
+        "5f00::1",
+        "::",
+        "::1",
+        "fe80::1",
+        "fec0::1",
+        "fd00::1",
+        "ff02::1",
     ] {
         assert!(is_blocked_ip(address.parse().unwrap()), "{address}");
     }
-    for address in ["64:ff9b::8.8.8.8", "2002:808:808::1"] {
+    for address in [
+        "64:ff9b::8.8.8.8",
+        "2002:808:808::1",
+        "2606:4700:4700::1111",
+        "2001:4860:4860::8888",
+        "2a00:1450:4001:81b::200e",
+        "3ffe::1",
+    ] {
         assert!(!is_blocked_ip(address.parse().unwrap()), "{address}");
     }
+}
+
+/// A page can combine one long base address with many links. The candidates kept in
+/// memory must stay far below the size of the page limit multiplied by itself.
+#[test]
+fn hostile_pages_cannot_multiply_icon_addresses() {
+    let base = format!("https://example.com/{}/", "a".repeat(200 * 1024));
+    let head = format!(
+        "<base href=\"{base}\">{}",
+        "<link rel=icon href=i.png>".repeat(8 * 1024)
+    );
+    let base = base_href(&head).and_then(|b| join_url("https://example.com/", &b));
+    let base = base.unwrap_or_else(|| "https://example.com/".into());
+    let links = icon_links(&head, &base);
+    let kept: usize = links.iter().map(|(_, url)| url.len()).sum();
+    assert!(!links.is_empty() && links.len() <= 64, "{} links", links.len());
+    assert!(kept <= 512 * 1024, "{kept} bytes");
+
+    let long = "a".repeat(64 * 1024);
+    assert!(join_url("https://example.com/", &long).is_none());
+    assert!(join_url("https://example.com/", &format!("https://example.com/{long}")).is_none());
+    // Long but ordinary addresses still work.
+    let usual = format!("https://example.com/?q={}", "a".repeat(4000));
+    assert_eq!(join_url("https://example.com/", &usual).as_deref(), Some(usual.as_str()));
 }
 
 #[test]
@@ -330,4 +375,12 @@ fn regression_atomic_write_and_log_sanitization() {
     assert!(!sanitized.contains('\x1b'));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Some viewers break lines at U+2028/2029 and reorder text at directional overrides.
+#[test]
+fn log_lines_cannot_be_split_or_reordered_by_unicode() {
+    let hostile = "a\u{2028}b\u{2029}c\u{202E}d\u{2066}e\u{2069}f\u{200E}g\u{061C}h";
+    assert_eq!(sanitize_log_message(hostile), "a?b?c?d?e?f?g?h");
+    assert_eq!(sanitize_log_message("設定 – ok 👍"), "設定 – ok 👍");
 }

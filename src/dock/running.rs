@@ -106,65 +106,104 @@ fn key(item: &Item) -> Option<Key> {
     Some(image(target))
 }
 
+/// Every key that windows of this item can have. Reads shortcut files and searches the
+/// program folders, which can take several milliseconds per item: worker thread only.
+fn match_keys(item: &Item) -> Vec<Key> {
+    let resolved = if shortcuts::is_shortcut(item) {
+        let Some(link) = shortcuts::window_target(item) else {
+            return Vec::new();
+        };
+        link
+    } else {
+        item.clone()
+    };
+    let mut id = key(&resolved);
+    if id.is_none()
+        && matches!(resolved.kind, ItemKind::Shortcut | ItemKind::Command)
+        && resolved.args.trim().is_empty()
+    {
+        let target = util::item_target(&resolved);
+        let name = target.trim_matches('"');
+        if !name.contains(['\\', '/', ':', '"', ' ', '\t'])
+            && Path::new(name)
+                .extension()
+                .is_none_or(|ext| ext.eq_ignore_ascii_case("exe"))
+            && let Some(file) = resolve::find_program(name)
+        {
+            id = key(&Item::shortcut("", file));
+        }
+    }
+    let Some(id) = id else { return Vec::new() };
+    let mut keys = Vec::new();
+    if let Key::Image(path) = &id {
+        for (aumid, exe) in native::packaged_keys(path) {
+            keys.push(Key::App(aumid.to_lowercase()));
+            if Path::new(&exe).is_absolute() {
+                keys.push(image(&exe));
+            }
+        }
+    }
+    keys.push(id);
+    keys
+}
+
+/// An item (or an item of a group) and where it is in the dock.
 type Slot = (usize, Option<usize>);
 type Registrations = HashMap<Key, Vec<Slot>>;
 
-fn registrations(items: &[Item]) -> Registrations {
-    let mut result = Registrations::new();
-    let mut add = |item: &Item, slot| {
-        let resolved = if shortcuts::is_shortcut(item) {
-            let Some(link) = shortcuts::window_target(item) else {
-                return;
-            };
-            link
+fn slots(items: &[Item]) -> impl Iterator<Item = (Slot, &Item)> {
+    items.iter().enumerate().flat_map(|(i, item)| {
+        let (own, children) = if item.kind == ItemKind::Group {
+            (None, item.children.as_slice())
         } else {
-            item.clone()
+            (Some(((i, None), item)), Default::default())
         };
-        let mut id = key(&resolved);
-        if id.is_none()
-            && matches!(resolved.kind, ItemKind::Shortcut | ItemKind::Command)
-            && resolved.args.trim().is_empty()
-        {
-            let target = util::item_target(&resolved);
-            let name = target.trim_matches('"');
-            if !name.contains(['\\', '/', ':', '"', ' ', '\t'])
-                && Path::new(name)
-                    .extension()
-                    .is_none_or(|ext| ext.eq_ignore_ascii_case("exe"))
-                && let Some(file) = resolve::find_program(name)
-            {
-                id = key(&Item::shortcut("", file));
-            }
-        }
-        let mut keys = Vec::new();
-        if let Some(k) = id {
-            if let Key::Image(path) = &k {
-                for (aumid, exe) in native::packaged_keys(path) {
-                    keys.push(Key::App(aumid.to_lowercase()));
-                    if Path::new(&exe).is_absolute() {
-                        keys.push(image(&exe));
-                    }
+        let children = children.iter().enumerate();
+        own.into_iter()
+            .chain(children.map(move |(child, entry)| ((i, Some(child)), entry)))
+    })
+}
+
+/// The keys of the items at the last scan, so that moving or renaming items does not
+/// have to read all of them again.
+#[derive(Default)]
+struct Resolved(Vec<(Item, Vec<Key>)>);
+
+impl Resolved {
+    fn new(items: &[Item]) -> Self {
+        Self(slots(items).map(|(_, item)| (item.clone(), match_keys(item))).collect())
+    }
+
+    /// None for an item that is new, or starts something else now.
+    fn keys(&self, item: &Item) -> Option<&[Key]> {
+        // Everything that the target of a shortcut is combined with, see `shortcuts`.
+        let same = |known: &Item| {
+            known.kind == item.kind
+                && known.target == item.target
+                && known.literal_target == item.literal_target
+                && known.args == item.args
+                && known.literal_args == item.literal_args
+                && known.workdir == item.workdir
+                && known.browser == item.browser
+                && known.run == item.run
+                && known.admin == item.admin
+        };
+        let (_, keys) = self.0.iter().find(|(known, _)| same(known))?;
+        Some(keys)
+    }
+
+    fn registrations(&self, items: &[Item]) -> Registrations {
+        let mut result = Registrations::new();
+        for (slot, item) in slots(items) {
+            for key in self.keys(item).unwrap_or_default() {
+                let slots = result.entry(key.clone()).or_default();
+                if !slots.contains(&slot) {
+                    slots.push(slot);
                 }
             }
-            keys.push(k);
         }
-        for k in keys {
-            let slots = result.entry(k).or_default();
-            if !slots.contains(&slot) {
-                slots.push(slot);
-            }
-        }
-    };
-    for (i, item) in items.iter().enumerate() {
-        if item.kind == ItemKind::Group {
-            for (child, entry) in item.children.iter().enumerate() {
-                add(entry, (i, Some(child)));
-            }
-        } else {
-            add(item, (i, None));
-        }
+        result
     }
-    result
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -216,7 +255,7 @@ impl Index {
 
 struct Scan {
     windows: Vec<Window>,
-    targets: Registrations,
+    resolved: Resolved,
 }
 
 #[derive(Default)]
@@ -224,6 +263,7 @@ pub(super) struct Tracker {
     hooks: Option<native::Hooks>,
     scan: Option<Receiver<Scan>>,
     rescan: bool,
+    resolved: Resolved,
     targets: Registrations,
     windows: Vec<Window>,
     pending: HashMap<isize, Instant>,
@@ -309,9 +349,9 @@ impl Tracker {
             .name("window-index".into())
             .spawn(move || {
                 let _com = util::ComGuard::new(COINIT_APARTMENTTHREADED);
-                let targets = registrations(&items);
+                let resolved = Resolved::new(&items);
                 let windows = native::enumerate();
-                let _ = tx.send(Scan { windows, targets });
+                let _ = tx.send(Scan { windows, resolved });
             })
             .is_ok()
         {
@@ -324,25 +364,23 @@ impl Tracker {
         self.generation
     }
 
-    fn adopt_scan(&mut self, mut windows: Vec<Window>, targets: Registrations) {
+    fn adopt_windows(&mut self, mut windows: Vec<Window>) {
         for window in &mut windows {
-            let reused = !self.recreate.remove(&window.hwnd)
-                && self
-                    .windows
-                    .iter()
-                    .any(|old| old.hwnd == window.hwnd && old.same_window(window));
-            window.generation = if reused {
-                self.windows
-                    .iter()
-                    .find(|old| old.hwnd == window.hwnd)
-                    .map(|old| old.generation)
-                    .unwrap_or_else(|| self.next_generation())
-            } else {
-                self.next_generation()
+            let known = self.windows.iter().find(|old| old.same_window(window));
+            let known = known.map(|old| old.generation);
+            let recreated = self.recreate.remove(&window.hwnd);
+            window.generation = match known {
+                Some(generation) if !recreated => generation,
+                _ => self.next_generation(),
             };
         }
         self.windows = windows;
-        self.targets = targets;
+    }
+
+    /// The items were moved, edited or replaced. New ones match no window before the
+    /// next scan, which reads them on its own thread.
+    fn set_items(&mut self, items: &[Item]) {
+        self.targets = self.resolved.registrations(items);
     }
 
     fn update_window(&mut self, handle: isize) -> bool {
@@ -397,7 +435,9 @@ impl Tracker {
             match rx.try_recv() {
                 Ok(scan) if !self.rescan => {
                     self.scan = None;
-                    self.adopt_scan(scan.windows, scan.targets);
+                    self.adopt_windows(scan.windows);
+                    self.resolved = scan.resolved;
+                    self.set_items(items);
                     dirty = true;
                 }
                 Err(TryRecvError::Empty) => return false,
@@ -499,7 +539,7 @@ impl Dock {
             // Keep the last window index until the new scan arrives. Clearing it
             // would make a management click look like the app is not running.
             if items_changed {
-                tracker.targets = registrations(&self.cfg.items);
+                tracker.set_items(&self.cfg.items);
                 tracker.reindex(cfg);
             }
             tracker.start_scan(&self.cfg.items);
@@ -627,7 +667,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let targets = registrations(&items);
+        let targets = Resolved::new(&items).registrations(&items);
         let windows = [
             window(10, r"C:\Apps\a.exe", true, false),
             window(11, r"C:\Apps\a.exe", false, true),
@@ -651,7 +691,7 @@ mod tests {
     #[test]
     fn unregistered_minimized_windows_stay_out_of_saved_items() {
         let items = [Item::shortcut("A", r"C:\Apps\a.exe")];
-        let targets = registrations(&items);
+        let targets = Resolved::new(&items).registrations(&items);
         let windows = [
             window(10, r"C:\Apps\a.exe", false, true),
             window(20, r"C:\Apps\other.exe", false, true),
@@ -750,16 +790,44 @@ mod tests {
         tracker.generation = 7;
         let mut scanned = live.clone();
         scanned.generation = 0;
-        tracker.adopt_scan(vec![scanned], Registrations::default());
+        tracker.adopt_windows(vec![scanned]);
         assert_eq!(tracker.windows[0].generation, 7);
         assert!(tracker.listed(&live));
 
         tracker.recreate.insert(10);
         let mut recreated = live.clone();
         recreated.generation = 0;
-        tracker.adopt_scan(vec![recreated], Registrations::default());
+        tracker.adopt_windows(vec![recreated]);
         assert_ne!(tracker.windows[0].generation, 7);
         assert!(!tracker.listed(&live));
+    }
+
+    #[test]
+    fn moved_and_renamed_items_keep_their_windows_until_the_next_scan() {
+        let app = |name: &str| Item::shortcut(name, format!(r"C:\Apps\{name}.exe"));
+        let mut tracker = Tracker::default();
+        tracker.windows.push(window(10, r"C:\Apps\a.exe", false, false));
+        tracker.resolved = Resolved::new(&[app("a"), app("b")]);
+
+        let mut renamed = app("a");
+        renamed.title = "Editor".into();
+        let group = Item {
+            kind: ItemKind::Group,
+            children: vec![app("b"), renamed],
+            ..Default::default()
+        };
+        tracker.set_items(&[app("new"), group]);
+        tracker.reindex(&RunningConfig::default());
+        assert_eq!(tracker.child_windows(1, 1).len(), 1);
+        assert_eq!(tracker.item_windows(1).len(), 1);
+        assert!(tracker.item_windows(0).is_empty());
+
+        // The same file with arguments is something else.
+        let mut other = app("a");
+        other.args = "/new".into();
+        tracker.set_items(&[other]);
+        tracker.reindex(&RunningConfig::default());
+        assert!(tracker.item_windows(0).is_empty());
     }
 
     #[test]

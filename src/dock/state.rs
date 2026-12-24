@@ -50,6 +50,24 @@ pub(crate) struct IconRes {
     folder: String,
 }
 
+impl IconRes {
+    /// The picture for drawing at `px`. The small one was made for the `rest` size of the
+    /// dock, the large one for its zoom.
+    pub(crate) fn picture(&self, px: f32, rest: f32) -> Option<&Bmp> {
+        Self::pick(&self.small, &self.large, px, rest)
+    }
+
+    /// The same for the second state (a full recycle bin), if it has a picture.
+    pub(crate) fn other_picture(&self, px: f32, rest: f32) -> Option<&Bmp> {
+        Self::pick(&self.alt_small, &self.alt_large, px, rest)
+    }
+
+    fn pick<'a>(small: &'a Option<Bmp>, large: &'a Option<Bmp>, px: f32, rest: f32) -> Option<&'a Bmp> {
+        let (first, second) = if px - rest < 0.5 { (small, large) } else { (large, small) };
+        first.as_ref().or(second.as_ref())
+    }
+}
+
 /// What the miniature preview of a container depends on besides its contents.
 #[derive(Clone)]
 pub(crate) struct MiniLook {

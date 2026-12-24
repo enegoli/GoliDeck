@@ -216,11 +216,23 @@ pub fn sizes_value(s: &str) -> i32 {
         .unwrap_or(0)
 }
 
-/// Icon links of a page with a score (bigger is better).
+/// Icons considered per page or manifest; real ones list a dozen at most.
+pub const MAX_ICON_LINKS: usize = 64;
+
+/// Icon links of a page with a score (bigger is better), at most `MAX_ICON_LINKS`.
 pub fn icon_links(head: &str, base: &str) -> Vec<(i32, String)> {
     let mut out = Vec::new();
     for a in tags_named(head, "link") {
+        if out.len() == MAX_ICON_LINKS {
+            break;
+        }
         let rel = attr(&a, "rel").unwrap_or("").to_ascii_lowercase();
+        let touch = rel
+            .split_whitespace()
+            .any(|r| r == "apple-touch-icon" || r == "apple-touch-icon-precomposed");
+        if !touch && !rel.split_whitespace().any(|r| r == "icon") {
+            continue;
+        }
         let Some(href) = attr(&a, "href").and_then(|h| join_url(base, h)) else {
             continue;
         };
@@ -233,21 +245,14 @@ pub fn icon_links(head: &str, base: &str) -> Vec<(i32, String)> {
                 .next()
                 .unwrap_or("")
                 .ends_with(".svg");
-        let score = if rel
-            .split_whitespace()
-            .any(|r| r == "apple-touch-icon" || r == "apple-touch-icon-precomposed")
-        {
+        let score = if touch {
             if size > 0 { size } else { 180 }
-        } else if rel.split_whitespace().any(|r| r == "icon") {
-            if svg {
-                300
-            } else if size > 0 {
-                size
-            } else {
-                32
-            }
+        } else if svg {
+            300
+        } else if size > 0 {
+            size
         } else {
-            continue;
+            32
         };
         out.push((score, href));
     }

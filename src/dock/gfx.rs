@@ -116,6 +116,19 @@ fn blend(d: u32, s: u32) -> u32 {
     s + scale_px(d, 255 - sa)
 }
 
+/// Blends one premultiplied pixel over a run of pixels.
+fn blend_span(row: &mut [u32], s: u32) {
+    match s >> 24 {
+        0 => {}
+        255 => row.fill(s),
+        a => {
+            for px in row {
+                *px = s + scale_px(*px, 255 - a);
+            }
+        }
+    }
+}
+
 /// Linear interpolation of two pixels with a weight of 0..=256 for `b`.
 #[inline(always)]
 fn lerp_px(a: u32, b: u32, t: u32) -> u32 {
@@ -157,6 +170,14 @@ impl Bitmap {
         Bitmap { width, height, px }
     }
 
+    /// From premultiplied RGBA bytes (what the SVG renderer makes).
+    pub fn from_rgba(width: u32, height: u32, mut bytes: Vec<u8>) -> Bitmap {
+        for p in bytes.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+        }
+        Bitmap::from_bgra(width, height, &bytes)
+    }
+
     /// Copies a WIC image (any pixel format).
     pub fn from_wic(src: &IWICBitmapSource) -> Option<Bitmap> {
         unsafe {
@@ -171,6 +192,20 @@ impl Bitmap {
 
     pub fn size(&self) -> (f32, f32) {
         (self.width as f32, self.height as f32)
+    }
+
+    /// Where to draw this bitmap so that it fills the square `dst` but keeps its shape.
+    /// At its own size it is aligned to whole pixels, so unscaled icons stay crisp.
+    pub fn fit(&self, dst: &RectF) -> RectF {
+        let (bw, bh) = self.size();
+        let k = dst.width().abs() / bw.max(bh);
+        let (w, h) = (bw * k, bh * k);
+        let (cx, cy) = ((dst.left + dst.right) * 0.5, (dst.top + dst.bottom) * 0.5);
+        let (left, top) = (cx - w * 0.5, cy - h * 0.5);
+        if (w - bw).abs() < 0.01 && (h - bh).abs() < 0.01 {
+            return rectf(left.round(), top.round(), left.round() + bw, top.round() + bh);
+        }
+        rectf(left, top, cx + w * 0.5, cy + h * 0.5)
     }
 
     /// A bitmap whose pixels are computed by `f(x, y)` (pixel centers, premultiplied 0xAARRGGBB).
@@ -523,15 +558,18 @@ impl<'a> Canvas<'a> {
         }
         let d = self.map_rect(r);
         let Some((x0, y0, x1, y1)) = self.pixel_range(&d) else { return };
-        let cols: Vec<u32> = (x0..x1).map(|x| cover_256(span_cover(x, d.left, d.right))).collect();
+        let shade = |k: u32| if k >= 256 { c } else { lerp_px(0, c, k) };
+        // Only the first and the last column can be partly covered.
+        let in0 = (d.left.ceil() as i32).clamp(x0, x1);
+        let in1 = (d.right.floor() as i32).clamp(in0, x1);
         for y in y0..y1 {
             let cy = cover_256(span_cover(y, d.top, d.bottom));
-            let row = &mut self.row(y)[x0 as usize..x1 as usize];
-            for (px, &cx) in row.iter_mut().zip(&cols) {
-                let k = (cx * cy) >> 8;
-                let s = if k >= 256 { c } else { lerp_px(0, c, k) };
-                *px = blend(*px, s);
+            let row = self.row(y);
+            for x in (x0..in0).chain(in1..x1) {
+                let cx = cover_256(span_cover(x, d.left, d.right));
+                row[x as usize] = blend(row[x as usize], shade((cx * cy) >> 8));
             }
+            blend_span(&mut row[in0 as usize..in1 as usize], shade(cy));
         }
     }
 
@@ -592,9 +630,7 @@ impl<'a> Canvas<'a> {
                     }
                 }
                 if stroke.is_none() && inner_l < inner_r {
-                    for px in &mut row[inner_l as usize..inner_r as usize] {
-                        *px = blend(*px, c);
-                    }
+                    blend_span(&mut row[inner_l as usize..inner_r as usize], c);
                 }
                 continue;
             }
@@ -664,6 +700,9 @@ impl<'a> Canvas<'a> {
             .map(|x| (col_taps(x), (cover_256(span_cover(x, d.left, d.right)) * col_ramp(x)) >> 8))
             .collect();
         let w = b.width as usize;
+        // Nearly everything is drawn unscaled or magnified: one sample per pixel.
+        let single = !swapped && cols.iter().all(|(t, _)| t.n == 1);
+        let mut lines = [Line::default(), Line::default()];
         for y in y0..y1 {
             let mut cy = cover_256(span_cover(y, d.top, d.bottom));
             if let Some(r) = ramp.filter(|r| r.along_y) {
@@ -675,6 +714,23 @@ impl<'a> Canvas<'a> {
             let rt = axis_taps(row_axis.0 + (y as f32 + 0.5) * row_axis.1, row_axis.1, row_axis.2);
             let k_row = op * cy;
             let row = &mut self.row(y)[x0 as usize..x1 as usize];
+            if single && rt.n == 1 {
+                let tap = rt.t[0];
+                if lines[0].row != Some(tap.i0) {
+                    // Going down (or, mirrored, up) the bitmap, the other line is often this one.
+                    lines.swap(0, 1);
+                    lines[0].load(b, tap.i0, &cols);
+                }
+                if tap.f == 0 {
+                    draw_line(row, &cols, k_row, lines[0].px.iter().copied());
+                } else {
+                    lines[1].load(b, tap.i1, &cols);
+                    let [top, bottom] = &lines;
+                    let mixed = top.px.iter().zip(&bottom.px).map(|(&a, &b)| lerp_px(a, b, tap.f));
+                    draw_line(row, &cols, k_row, mixed);
+                }
+                continue;
+            }
             for (px, (ct, cx)) in row.iter_mut().zip(&cols) {
                 let (xt, yt) = if swapped { (&rt, ct) } else { (ct, &rt) };
                 let mut s = sample(b, w, xt, yt);
@@ -720,8 +776,8 @@ impl<'a> Canvas<'a> {
         // Three passes of half the radius: about the spread of a gaussian of `radius`.
         let pass = (radius / 2).max(1);
         for _ in 0..3 {
-            box_blur_lines(&buf, &mut tmp, w, h, pass, false);
-            box_blur_lines(&tmp, &mut buf, w, h, pass, true);
+            blur_rows(&buf, &mut tmp, w, pass);
+            blur_columns(&tmp, &mut buf, w, pass);
         }
         for y in y0..y1 {
             let py = y as f32 + 0.5;
@@ -739,8 +795,8 @@ impl<'a> Canvas<'a> {
                 } else {
                     refract(&buf, w, h, bx, by, sample.offset)
                 };
-                let a = b[0].round().min(255.0) as u32;
-                let ch = |v: f32| (v.round() as u32).min(a);
+                let a = round_channel(b[0]).min(255);
+                let ch = |v: f32| round_channel(v).min(a);
                 let mut blurred = (a << 24) | (ch(b[1]) << 16) | (ch(b[2]) << 8) | ch(b[3]);
                 if sample.glint > 0.0 {
                     blurred = blend(blurred, color(super::shapes::GLINT_RGB, sample.glint));
@@ -758,22 +814,20 @@ impl<'a> Canvas<'a> {
             return;
         }
         let (dx, dy) = self.map(x, y);
-        let ox = dx.round() as i32 + m.x;
+        let (ox, oy) = (dx.round() as i32 + m.x, dy.round() as i32 + m.y);
         let [cx0, cy0, cx1, cy1] = self.clip;
-        let oy = dy.round() as i32 + m.y;
-        for my in 0..m.h {
-            let y = oy + my;
-            if y < cy0 || y >= cy1 {
-                continue;
-            }
-            let src = &m.data[(my * m.w) as usize..((my + 1) * m.w) as usize];
-            let row = self.row(y);
-            for (mx, &cov) in src.iter().enumerate() {
-                let x = ox + mx as i32;
-                if cov == 0 || x < cx0 || x >= cx1 {
-                    continue;
+        // The part of the mask inside the clip rectangle.
+        let (mx0, mx1) = ((cx0 - ox).clamp(0, m.w), (cx1 - ox).clamp(0, m.w));
+        if mx0 >= mx1 {
+            return;
+        }
+        for my in (cy0 - oy).clamp(0, m.h)..(cy1 - oy).clamp(0, m.h) {
+            let src = &m.data[(my * m.w + mx0) as usize..(my * m.w + mx1) as usize];
+            let row = &mut self.row(oy + my)[(ox + mx0) as usize..(ox + mx1) as usize];
+            for (px, &cov) in row.iter_mut().zip(src) {
+                if cov != 0 {
+                    *px = blend(*px, scale_px(c, cov as u32));
                 }
-                row[x as usize] = blend(row[x as usize], scale_px(c, cov as u32));
             }
         }
     }
@@ -800,29 +854,59 @@ fn refract(buf: &[[f32; 4]], w: usize, h: usize, x: usize, y: usize, offset: (f3
     [(red[0] + blue[0]) * 0.5, red[1], (red[2] + blue[2]) * 0.5, blue[3]]
 }
 
-/// One box blur along the rows (or the columns with `vertical`) of a `w` x `h` image,
-/// from `src` into `dst`. The edges are extended.
-fn box_blur_lines(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, radius: usize, vertical: bool) {
-    let (lines, len, step, stride) = if vertical { (w, h, w, 1) } else { (h, w, 1, w) };
+/// One box blur along the rows of an image that is `w` wide. The edges are extended.
+fn blur_rows(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, radius: usize) {
     let r = radius as isize;
     let norm = 1.0 / (2 * radius + 1) as f32;
-    let at = |line: usize, i: isize| line * stride + (i.clamp(0, len as isize - 1) as usize) * step;
-    for line in 0..lines {
+    for (src, dst) in src.chunks_exact(w).zip(dst.chunks_exact_mut(w)) {
+        let at = |i: isize| src[i.clamp(0, w as isize - 1) as usize];
         let mut sum = [0.0f32; 4];
         for i in -r..=r {
-            let p = src[at(line, i)];
-            for c in 0..4 {
-                sum[c] += p[c];
-            }
+            slide(&mut sum, at(i), [0.0; 4]);
         }
-        for i in 0..len as isize {
-            let o = at(line, i);
-            dst[o] = [sum[0] * norm, sum[1] * norm, sum[2] * norm, sum[3] * norm];
-            let (add, sub) = (src[at(line, i + r + 1)], src[at(line, i - r)]);
-            for c in 0..4 {
-                sum[c] += add[c] - sub[c];
-            }
+        for (i, out) in dst.iter_mut().enumerate() {
+            *out = sum.map(|v| v * norm);
+            slide(&mut sum, at(i as isize + r + 1), at(i as isize - r));
         }
+    }
+}
+
+/// One box blur along the columns, which goes through the image row by row with one sum
+/// per column and channel. That way the compiler can work on several columns at once.
+fn blur_columns(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, radius: usize) {
+    let r = radius as isize;
+    let norm = 1.0 / (2 * radius + 1) as f32;
+    let last = (src.len() / w) as isize - 1;
+    let row = |i: isize| src[i.clamp(0, last) as usize * w..][..w].as_flattened();
+    let mut sums = vec![0.0f32; w * 4];
+    for i in -r..=r {
+        for (sum, add) in sums.iter_mut().zip(row(i)) {
+            *sum += add;
+        }
+    }
+    for (i, dst) in dst.chunks_exact_mut(w).enumerate() {
+        for (out, sum) in dst.as_flattened_mut().iter_mut().zip(&sums) {
+            *out = sum * norm;
+        }
+        let (add, sub) = (row(i as isize + r + 1), row(i as isize - r));
+        for ((sum, add), sub) in sums.iter_mut().zip(add).zip(sub) {
+            *sum += add - sub;
+        }
+    }
+}
+
+/// `f32::round` for color channels, without its function call per pixel.
+#[inline(always)]
+fn round_channel(v: f32) -> u32 {
+    let whole = v as u32;
+    whole + (v - whole as f32 >= 0.5) as u32
+}
+
+/// Moves a running sum on by one pixel.
+#[inline(always)]
+fn slide(sum: &mut [f32; 4], add: [f32; 4], sub: [f32; 4]) {
+    for c in 0..4 {
+        sum[c] += add[c] - sub[c];
     }
 }
 
@@ -880,6 +964,38 @@ fn bilerp(b: &Bitmap, w: usize, x: &Tap, y: &Tap) -> u32 {
     lerp_px(top, bot, y.f)
 }
 
+/// One bitmap row resampled to the columns of the canvas. A magnified bitmap uses each of
+/// its rows for several lines of the canvas.
+#[derive(Default)]
+struct Line {
+    row: Option<u32>,
+    px: Vec<u32>,
+}
+
+impl Line {
+    fn load(&mut self, b: &Bitmap, row: u32, cols: &[(Taps, u32)]) {
+        if self.row.replace(row) == Some(row) {
+            return;
+        }
+        let w = b.width as usize;
+        let src = &b.px[row as usize * w..][..w];
+        self.px.clear();
+        self.px.extend(cols.iter().map(|(taps, _)| {
+            let t = &taps.t[0];
+            lerp_px(src[t.i0 as usize], src[t.i1 as usize], t.f)
+        }));
+    }
+}
+
+/// Blends samples over a line of the canvas; `k_row` is the opacity of the line (0..=65536).
+#[inline(always)]
+fn draw_line(row: &mut [u32], cols: &[(Taps, u32)], k_row: u32, samples: impl Iterator<Item = u32>) {
+    for ((px, (_, cx)), s) in row.iter_mut().zip(cols).zip(samples) {
+        let k = (k_row * cx) >> 16;
+        *px = blend(*px, if k < 256 { lerp_px(0, s, k) } else { s });
+    }
+}
+
 /// Bilinear sample, averaged over 2 or 4 positions when shrinking.
 #[inline(always)]
 fn sample(b: &Bitmap, w: usize, x: &Taps, y: &Taps) -> u32 {
@@ -935,6 +1051,7 @@ impl Gfx {
         self.surf.present_alpha(hwnd, pos, dirty, alpha)
     }
 
+    #[cfg(all(test, feature = "live-os-tests"))]
     pub fn pixels(&self) -> &[u8] {
         self.surf.pixels()
     }
@@ -966,6 +1083,16 @@ mod tests {
 
     fn canvas(buf: &mut [u32], w: i32, h: i32) -> Canvas<'_> {
         Canvas::new(buf, w, h)
+    }
+
+    #[test]
+    fn channels_round_like_the_standard_library() {
+        for i in 0..=1024 {
+            let v = i as f32 / 4.0;
+            for v in [v, v.next_down(), v.next_up(), -v] {
+                assert_eq!(round_channel(v), v.round() as u32, "{v}");
+            }
+        }
     }
 
     #[test]
@@ -1075,5 +1202,142 @@ mod bench {
         }
         let per = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
         println!("frame cost: {per:.2} ms");
+    }
+}
+
+#[cfg(test)]
+mod golden {
+    use super::*;
+
+    struct Random(u32);
+
+    impl Random {
+        fn below(&mut self, n: u32) -> u32 {
+            self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
+            (self.0 >> 8) % n
+        }
+
+        /// Whole, half and arbitrary positions.
+        fn place(&mut self, lo: i32, hi: i32) -> f32 {
+            let v = lo as f32 + self.below((hi - lo) as u32) as f32;
+            match self.below(3) {
+                0 => v,
+                1 => v + 0.5,
+                _ => v + self.below(1000) as f32 / 1000.0,
+            }
+        }
+
+        fn rect(&mut self, w: i32, h: i32, size: i32) -> RectF {
+            let (l, t) = (self.place(-20, w), self.place(-20, h));
+            rectf(l, t, l + self.place(0, size), t + self.place(0, size))
+        }
+
+        fn opacity(&mut self) -> f32 {
+            [1.0, 1.0 / 255.0, 0.0, 0.35, 0.7, 0.999][self.below(6) as usize]
+        }
+
+        fn rgb(&mut self) -> [u8; 3] {
+            [self.below(256) as u8, self.below(256) as u8, self.below(256) as u8]
+        }
+
+        fn bitmap(&mut self, w: u32, h: u32) -> Bitmap {
+            let px = (0..w * h).map(|_| {
+                let a = [0, 255, 255, self.below(256)][self.below(4) as usize];
+                scale_px(0xFF00_0000 | self.below(1 << 24), a)
+            });
+            Bitmap { width: w, height: h, px: px.collect() }
+        }
+    }
+
+    /// Checksum of 400 random drawings of one kind on a colorful canvas.
+    fn checksum(kind: u32) -> u64 {
+        let (w, h) = (160, 96);
+        let mut rnd = Random(kind + 1);
+        let mut px = rnd.bitmap(w as u32, h as u32).px;
+        let mut sum = 0xcbf2_9ce4_8422_2325u64;
+        for _ in 0..400 {
+            let mut cv = Canvas::new(&mut px, w, h);
+            if rnd.below(3) == 0 {
+                let clip = rnd.rect(w, h, 120);
+                cv.set_clip(Some(&clip));
+            }
+            let (fw, fh) = (w as f32, h as f32);
+            let m = |m11, m12, m21, m22, m31, m32| Matrix3x2 { m11, m12, m21, m22, m31, m32 };
+            cv.set_transform([
+                Matrix3x2::identity(),
+                m(1.0, 0.0, 0.0, -1.0, 0.0, fh),
+                m(-1.0, 0.0, 0.0, 1.0, fw, 0.0),
+                m(0.0, 1.0, -1.0, 0.0, fw, 0.0),
+                m(0.0, 1.0, 1.0, 0.0, 0.0, 0.0),
+                m(1.0, 0.0, 0.0, 1.0, 3.25, -2.5),
+            ][rnd.below(6) as usize]);
+            let (rgb, a) = (rnd.rgb(), rnd.opacity());
+            match kind {
+                0 => cv.fill_rect(&rnd.rect(w, h, 120), rgb, a),
+                1 => cv.fill_round_rect(&rnd.rect(w, h, 120), rnd.place(0, 30), rgb, a),
+                2 => cv.stroke_round_rect(&rnd.rect(w, h, 120), rnd.place(0, 30), rgb, a),
+                3 | 4 => {
+                    let (bw, bh) = (1 + rnd.below(40), 1 + rnd.below(40));
+                    let b = rnd.bitmap(bw, bh);
+                    let mut dst = rnd.rect(w, h, 120);
+                    if rnd.below(3) == 0 {
+                        dst.right = dst.left + bw as f32;
+                        dst.bottom = dst.top + bh as f32;
+                    }
+                    let (sx, sy) = (rnd.below(bw), rnd.below(bh));
+                    let part = rectf(sx as f32, sy as f32, bw as f32, bh as f32 - rnd.below(bh - sy) as f32);
+                    let ramp = Ramp {
+                        along_y: rnd.below(2) == 0,
+                        from: rnd.place(0, 90),
+                        to: rnd.place(0, 90),
+                        a0: rnd.opacity(),
+                        a1: rnd.opacity(),
+                    };
+                    let src = (rnd.below(2) == 0).then_some(&part);
+                    cv.draw_bitmap_ramp(&b, &dst, a, src, (kind == 4).then_some(ramp));
+                }
+                5 => {
+                    let (mw, mh) = (rnd.below(50) as i32, rnd.below(30) as i32);
+                    let data = (0..mw * mh)
+                        .map(|_| {
+                            let some = rnd.below(256) as u8;
+                            [0, 255, some][rnd.below(3) as usize]
+                        })
+                        .collect();
+                    let (x, y) = (rnd.below(9) as i32 - 4, rnd.below(9) as i32 - 4);
+                    let mask = Mask { x, y, w: mw, h: mh, data };
+                    cv.draw_mask(&mask, rnd.place(-60, w + 20), rnd.place(-40, h + 20), rgb, a);
+                }
+                _ => {
+                    let (r, radius, bend) = (rnd.rect(w, h, 60), rnd.below(25) as usize, rnd.place(-9, 9));
+                    cv.blur_under(&r, radius, |x, y| BlurSample {
+                        coverage: (x - r.left) * 0.1,
+                        offset: if y > 40.0 { (bend, -bend) } else { (0.0, 0.0) },
+                        glint: a,
+                    });
+                }
+            }
+            for &p in &px {
+                sum = (sum ^ p as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        sum
+    }
+
+    /// The checksums come from the plain loops that computed every pixel on its own.
+    /// Faster code must give the same picture, bit by bit.
+    #[test]
+    fn drawing_stays_bit_identical() {
+        let found: Vec<String> = (0..7).map(|kind| format!("{:016x}", checksum(kind))).collect();
+        let expected = [
+            "426772e4f4046652",
+            "6ad61267b2699516",
+            "540c94a529389c23",
+            "03df7634081b0052",
+            "7653db079c4ef837",
+            "bc8f9e4eb6caf247",
+            "6fee9720354c9e22",
+        ];
+        assert_eq!(found, expected, "fill, round, stroke, bitmap, ramp, mask, blur");
     }
 }

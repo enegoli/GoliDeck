@@ -381,6 +381,13 @@ fn release_binary_iat_matches_allowlist() {
         );
     }
 
+    // Without it, Windows loads DLLs such as bcrypt.dll from the folder of the exe.
+    assert!(
+        funcs.contains("SetDefaultDllDirectories"),
+        "{} no longer restricts the DLL search to System32",
+        exe_path.display()
+    );
+
     let allowlist_path = root.join("security/allowed-imports.txt");
     let allowlist_text = fs::read_to_string(&allowlist_path).unwrap_or_else(|e| {
         panic!(

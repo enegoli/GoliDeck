@@ -54,7 +54,6 @@ gdi32.dll!SelectObject
 gdi32.dll!SetBitmapBits
 # Background of the search field in an open folder stack (WM_CTLCOLOREDIT).
 gdi32.dll!SetBkColor
-gdi32.dll!SetBkMode
 gdi32.dll!SetDCBrushColor
 gdi32.dll!SetPixelFormat
 gdi32.dll!SetTextColor
@@ -190,6 +189,8 @@ kernel32.dll!RtlUnwindEx
 kernel32.dll!RtlVirtualUnwind
 kernel32.dll!SearchPathW
 kernel32.dll!SetCurrentDirectoryW
+# Called first in main(): DLLs loaded by name come from System32, never from the exe's folder.
+kernel32.dll!SetDefaultDllDirectories
 kernel32.dll!SetEnvironmentVariableW
 kernel32.dll!SetFileInformationByHandle
 kernel32.dll!SetFilePointerEx
@@ -267,7 +268,6 @@ uiautomationcore.dll!UiaReturnRawElementProvider
 user32.dll!AdjustWindowRectEx
 user32.dll!AllowSetForegroundWindow
 user32.dll!AppendMenuW
-user32.dll!BeginPaint
 user32.dll!CallWindowProcW
 user32.dll!ChangeDisplaySettingsExW
 user32.dll!ClientToScreen
@@ -285,14 +285,10 @@ user32.dll!DestroyIcon
 user32.dll!DestroyMenu
 user32.dll!DestroyWindow
 user32.dll!DispatchMessageW
-user32.dll!DrawIconEx
-user32.dll!DrawTextW
-user32.dll!EndPaint
 user32.dll!EnableMenuItem
 user32.dll!EnumDisplayMonitors
 user32.dll!EnumDisplaySettingsExW
 user32.dll!EnumWindows
-user32.dll!FillRect
 user32.dll!FindWindowW
 user32.dll!FlashWindowEx
 user32.dll!GetActiveWindow
@@ -329,7 +325,6 @@ user32.dll!GetWindowRect
 user32.dll!GetWindowTextLengthW
 user32.dll!GetWindowTextW
 user32.dll!GetWindowThreadProcessId
-user32.dll!InvalidateRect
 user32.dll!InvalidateRgn
 user32.dll!IsIconic
 user32.dll!IsProcessDPIAware

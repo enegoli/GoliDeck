@@ -42,12 +42,16 @@ impl Thumbs {
         if let Some(t) = self.cache.get(&key) {
             return t.clone();
         }
+        let tex = make(self).map(|b| texture(ctx, &key, &b));
+        self.keep(key, tex.clone());
+        tex
+    }
+
+    fn keep(&mut self, key: String, tex: Option<TextureHandle>) {
         if self.cache.len() > 800 {
             self.cache.clear();
         }
-        let tex = make(self).map(|b| texture(ctx, &key, &b));
-        self.cache.insert(key, tex.clone());
-        tex
+        self.cache.insert(key, tex);
     }
 
     /// Picture of a spec ("file.exe", "lib:lucide:house", "image.png", ...).
@@ -127,16 +131,8 @@ impl Thumbs {
         }
         let svg = crate::iconlib::load_svg(id)?;
         let img = crate::vector::render_svg(&svg, px, Some(rgb))?;
-        let mut bgra = img.pixels;
-        for p in bgra.as_chunks_mut::<4>().0 {
-            p.swap(0, 2);
-        }
-        let bmp = Bitmap::from_bgra(img.width, img.height, &bgra);
-        if self.cache.len() > 800 {
-            self.cache.clear();
-        }
-        let tex = texture(ctx, &key, &bmp);
-        self.cache.insert(key, Some(tex.clone()));
+        let tex = texture(ctx, &key, &Bitmap::from_rgba(img.width, img.height, img.pixels));
+        self.keep(key, Some(tex.clone()));
         Some(tex)
     }
 

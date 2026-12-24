@@ -9,8 +9,8 @@ fn main() {
         // say) would otherwise be loaded and run.
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         // Only the settings window uses OpenGL and UI Automation: keep them out of the dock.
-        // The delay-load helper searches the exe folder first, so main() loads them from
-        // System32 before the settings window starts.
+        // The delay-load helper would search the exe folder first: main() rules that out
+        // with SetDefaultDllDirectories.
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:opengl32.dll");
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:uiautomationcore.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");

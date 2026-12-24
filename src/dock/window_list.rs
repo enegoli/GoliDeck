@@ -24,9 +24,8 @@ use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
-    TrackMouseEvent, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_M, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RIGHT, VK_SPACE, VK_UP,
+    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, SetFocus, VK_DELETE, VK_DOWN,
+    VK_ESCAPE, VK_LEFT, VK_M, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES,
@@ -39,7 +38,9 @@ use super::fullscreen::is_cloaked;
 use super::gfx::Bmp;
 use super::glass::{Backdrop, BlurRegion, BlurShape};
 use super::running::{Operation, Window};
-use super::{Dock, WM_APP_WINDOWS_CLOSE, launch, with_dock};
+use super::{
+    Dock, WM_APP_WINDOWS_CLOSE, WM_MOUSELEAVE, launch, lparam_point, track_mouse_leave, with_dock,
+};
 use crate::config::{BlurMode, Config, try_parse_color};
 use crate::i18n::tr;
 use layout::{Hit, Layout, contains, rect};
@@ -53,6 +54,18 @@ pub(super) enum Choice {
     Launch,
 }
 
+impl Choice {
+    /// The row that is chosen, and what happens to its window.
+    fn operation(self) -> Option<(usize, Operation)> {
+        match self {
+            Choice::Activate(i) => Some((i, Operation::Activate)),
+            Choice::Minimize(i) => Some((i, Operation::Minimize)),
+            Choice::Close(i) => Some((i, Operation::Close)),
+            Choice::Launch => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     Item { index: usize, child: Option<usize> },
@@ -64,14 +77,30 @@ pub(super) struct Picker {
     pub hover: bool,
     source: Source,
     popup: Box<Popup>,
+    _only: OnlyOne,
 }
 
 const CLASS: PCWSTR = w!("GoliDeck.WindowList");
 const TIMER: usize = 1;
 const TITLE_MAX: usize = 240;
-const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 static OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Held from the moment a list is being opened until it is gone: calls in between
+/// dispatch messages that could open another one.
+struct OnlyOne;
+
+impl OnlyOne {
+    fn new() -> Option<Self> {
+        (!OPEN.swap(true, Ordering::SeqCst)).then_some(Self)
+    }
+}
+
+impl Drop for OnlyOne {
+    fn drop(&mut self) {
+        OPEN.store(false, Ordering::SeqCst);
+    }
+}
 
 thread_local! {
     static STATE: RefCell<Option<*mut Popup>> = const { RefCell::new(None) };
@@ -223,11 +252,7 @@ impl Popup {
     }
 
     fn choose(&mut self, choice: Choice) {
-        let index = match choice {
-            Choice::Activate(i) | Choice::Minimize(i) | Choice::Close(i) => Some(i),
-            Choice::Launch => None,
-        };
-        if let Some(i) = index {
+        if let Some((i, _)) = choice.operation() {
             if i >= self.rows.len() || self.gone[i] {
                 return;
             }
@@ -427,22 +452,16 @@ fn file_icon(path: &str, large: bool) -> Option<Icon> {
 
 fn with_popup<R>(f: impl FnOnce(&mut Popup) -> R) -> Option<R> {
     STATE.with(|slot| {
-        // DestroyWindow re-enters the wndproc while finish() still holds the popup.
-        let ptr = (*slot.try_borrow().ok()?)?;
-        Some(f(unsafe { &mut *ptr }))
+        // Hiding the window re-enters the wndproc while `f` still holds the popup.
+        // The exclusive borrow lets such a message find no popup, never a second `&mut`.
+        let slot = slot.try_borrow_mut().ok()?;
+        Some(f(unsafe { &mut *(*slot)? }))
     })
-}
-
-fn lparam_xy(lp: LPARAM) -> (i32, i32) {
-    (
-        (lp.0 & 0xFFFF) as i16 as i32,
-        ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
-    )
 }
 
 /// Client coordinates relative to the pane. The window also holds the shadow around it.
 fn point(p: &Popup, lp: LPARAM) -> (i32, i32) {
-    let (x, y) = lparam_xy(lp);
+    let (x, y) = lparam_point(lp);
     (x - p.painter.pad, y - p.painter.pad)
 }
 
@@ -450,7 +469,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         // The shadow is not part of the list: the pointer belongs to what lies under it.
         WM_NCHITTEST => {
-            let (x, y) = lparam_xy(lp);
+            let (x, y) = lparam_point(lp);
             if with_popup(|p| !contains(p.layout.bounds, x, y)).unwrap_or(false) {
                 return LRESULT(HTTRANSPARENT as isize);
             }
@@ -469,7 +488,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             });
             return LRESULT(0);
         }
-        WM_MOUSELEAVE_MSG => {
+        WM_MOUSELEAVE => {
             with_popup(|p| {
                 p.tracking = false;
                 p.hover = None;
@@ -504,9 +523,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MBUTTONUP => {
             with_popup(|p| {
                 let (x, y) = point(p, lp);
-                if let Some(Hit::Choose(
-                    Choice::Activate(i) | Choice::Minimize(i) | Choice::Close(i),
-                )) = p.layout.hit(&p.minimized, p.selected, (x, y))
+                if let Some(Hit::Choose(choice)) =
+                    p.layout.hit(&p.minimized, p.selected, (x, y))
+                    && let Some((i, _)) = choice.operation()
                     && i < p.rows.len()
                     && !p.rows[i].minimized
                 {
@@ -594,15 +613,7 @@ fn on_move(p: &mut Popup, x: i32, y: i32) {
         p.left_at = None;
     }
     if !p.tracking {
-        let mut tme = TRACKMOUSEEVENT {
-            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: TME_LEAVE,
-            hwndTrack: p.hwnd,
-            dwHoverTime: 0,
-        };
-        if unsafe { TrackMouseEvent(&mut tme).is_ok() } {
-            p.tracking = true;
-        }
+        p.tracking = track_mouse_leave(p.hwnd);
     }
 }
 
@@ -721,30 +732,23 @@ impl Picker {
     }
 
     fn close(mut self) -> (Source, Option<Choice>, Vec<Window>) {
-        self.popup.finish(self.popup.choice);
-        let choice = self.popup.choice;
-        let rows = std::mem::take(&mut self.popup.rows);
-        self.release();
-        (self.source, choice, rows)
-    }
-
-    fn release(&mut self) {
+        // From here on, messages of the window find no popup.
         STATE.with(|slot| *slot.borrow_mut() = None);
-        OPEN.store(false, Ordering::SeqCst);
+        self.popup.finish(self.popup.choice);
+        let rows = std::mem::take(&mut self.popup.rows);
+        (self.source, self.popup.choice, rows)
+    }
+}
+
+impl Drop for Picker {
+    fn drop(&mut self) {
+        STATE.with(|slot| *slot.borrow_mut() = None);
         self.popup.thumbs.clear();
         self.popup.icons.clear();
         unsafe {
             if IsWindow(Some(self.popup.hwnd)).as_bool() {
                 let _ = DestroyWindow(self.popup.hwnd);
             }
-        }
-    }
-}
-
-impl Drop for Picker {
-    fn drop(&mut self) {
-        if OPEN.load(Ordering::SeqCst) {
-            self.release();
         }
     }
 }
@@ -770,28 +774,15 @@ fn open(
         can_launch,
         hover,
     } = request;
-    if OPEN.swap(true, Ordering::SeqCst) {
-        return None;
-    }
+    let only = OnlyOne::new()?;
     if (rows.is_empty() && !can_launch) || unsafe { !IsWindow(Some(owner)).as_bool() } {
-        OPEN.store(false, Ordering::SeqCst);
         return None;
     }
     let mut cursor = POINT::default();
-    if unsafe { GetCursorPos(&mut cursor) }.is_err() {
-        OPEN.store(false, Ordering::SeqCst);
-        return None;
-    }
-    let Some((work, dpi)) = work_area(cursor) else {
-        OPEN.store(false, Ordering::SeqCst);
-        return None;
-    };
-    let Some(layout) = Layout::new(cfg, rows.len(), can_launch, cursor, work, dpi) else {
-        OPEN.store(false, Ordering::SeqCst);
-        return None;
-    };
+    unsafe { GetCursorPos(&mut cursor) }.ok()?;
+    let (work, dpi) = work_area(cursor)?;
+    let layout = Layout::new(cfg, rows.len(), can_launch, cursor, work, dpi)?;
     if !ensure_class() {
-        OPEN.store(false, Ordering::SeqCst);
         return None;
     }
     let lightweight = cfg.effects.lightweight;
@@ -801,14 +792,9 @@ fn open(
         opacity: f32::from(cfg.running.list_opacity) / 100.0,
         lightweight,
     };
-    let painter = match Painter::new(&layout, material) {
-        Ok(painter) => painter,
-        Err(e) => {
-            crate::util::log(&format!("window list: {e}"));
-            OPEN.store(false, Ordering::SeqCst);
-            return None;
-        }
-    };
+    let painter = Painter::new(&layout, material)
+        .inspect_err(|e| crate::util::log(&format!("window list: {e}")))
+        .ok()?;
 
     let snapshot = rows.to_vec();
     let selected = snapshot
@@ -836,11 +822,7 @@ fn open(
             None,
         )
     }
-    .ok()
-    .or_else(|| {
-        OPEN.store(false, Ordering::SeqCst);
-        None
-    })?;
+    .ok()?;
 
     let mut popup = Box::new(Popup {
         hwnd,
@@ -887,6 +869,7 @@ fn open(
         hover,
         source,
         popup,
+        _only: only,
     })
 }
 
@@ -927,13 +910,9 @@ impl Dock {
                     Some(child) => self.filtered_windows(self.running.child_windows(index, child)),
                     None => self.filtered_windows(self.running.item_windows(index)),
                 };
-                let can_launch = self.cfg.items.get(index).is_some_and(|item| match child {
-                    Some(child) => item
-                        .children
-                        .get(child)
-                        .is_some_and(super::running::can_launch_item),
-                    None => super::running::can_launch_item(item),
-                });
+                let can_launch = self
+                    .item_or_child(index, child)
+                    .is_some_and(super::running::can_launch_item);
                 (rows, can_launch, Some(index))
             }
             Source::Minimized => (
@@ -974,35 +953,19 @@ impl Dock {
         self.windows_hwnd = HWND::default();
         self.running.shown = None;
         let Some(choice) = choice else { return };
-        match choice {
-            Choice::Activate(i) | Choice::Minimize(i) | Choice::Close(i) => {
+        match choice.operation() {
+            Some((i, op)) => {
                 let Some(row) = rows.get(i) else { return };
-                let op = match choice {
-                    Choice::Activate(_) => Operation::Activate,
-                    Choice::Minimize(_) => Operation::Minimize,
-                    Choice::Close(_) => Operation::Close,
-                    Choice::Launch => return,
-                };
                 if !self.running.operate(row, op) {
                     self.open_windows(source, false);
                 }
             }
-            Choice::Launch => {
-                if let Source::Item { index, child } = source {
-                    let item = match child {
-                        Some(child) => self
-                            .cfg
-                            .items
-                            .get(index)
-                            .and_then(|g| g.children.get(child))
-                            .cloned(),
-                        None => self.cfg.items.get(index).cloned(),
-                    };
-                    if let Some(item) = item
-                        && super::running::can_launch_item(&item)
-                    {
-                        launch::launch(&item, Vec::new());
-                    }
+            None => {
+                if let Source::Item { index, child } = source
+                    && let Some(item) = self.item_or_child(index, child)
+                    && super::running::can_launch_item(item)
+                {
+                    launch::launch(item, Vec::new());
                 }
             }
         }

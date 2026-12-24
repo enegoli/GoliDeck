@@ -26,8 +26,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_MENU,
+    GetCapture, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -44,7 +43,10 @@ pub(crate) use self::search::Field;
 use super::Bmp;
 use super::gfx::{Mask, RectF};
 use super::menu::MenuEdits;
-use super::{Action, DOCK_HWND, Dock, MAX_FOLDER_WATCHES, launch, lparam_point, run_action, with_dock};
+use super::{
+    Action, DOCK_HWND, Dock, MAX_FOLDER_WATCHES, WM_MOUSELEAVE, launch, lparam_point, run_action,
+    track_mouse_leave, with_dock,
+};
 use crate::config::{Item, ItemKind, StackEffect};
 use crate::watch::{DirWatch, WatchKind};
 
@@ -59,7 +61,6 @@ const QUICK: Duration = Duration::from_millis(30);
 const TIP_MS: u32 = 400;
 const TIMER_TIP: usize = 1;
 
-const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 static STACK_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -212,6 +213,8 @@ pub(crate) struct Popup {
     /// Bottom of the panel's header.
     pub(super) line_y: f32,
     pub(super) captions: Vec<Caption>,
+    /// List: date and size of the visible entries.
+    pub(super) columns: Vec<Caption>,
     pub(super) buttons: Vec<Button>,
     /// Fan: shown instead of entries when there are none.
     pub(super) message: Option<Label>,
@@ -400,7 +403,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_dock(|d| d.stack_mouse_move(x, y));
             return LRESULT(0);
         }
-        WM_MOUSELEAVE_MSG => {
+        WM_MOUSELEAVE => {
             with_dock(|d| d.stack_mouse_leave());
             return LRESULT(0);
         }
@@ -587,6 +590,7 @@ impl Dock {
             panel: RectF::default(),
             line_y: 0.0,
             captions: Vec::new(),
+            columns: Vec::new(),
             buttons: Vec::new(),
             message: None,
             message_pill: RectF::default(),
@@ -975,17 +979,7 @@ impl Dock {
             p.needs_redraw = true;
         }
         if !p.tracking {
-            let mut tme = TRACKMOUSEEVENT {
-                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: hwnd,
-                dwHoverTime: 0,
-            };
-            unsafe {
-                if TrackMouseEvent(&mut tme).is_ok() {
-                    p.tracking = true;
-                }
-            }
+            p.tracking = track_mouse_leave(hwnd);
         }
         if moved {
             self.start_stack_tip();

@@ -172,7 +172,7 @@ pub(super) fn first_entries(
 
 /// The registered folder of a stack.
 pub(crate) fn folder_of(stack: &Item) -> PathBuf {
-    PathBuf::from(crate::util::expand_env(stack.target.trim()))
+    PathBuf::from(crate::util::item_target(stack))
 }
 
 /// Contents of the preview on the dock: the saved conditions of the registered folder.

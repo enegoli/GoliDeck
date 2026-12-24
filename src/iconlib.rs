@@ -5,8 +5,9 @@
 //!
 //! An item uses one with the icon spec `lib:<set>:<name>` (e.g. `lib:lucide:house`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -176,18 +177,22 @@ pub fn search(query: &str, prefixes: &[&str], limit: usize) -> Result<Vec<String
     Ok(j.get("icons").map(|v| v.strings()).unwrap_or_default().into_iter().filter(|id| id_parts(id).is_some()).collect())
 }
 
+/// Icon ids that a view can hold on to without copying thousands of them.
+pub type Ids = Arc<[String]>;
+
 /// The icons of a set by category (the last entry holds icons without a category).
 #[derive(Debug, Clone, Default)]
 pub struct Index {
-    pub categories: Vec<(String, Vec<String>)>,
+    pub categories: Vec<(String, Ids)>,
+    /// Every icon once, sorted.
+    pub all: Ids,
 }
 
 impl Index {
-    pub fn all(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.categories.iter().flat_map(|(_, n)| n.iter().cloned()).collect();
-        v.sort();
-        v.dedup();
-        v
+    fn new(categories: Vec<(String, Vec<String>)>) -> Self {
+        let all: BTreeSet<&String> = categories.iter().flat_map(|(_, ids)| ids).collect();
+        let all = all.into_iter().cloned().collect();
+        Index { categories: categories.into_iter().map(|(name, ids)| (name, ids.into())).collect(), all }
     }
 }
 
@@ -236,7 +241,7 @@ pub fn index(prefix: &str) -> Result<Index, String> {
     for (_, names) in &mut categories {
         *names = names.iter().map(|n| format!("{prefix}:{n}")).filter(|id| id_parts(id).is_some()).collect();
     }
-    Ok(Index { categories })
+    Ok(Index::new(categories))
 }
 
 /// Favorites and recently used icons of the icon picker (`iconlib.toml`).
@@ -280,6 +285,17 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_lists_every_icon_once() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let index = Index::new(vec![
+            ("B".into(), names(&["x:b", "x:a"])),
+            ("A".into(), names(&["x:c", "x:b"])),
+        ]);
+        assert_eq!(index.all[..], names(&["x:a", "x:b", "x:c"]));
+        assert_eq!(index.categories[0].1[..], names(&["x:b", "x:a"]));
+    }
 
     #[test]
     fn ids() {

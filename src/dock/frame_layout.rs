@@ -25,6 +25,16 @@ pub(crate) enum ScrollDir {
     Next,
 }
 
+impl ScrollDir {
+    /// The sign of a movement in this direction.
+    pub(crate) fn sign(self) -> f32 {
+        match self {
+            ScrollDir::Prev => -1.0,
+            ScrollDir::Next => 1.0,
+        }
+    }
+}
+
 pub(crate) struct ScrollHold {
     pub(crate) dir: ScrollDir,
     pub(crate) started: Instant,
@@ -73,6 +83,14 @@ impl FrameLayout {
         self.scroll_range
             .map(|(a, b)| si >= a && si < b)
             .unwrap_or(false)
+    }
+
+    /// Whether there are more items in that direction.
+    pub fn can_scroll(&self, dir: ScrollDir) -> bool {
+        match dir {
+            ScrollDir::Prev => self.more.0,
+            ScrollDir::Next => self.more.1,
+        }
     }
 
     /// Which scroll button (if any) contains `pos`.

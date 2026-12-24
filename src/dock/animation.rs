@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, HWND_NOTOPMOST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
@@ -135,34 +134,21 @@ impl Dock {
         // Hold-to-scroll on the scroll buttons.
         if let Some(hold) = &mut self.scroll_hold {
             let dir = hold.dir;
-            let can = match dir {
-                ScrollDir::Prev => self.layout.more.0,
-                ScrollDir::Next => self.layout.more.1,
-            };
-            if !can {
+            if !self.layout.can_scroll(dir) {
                 self.scroll_hold = None;
                 self.needs_redraw = true;
             } else if now.duration_since(hold.started) >= Duration::from_millis(320)
                 && now.duration_since(hold.last_step) >= Duration::from_millis(110)
             {
                 hold.last_step = now;
-                let step = self.geom.size + self.geom.spacing;
-                let delta = match dir {
-                    ScrollDir::Prev => -step,
-                    ScrollDir::Next => step,
-                };
-                self.scroll_by(delta);
+                self.scroll_by((self.geom.size + self.geom.spacing) * dir.sign());
             }
         }
         // Translate both positions, preserving any unfinished wheel movement.
         let edge = self.edge_scroll_motion();
         if let Some((dir, speed)) = edge {
             let elapsed = if starting || self.last_edge_scroll != Some(dir) { first_dt } else { dt };
-            let distance = (self.geom.size + self.geom.spacing) * speed * elapsed;
-            let delta = match dir {
-                ScrollDir::Prev => -distance,
-                ScrollDir::Next => distance,
-            };
+            let delta = (self.geom.size + self.geom.spacing) * speed * elapsed * dir.sign();
             self.scroll = (self.scroll + delta).clamp(0.0, max);
             self.scroll_target = (self.scroll_target + delta).clamp(0.0, max);
             self.needs_redraw = true;
@@ -230,12 +216,13 @@ impl Dock {
         let Some(mon) = &self.monitor else {
             return false;
         };
-        if monitors::from_point(p.x, p.y) != mon.handle {
+        // Asked for on every poll, so begin with what is cheap and usually false.
+        let (along, cross) = self.to_axes(p.x, p.y);
+        if !(-3.0..=2.5).contains(&cross) || monitors::from_point(p.x, p.y) != mon.handle {
             return false;
         }
-        let (along, cross) = self.to_axes(p.x, p.y);
         let (a0, a1) = self.rest_extent();
-        (-3.0..=2.5).contains(&cross) && along >= a0 && along <= a1
+        (a0..=a1).contains(&along)
     }
 
     fn suppressed(&self) -> bool {
@@ -310,7 +297,6 @@ impl Dock {
         }
         if was_hovering != self.hovering {
             self.needs_redraw = true;
-            self.label_cache.retain(|_, _| true);
         }
 
         // Auto-hide / show.
@@ -381,17 +367,7 @@ impl Dock {
         self.set_window_visible(show);
 
         if self.hovering && !self.tracking_leave && !self.offscreen {
-            let mut tme = TRACKMOUSEEVENT {
-                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: self.hwnd,
-                dwHoverTime: 0,
-            };
-            unsafe {
-                if TrackMouseEvent(&mut tme).is_ok() {
-                    self.tracking_leave = true;
-                }
-            }
+            self.tracking_leave = super::track_mouse_leave(self.hwnd);
         }
     }
 

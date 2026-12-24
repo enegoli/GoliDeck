@@ -436,7 +436,15 @@ mod tests {
         }
         record_day(&path, "items = []\n# same day", 4).unwrap();
         finish(&path).unwrap();
-        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 4);
+        let mut names: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["daily.0", "daily.1", "daily.2", "previous"].map(|n| format!("config.toml.{n}"))
+        );
         fs::write(
             path.with_added_extension("previous"),
             b"# GoliDeck history v1 4 99\nitems = []",

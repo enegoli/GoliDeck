@@ -272,11 +272,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/summarize-soak.ps1 -
 
 必須テストの削除・除外も失敗になります。`-Deep` は一時データでの移行、専用テスト子プロセスの強制終了と復旧、測定 CSV の検証も含みます。`-RenderSmoke` は一時ポータブル環境で、画面の4辺それぞれについて静止時とホバー時のラベル描画を比較します。引数なしでは描画を省き、リリースビルドと PE 検査まで行います。`cargo-audit` は導入済みの場合のみ `-Quick` 以外で実行します。
 
-[Windows CI](.github/workflows/quality.yml) はプルリクエストと `main` への push 時に `-Deep` を実行します。`-RenderSmoke` の全工程に加え、COM 初期化と解放、フォルダ監視の再登録、WIC、ウィンドウメッセージ、WinHTTP の送信前設定、文字コード変換を実際の Windows API で検証します。既存の配布物には触れず、一時フォルダに ZIP を作り、同梱ファイル・空の `portable`・ライセンス表記・検証済み EXE との SHA-256 一致を確認します。公開用 ZIP 自体の確認には `scripts/verify-portable.ps1 -Zip <ZIP> -Exe <検証済みEXE>` を使います。
+[Windows CI](.github/workflows/quality.yml) はプルリクエストと `main` への push 時に `-Deep` を実行します。`-RenderSmoke` の全工程に加え、COM 初期化と解放、フォルダ監視の再登録、WIC、共有上のアイコンの拒否、ショートカットの解析、ドロップ先の確認、ウィンドウメッセージ、WinHTTP の送信前設定、文字コード変換を実際の Windows API で検証します。既存の配布物には触れず、一時フォルダに ZIP を作り、同梱ファイル・空の `portable`・ライセンス表記・検証済み EXE との SHA-256 一致を確認します。公開用 ZIP 自体の確認には `scripts/verify-portable.ps1 -Zip <ZIP> -Exe <検証済みEXE>` を使います。
 
 設定画面の反復試験は CI とは別です。隔離したデバッグ版の設定画面でリサイズとスクロールを繰り返し、画面幅・設定ファイル・終了状態を確認します。準備後から終了前までにプライベートメモリが 128 MiB またはハンドル数が 128 を超えて増加した場合も失敗とします。これは大きな増加を見つける目安であり、常駐ドックの長期試験ではありません。開発時の独立レビューと実機確認の手順は [GoliDeck 用スキル](.cursor/skills/golideck-quality/SKILL.md) を参照してください。
 
-C ランタイムは静的にリンクし、exe が読み込む DLL は `System32` からだけ探すようにしています（`build.rs`、`.cargo\config.toml`）。exe と同じフォルダに同名の DLL が置かれても読み込みません。また、`scripts\security-harness.ps1` により `GoliDeck.exe` のインポートテーブル（PE IAT）が `security\allowed-imports.txt` の許可リストと一致することを検証できます。
+C ランタイムは静的にリンクし、exe が読み込む DLL は `System32` からだけ探すようにしています（`build.rs`、`.cargo\config.toml`）。exe と同じフォルダに同名の DLL が置かれても読み込みません。起動後に Windows が名前だけで読み込む DLL にも、`main` の最初で同じ制限をかけます（`SetDefaultDllDirectories`）。シェル拡張は自分の隣にある DLL を引き続き使えますが、`PATH` でしか見つからない DLL は使えません。また、`scripts\security-harness.ps1` により `GoliDeck.exe` のインポートテーブル（PE IAT）が `security\allowed-imports.txt` の許可リストと一致することを検証できます。
 
 アイコンの元絵は `assets\golideck.svg`（40 px 以上）と `assets\golideck-small.svg`（32 px 以下用の簡略版）です。描き直したら `assets\make-icon.ps1` で `golideck.ico` を作り直してください（Microsoft Edge で SVG を描画します）。ビルド時に `build.rs` が exe へ埋め込みます。
 

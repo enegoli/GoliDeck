@@ -350,6 +350,7 @@ impl Dock {
         p.cells.clear();
         p.buttons.clear();
         p.captions.clear();
+        p.columns.clear();
         p.tiles = Tiles::default();
         (p.panel, p.message_pill) = (RectF::default(), RectF::default());
         (p.message, p.field, p.tip) = (None, None, None);
@@ -919,10 +920,11 @@ impl Dock {
                 });
             }
         }
+        p.columns = if list { self.list_columns(p) } else { Vec::new() };
     }
 
     /// Date and size of the visible entries of a list.
-    pub(super) fn stack_columns(&self, p: &Popup) -> Vec<Caption> {
+    fn list_columns(&self, p: &Popup) -> Vec<Caption> {
         let mut out = Vec::new();
         let (date_w, size_w) = p.tiles.columns;
         let pad = (6.0 * self.geom.scale).round();

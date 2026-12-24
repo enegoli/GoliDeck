@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
-    BHID_SFUIObject, GIL_FORSHELL, GIL_NOTFILENAME, IExtractIconW, IShellItem, IShellItemImageFactory,
+    BHID_SFUIObject, GIL_FORSHELL, GIL_NOTFILENAME, GIL_PERCLASS, IExtractIconW, IShellItem, IShellItemImageFactory,
     SHCreateItemFromParsingName, SHDefExtractIconW, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
@@ -40,6 +40,47 @@ fn err(msg: &str) -> windows::core::Error {
 
 pub struct ImageLoader {
     pub wic: IWICImagingFactory,
+}
+
+/// Frames looked at to find the largest picture in a file.
+const MAX_FRAMES: u32 = 256;
+
+/// Where the shell finds the icon of an object.
+struct IconPlace {
+    handler: IExtractIconW,
+    file: String,
+    index: i32,
+    flags: u32,
+}
+
+impl IconPlace {
+    fn of(parsing_name: &str) -> Option<Self> {
+        unsafe {
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(parsing_name), None).ok()?;
+            let handler: IExtractIconW = item.BindToHandler(None, &BHID_SFUIObject).ok()?;
+            let mut buf = [0u16; 1024];
+            let (mut index, mut flags) = (0i32, 0u32);
+            handler.GetIconLocation(GIL_FORSHELL, &mut buf, &mut index, &mut flags).ok()?;
+            Some(Self { handler, file: crate::util::from_wide(&buf), index, flags })
+        }
+    }
+
+    /// The object itself asks for an icon on another computer. An icon that belongs to
+    /// the file type was set up on this one and may be anywhere.
+    fn remote(&self) -> bool {
+        self.flags & GIL_PERCLASS == 0 && remote_icon(&crate::util::expand_env(&self.file))
+    }
+}
+
+/// `.url` files name their icon as a `file:` address.
+fn remote_icon(file: &str) -> bool {
+    match file.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file://") => match file[7..].strip_prefix('/') {
+            Some(path) => path.starts_with(['/', '\\']) || crate::shortcuts::remote_path(path),
+            None => true,
+        },
+        _ => crate::shortcuts::remote_path(file),
+    }
 }
 
 pub use golideck_core::vector::Rgba;
@@ -238,7 +279,7 @@ impl ImageLoader {
 
     fn decode_best(&self, dec: &windows::Win32::Graphics::Imaging::IWICBitmapDecoder) -> Result<IWICBitmapSource> {
         unsafe {
-            let n = dec.GetFrameCount()?.max(1);
+            let n = dec.GetFrameCount()?.clamp(1, MAX_FRAMES);
             // ICO files contain several sizes: take the largest.
             let mut best = dec.GetFrame(0)?;
             if n > 1 {
@@ -278,7 +319,7 @@ impl ImageLoader {
             let size = px.clamp(16, 256);
             let hr = SHDefExtractIconW(&HSTRING::from(path), index, 0, Some(&mut hicon), None, size | (16 << 16));
             if hr != S_OK || hicon.is_invalid() {
-                return Err(windows::core::Error::new(windows::core::HRESULT(-2147467259), "icon not found"));
+                return Err(err("icon not found"));
             }
             let bmp = self.wic.CreateBitmapFromHICON(hicon);
             let _ = DestroyIcon(hicon);
@@ -308,13 +349,19 @@ impl ImageLoader {
                     return Ok(src);
                 }
             }
+        // An icon on a share would hand that computer this user's sign-in. Windows refuses
+        // most of them by default, but not in every version.
+        let place = if crate::resolve::is_apps_folder(parsing_name) { None } else { IconPlace::of(parsing_name) };
+        if place.as_ref().is_some_and(IconPlace::remote) {
+            return Err(err("remote shell icon"));
+        }
         // Large icons are extracted from where they live: the shell's image factory
         // would put every icon larger than 48 px into the per-process "jumbo" image
         // list (256 x 256 each), which is never freed. Apps of the Applications folder
         // (Store / MSIX apps) have no icon file: their pictures come from the package,
         // and only the image factory gives them at full size.
-        if px > 48 && !crate::resolve::is_apps_folder(parsing_name)
-            && let Some(src) = self.load_shell_direct(parsing_name) {
+        if px > 48
+            && let Some(src) = place.and_then(|p| self.load_shell_direct(&p)) {
                 return Ok(src);
             }
         unsafe {
@@ -332,20 +379,15 @@ impl ImageLoader {
     }
 
     /// The 256 px icon of a shell object, through its icon handler (`IExtractIcon`).
-    fn load_shell_direct(&self, parsing_name: &str) -> Option<IWICBitmapSource> {
+    fn load_shell_direct(&self, place: &IconPlace) -> Option<IWICBitmapSource> {
+        if place.flags & GIL_NOTFILENAME == 0 && !place.file.is_empty() {
+            return self.load_resource_icon(&crate::util::expand_env(&place.file), place.index, 256).ok();
+        }
         unsafe {
-            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(parsing_name), None).ok()?;
-            let ext: IExtractIconW = item.BindToHandler(None, &BHID_SFUIObject).ok()?;
-            let mut buf = [0u16; 1024];
-            let (mut index, mut flags) = (0i32, 0u32);
-            ext.GetIconLocation(GIL_FORSHELL, &mut buf, &mut index, &mut flags).ok()?;
-            let file = crate::util::from_wide(&buf);
-            if flags & GIL_NOTFILENAME == 0 && !file.is_empty() {
-                return self.load_resource_icon(&crate::util::expand_env(&file), index, 256).ok();
-            }
             // The handler makes the icon itself.
             let mut hicon = HICON::default();
-            ext.Extract(&HSTRING::from(file), index as u32, Some(&mut hicon), None, 256 | (16 << 16)).ok()?;
+            let file = HSTRING::from(&place.file);
+            place.handler.Extract(&file, place.index as u32, Some(&mut hicon), None, 256 | (16 << 16)).ok()?;
             if hicon.is_invalid() {
                 return None;
             }
@@ -475,6 +517,29 @@ impl ImageLoader {
     }
 }
 
+#[cfg(test)]
+mod location_tests {
+    use super::remote_icon;
+
+    #[test]
+    fn recognizes_icons_on_other_computers() {
+        for file in [
+            r"\\server\share\a.ico",
+            r"\\?\UNC\server\share\a.ico",
+            "//server/share/a.ico",
+            "file://server/share/a.ico",
+            "FILE://server/share/a.ico",
+            "file:////server/share/a.ico",
+            r"file:///\server\share\a.ico",
+        ] {
+            assert!(remote_icon(file), "{file}");
+        }
+        for file in ["", "%1", "あ", "shell32.dll", "https://example.com/a.ico"] {
+            assert!(!remote_icon(file), "{file}");
+        }
+    }
+}
+
 #[cfg(all(test, feature = "live-os-tests"))]
 mod tests {
     use super::*;
@@ -509,6 +574,33 @@ mod tests {
             }
         }
         unsafe { CoUninitialize() };
+    }
+
+    /// Reads only where the icon is said to be. Nothing connects to the share.
+    #[test]
+    #[ignore = "reads temporary Windows Shell links without opening them"]
+    fn an_icon_on_a_share_is_never_requested() {
+        let dir = std::env::temp_dir().join(format!("golideck-remote-icon-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let link = |name: &str, icon: &str| {
+            let path = dir.join(name);
+            let text = format!("[InternetShortcut]\r\nURL=steam://run/1\r\nIconFile={icon}\r\nIconIndex=0\r\n");
+            std::fs::write(&path, text).unwrap();
+            path.to_string_lossy().to_string()
+        };
+        let remote = link("remote.url", r"\\127.0.0.1\golideck-missing$\a.ico");
+        let local = link("local.url", &crate::util::expand_env(r"%SystemRoot%\System32\shell32.dll"));
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+        {
+            let loader = ImageLoader::new().expect("WIC factory");
+            for px in [32, 96] {
+                let error = loader.load_shell(&remote, px).unwrap_err();
+                assert_eq!(error.message(), "remote shell icon", "{px} px");
+                assert!(loader.load_shell(&local, px).is_ok(), "{px} px");
+            }
+        }
+        unsafe { CoUninitialize() };
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

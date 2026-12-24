@@ -38,6 +38,8 @@ const CMD_ADD_WEB: u32 = 18;
 const CMD_ADD_COMMAND: u32 = 19;
 const CMD_EDGE_BASE: u32 = 20;
 const CMD_MON_BASE: u32 = 30;
+/// Monitors offered in the menu. Their ids must stay below CMD_AUTOHIDE.
+const MAX_MONITORS: usize = 16;
 const CMD_AUTOHIDE: u32 = 60;
 const CMD_LOCK: u32 = 61;
 const CMD_FULLSCREEN_BASE: u32 = 62;
@@ -298,7 +300,7 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
             let cur = with_dock(|d| d.home_monitor(&req.monitors).map(|m| m.name))
                 .flatten()
                 .unwrap_or_default();
-            for (k, m) in req.monitors.iter().enumerate() {
+            for (k, m) in req.monitors.iter().enumerate().take(MAX_MONITORS) {
                 add(
                     sub,
                     CMD_MON_BASE + k as u32,
@@ -472,7 +474,7 @@ impl Dock {
             }
             CMD_ITEM_OPEN_FOLDER => {
                 if let Some(item) = req.item.and_then(|i| self.cfg.items.get(i)) {
-                    launch::open_path(&crate::util::expand_env(item.target.trim()));
+                    launch::open_path(&crate::util::item_target(item));
                 }
                 None
             }
@@ -521,7 +523,7 @@ impl Dock {
                 self.modify_config(|cfg| cfg.position.edge = e);
                 None
             }
-            c if (CMD_MON_BASE..CMD_MON_BASE + 16).contains(&c) => {
+            c if (CMD_MON_BASE..CMD_MON_BASE + MAX_MONITORS as u32).contains(&c) => {
                 let k = (c - CMD_MON_BASE) as usize;
                 if let Some(m) = req.monitors.get(k) {
                     let name = m.name.clone();

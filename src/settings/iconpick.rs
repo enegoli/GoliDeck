@@ -14,7 +14,7 @@ use super::SettingsApp;
 use super::ui::{glyph, has_icons, icon_button};
 use crate::config::parse_color;
 use crate::i18n::tr;
-use crate::iconlib::{self, COLLECTIONS, Index, Prefs};
+use crate::iconlib::{self, COLLECTIONS, Ids, Index, Prefs};
 
 /// Which item gets the chosen icon.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,7 +56,7 @@ pub struct Picker {
     typed_at: Option<Instant>,
     searched: String,
     search_gen: u64,
-    results: Vec<String>,
+    results: Ids,
     searching: bool,
     error: Option<String>,
     indexes: HashMap<&'static str, Index>,
@@ -107,7 +107,7 @@ impl Picker {
             typed_at: None,
             searched: String::new(),
             search_gen: 0,
-            results: Vec::new(),
+            results: Ids::default(),
             searching: false,
             error: None,
             indexes: HashMap::new(),
@@ -190,7 +190,7 @@ impl Picker {
                         self.searching = false;
                         match r {
                             Ok(ids) => {
-                                self.results = ids;
+                                self.results = ids.into();
                                 self.error = None;
                             }
                             Err(e) => {
@@ -254,7 +254,7 @@ impl Picker {
             _ => {
                 self.searched = q.clone();
                 self.search_gen += 1;
-                self.results.clear();
+                self.results = Ids::default();
                 self.clear_queue();
                 if q.is_empty() {
                     self.searching = false;
@@ -287,19 +287,151 @@ impl Picker {
         }
     }
 
-    /// The icons to show now.
-    fn shown(&self) -> Vec<String> {
+    /// Switches to one icon set (None: all of them).
+    fn choose_set(&mut self, set: Option<&'static str>) {
+        self.set = set;
+        self.category = None;
+        self.searched.clear();
+        self.results = Ids::default();
+        self.typed_at = None;
+        self.error = None;
+        self.clear_queue();
+        self.failed_fetch.clear();
+    }
+
+    /// Search field and icon sets.
+    fn library_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let icons = has_icons(ui.ctx());
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text(tr(
+                        "Search keywords (e.g. home, folder, music)",
+                        "キーワード（英語、または「設定」「フォルダ」などの日本語）",
+                    ))
+                    .desired_width(super::ui::fit(ui, 460.0, 72.0))
+                    .margin(egui::Margin { left: if icons { 30 } else { 10 }, right: 10, top: 5, bottom: 5 }),
+            );
+            if self.focus_search {
+                r.request_focus();
+                self.focus_search = false;
+            }
+            if icons {
+                let at = egui::pos2(r.rect.left() + 16.0, r.rect.center().y);
+                ui.painter().text(at, egui::Align2::CENTER_CENTER, glyph::SEARCH, egui::FontId::new(13.0, egui::FontFamily::Name("icons".into())), ui.visuals().weak_text_color());
+            }
+            if r.changed() {
+                self.typed_at = Some(Instant::now());
+            }
+            if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.typed_at = None;
+                self.searched.clear();
+            }
+            if !self.query.is_empty()
+                && ui
+                    .small_button("×")
+                    .on_hover_text(tr("Clear search", "検索をクリア"))
+                    .clicked()
+            {
+                self.query.clear();
+                self.typed_at = None;
+                self.searched.clear();
+                self.results = Ids::default();
+                self.searching = false;
+                self.clear_queue();
+            }
+            if self.searching {
+                ui.spinner();
+            }
+        });
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if ui.add(egui::Button::selectable(self.set.is_none(), tr("All", "すべて"))).clicked() {
+                self.choose_set(None);
+                if self.query.trim().is_empty() {
+                    self.focus_search = true;
+                }
+            }
+            for c in &COLLECTIONS {
+                let label = if c.brands { tr("Brands", "ブランド") } else { c.name };
+                if ui
+                    .add(egui::Button::selectable(self.set == Some(c.prefix), label))
+                    .on_hover_text(c.display_name())
+                    .clicked()
+                {
+                    self.choose_set(Some(c.prefix));
+                }
+            }
+        });
+    }
+
+    /// Categories of the set, with the number of icons in each.
+    fn category_column(&mut self, ui: &mut egui::Ui, cats: Vec<(String, usize)>, size: Vec2) {
+        ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(size);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            egui::ScrollArea::vertical().id_salt(("cats", self.set)).max_height(size.y).auto_shrink([false, false]).show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                let all = egui::Button::selectable(self.category.is_none(), (tr("All", "すべて"), egui::Atom::grow()));
+                if ui.add_sized([size.x - 14.0, 28.0], all).clicked() {
+                    self.category = None;
+                    self.clear_queue();
+                }
+                for (name, n) in cats {
+                    let sel = self.category.as_deref() == Some(name.as_str());
+                    let label = if crate::i18n::is_ja() {
+                        format!("{name}（{n}）")
+                    } else {
+                        format!("{name} ({n})")
+                    };
+                    let b = egui::Button::selectable(sel, (label.clone(), egui::Atom::grow()));
+                    if ui.add_sized([size.x - 14.0, 28.0], b).on_hover_text(label).clicked() {
+                        self.category = Some(name);
+                        self.clear_queue();
+                    }
+                }
+            });
+        });
+    }
+
+    /// Why there are no icons to show.
+    fn empty_text(&self) -> &'static str {
         match self.view {
-            View::Recent => self.prefs.recent.clone(),
-            View::Favorites => self.prefs.favorites.clone(),
+            View::Recent => tr("No recent icons yet.", "まだありません。"),
+            View::Favorites => tr(
+                "No favorites yet. Select an icon and click the star to add one.",
+                "お気に入りはまだありません。アイコンを選んで ☆ を押すと追加されます。",
+            ),
+            View::Library if self.searching => tr("Searching...", "検索しています..."),
+            View::Library if !self.query.trim().is_empty() => tr("No matching icons found.", "見つかりませんでした。"),
+            View::Library if self.set.map(|s| self.loading.contains(s)).unwrap_or(false) => {
+                tr("Loading icon list...", "一覧を読み込んでいます...")
+            }
+            View::Library if self.set.map(|s| self.failed_indexes.contains(s)).unwrap_or(false) => tr(
+                "Could not load the icon list. Click \"Retry\".",
+                "一覧を読み込めませんでした。「再試行」を押してください。",
+            ),
+            View::Library => tr(
+                "Search by keyword or choose an icon set.",
+                "キーワードで検索するか、アイコンセットを選んでください。",
+            ),
+        }
+    }
+
+    /// The icons to show now.
+    fn shown(&self) -> Ids {
+        match self.view {
+            View::Recent => self.prefs.recent.as_slice().into(),
+            View::Favorites => self.prefs.favorites.as_slice().into(),
             View::Library => {
                 if !self.query.trim().is_empty() {
                     return self.results.clone();
                 }
-                let Some(ix) = self.set.and_then(|p| self.indexes.get(p)) else { return Vec::new() };
+                let Some(ix) = self.set.and_then(|p| self.indexes.get(p)) else { return Ids::default() };
                 match &self.category {
                     Some(c) => ix.categories.iter().find(|(n, _)| n == c).map(|(_, v)| v.clone()).unwrap_or_default(),
-                    None => ix.all(),
+                    None => ix.all.clone(),
                 }
             }
         }
@@ -334,6 +466,179 @@ impl SettingsApp {
         if c.trim().is_empty() { [255, 255, 255] } else { parse_color(c) }
     }
 
+    /// Gives the target a downloaded icon.
+    fn apply_icon(&mut self, p: &mut Picker, id: &str) {
+        p.prefs.use_icon(id);
+        p.prefs.save();
+        self.thumbs.forget(&format!("lib:{id}"));
+        self.set_icon_target(p.target, format!("lib:{id}"));
+    }
+
+    /// The icons as a grid. Returns a double-clicked one.
+    fn icon_grid(&mut self, ui: &mut egui::Ui, p: &mut Picker, ids: &[String], size: Vec2) -> Option<String> {
+        let ctx = &ui.ctx().clone();
+        let dark = ctx.theme() == egui::Theme::Dark;
+        let grid_rgb = if dark { [225, 228, 235] } else { [45, 48, 56] };
+        let mut chosen = None;
+        ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(size);
+            if ids.is_empty() {
+                ui.add_space(24.0);
+                ui.label(RichText::new(p.empty_text()).weak());
+                return;
+            }
+            // Reserve space for the vertical scrollbar so it never overlaps the rightmost column.
+            let cols = (((size.x - 16.0).max(CELL) / CELL).floor() as usize).max(1);
+            let rows = ids.len().div_ceil(cols);
+            let grid_salt = ("grid", p.view, p.set, p.category.clone(), p.searched.clone());
+            egui::ScrollArea::vertical().id_salt(grid_salt).max_height(size.y).auto_shrink([false, false]).show_rows(ui, CELL, rows, |ui, range| {
+                for r in range {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for id in ids.iter().skip(r * cols).take(cols) {
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(CELL), Sense::click());
+                            let sel = p.selected.as_deref() == Some(id.as_str());
+                            let cell = rect.shrink(3.0);
+                            if sel {
+                                ui.painter().rect_filled(cell, 12.0, super::ui::ACCENT.gamma_multiply(if dark { 0.45 } else { 0.18 }));
+                                ui.painter().rect_stroke(cell, 12.0, egui::Stroke::new(1.0, super::ui::ACCENT.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+                            } else if resp.hovered() {
+                                ui.painter().rect_filled(cell, 12.0, if dark { Color32::from_white_alpha(20) } else { Color32::from_white_alpha(200) });
+                            }
+                            match self.thumbs.library(ctx, id, ICON_PX, grid_rgb) {
+                                Some(t) => {
+                                    let r = egui::Rect::from_center_size(rect.center(), Vec2::splat(ICON_PX as f32 * 0.85));
+                                    ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                                }
+                                None => {
+                                    p.enqueue(id);
+                                    if p.missing.contains(id) {
+                                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(14.0), ui.visuals().weak_text_color());
+                                    } else {
+                                        ui.painter().circle_filled(rect.center(), 3.0, ui.visuals().weak_text_color());
+                                    }
+                                }
+                            }
+                            let name = iconlib::id_parts(id).map(|(_, n)| n.to_string()).unwrap_or_default();
+                            let resp = resp.on_hover_text(name);
+                            if resp.clicked() {
+                                p.selected = Some(id.clone());
+                                if !iconlib::is_cached(id) {
+                                    p.enqueue_urgent(id);
+                                }
+                            }
+                            if resp.double_clicked() {
+                                chosen = Some(id.clone());
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        chosen
+    }
+
+    /// The selected icon in the color it gets on the item. Returns it if it is to be used.
+    fn icon_preview(&mut self, ui: &mut egui::Ui, p: &mut Picker, size: Vec2) -> Option<String> {
+        let ctx = &ui.ctx().clone();
+        let item_rgb = self.target_color(p.target);
+        let mut chosen = None;
+        ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Center), |ui| {
+            ui.set_min_size(size);
+            egui::ScrollArea::vertical().id_salt("preview").max_height(size.y).auto_shrink([false, false]).show(ui, |ui| {
+                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    let Some(id) = p.selected.clone() else {
+                        ui.add_space(24.0);
+                        ui.label(
+                            RichText::new(tr(
+                                "Select an icon to preview it here.",
+                                "アイコンを選ぶと、ここに大きく表示されます。",
+                            ))
+                            .weak(),
+                        );
+                        return;
+                    };
+                    ui.add_space(4.0);
+                    let box_sz = if size.y < 280.0 { 88.0 } else { 120.0 };
+                    let pic_sz = box_sz * (80.0 / 120.0);
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(box_sz), Sense::hover());
+                    // As on the dock: a dark plate behind the icon in its color.
+                    let corner = box_sz * 0.2;
+                    ui.painter().rect_filled(rect, corner, Color32::from_rgb(58, 62, 74));
+                    ui.painter().rect_stroke(rect, corner, egui::Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
+                    match self.thumbs.library(ctx, &id, 96, item_rgb) {
+                        Some(t) => {
+                            let r = egui::Rect::from_center_size(rect.center(), Vec2::splat(pic_sz));
+                            ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                        None => {
+                            p.enqueue_urgent(&id);
+                            if p.missing.contains(&id) {
+                                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(28.0), Color32::from_white_alpha(160));
+                            } else {
+                                ui.put(rect, egui::Spinner::new());
+                            }
+                        }
+                    }
+                    if let Some((prefix, name)) = iconlib::id_parts(&id) {
+                        ui.add(egui::Label::new(RichText::new(name).strong()).wrap());
+                        if let Some(c) = iconlib::collection_info(prefix) {
+                            let credit = if crate::i18n::is_ja() {
+                                format!("{}（{}）", c.display_name(), c.license)
+                            } else {
+                                format!("{} ({})", c.display_name(), c.license)
+                            };
+                            ui.label(RichText::new(credit).small());
+                            if c.brands {
+                                ui.label(
+                                    RichText::new(tr(
+                                        "Logos are trademarks of their owners.",
+                                        "ロゴは各社の商標です。",
+                                    ))
+                                    .small()
+                                    .weak(),
+                                );
+                            }
+                        }
+                    }
+                    let fav = p.prefs.is_favorite(&id);
+                    let star = if fav { glyph::STAR_FILL } else { glyph::STAR };
+                    let label = if fav {
+                        tr("Remove Favorite", "お気に入りから外す")
+                    } else {
+                        tr("Add to Favorites", "お気に入りに追加")
+                    };
+                    if icon_button(ui, star, label).clicked() {
+                        p.prefs.toggle_favorite(&id);
+                        p.prefs.save();
+                    }
+                    let applying = p.pending_apply.as_deref() == Some(id.as_str());
+                    if applying {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(tr("Loading...", "読み込み中...")).small());
+                        });
+                    } else if super::ui::primary_button(ui, tr("Use This Icon", "このアイコンを使う")).clicked() {
+                        chosen = Some(id.clone());
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr(
+                                "Change the color under the item's Appearance -> Color (defaults to white).",
+                                "色はアイテムの「見た目」の「色」で変えられます（未設定は白）。",
+                            ))
+                            .small()
+                            .weak(),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+        });
+        chosen
+    }
+
     pub(super) fn icon_picker_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut p) = self.icon_picker.take() else { return };
         p.poll();
@@ -347,10 +652,7 @@ impl SettingsApp {
         // Complete a deferred apply as soon as the SVG is in the cache.
         if let Some(id) = p.pending_apply.clone() {
             if iconlib::is_cached(&id) {
-                p.prefs.use_icon(&id);
-                p.prefs.save();
-                self.thumbs.forget(&format!("lib:{id}"));
-                self.set_icon_target(p.target, format!("lib:{id}"));
+                self.apply_icon(&mut p, &id);
                 return;
             } else if p.missing.contains(&id) {
                 p.pending_apply = None;
@@ -364,9 +666,6 @@ impl SettingsApp {
             }
         }
 
-        let dark = ctx.theme() == egui::Theme::Dark;
-        let grid_rgb = if dark { [225, 228, 235] } else { [45, 48, 56] };
-        let item_rgb = self.target_color(p.target);
         let mut close = false;
         let mut chosen: Option<String> = None;
 
@@ -392,83 +691,7 @@ impl SettingsApp {
             }
             ui.add_space(6.0);
             if p.view == View::Library {
-                ui.horizontal(|ui| {
-                    let icons = has_icons(ui.ctx());
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut p.query)
-                            .hint_text(tr(
-                                "Search keywords (e.g. home, folder, music)",
-                                "キーワード（英語、または「設定」「フォルダ」などの日本語）",
-                            ))
-                            .desired_width(super::ui::fit(ui, 460.0, 72.0))
-                            .margin(egui::Margin { left: if icons { 30 } else { 10 }, right: 10, top: 5, bottom: 5 }),
-                    );
-                    if p.focus_search {
-                        r.request_focus();
-                        p.focus_search = false;
-                    }
-                    if icons {
-                        let at = egui::pos2(r.rect.left() + 16.0, r.rect.center().y);
-                        ui.painter().text(at, egui::Align2::CENTER_CENTER, glyph::SEARCH, egui::FontId::new(13.0, egui::FontFamily::Name("icons".into())), ui.visuals().weak_text_color());
-                    }
-                    if r.changed() {
-                        p.typed_at = Some(Instant::now());
-                    }
-                    if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        p.typed_at = None;
-                        p.searched.clear();
-                    }
-                    if !p.query.is_empty()
-                        && ui
-                            .small_button("×")
-                            .on_hover_text(tr("Clear search", "検索をクリア"))
-                            .clicked()
-                    {
-                        p.query.clear();
-                        p.typed_at = None;
-                        p.searched.clear();
-                        p.results.clear();
-                        p.searching = false;
-                        p.clear_queue();
-                    }
-                    if p.searching {
-                        ui.spinner();
-                    }
-                });
-                ui.add_space(2.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if ui.add(egui::Button::selectable(p.set.is_none(), tr("All", "すべて"))).clicked() {
-                        p.set = None;
-                        p.category = None;
-                        p.searched.clear();
-                        p.results.clear();
-                        p.typed_at = None;
-                        p.error = None;
-                        p.clear_queue();
-                        p.failed_fetch.clear();
-                        if p.query.trim().is_empty() {
-                            p.focus_search = true;
-                        }
-                    }
-                    for c in &COLLECTIONS {
-                        let label = if c.brands { tr("Brands", "ブランド") } else { c.name };
-                        if ui
-                            .add(egui::Button::selectable(p.set == Some(c.prefix), label))
-                            .on_hover_text(c.display_name())
-                            .clicked()
-                        {
-                            p.set = Some(c.prefix);
-                            p.category = None;
-                            p.searched.clear();
-                            p.results.clear();
-                            p.typed_at = None;
-                            p.error = None;
-                            p.clear_queue();
-                            p.failed_fetch.clear();
-                        }
-                    }
-                });
+                p.library_bar(ui);
             }
             ui.add_space(6.0);
             ui.separator();
@@ -497,208 +720,20 @@ impl SettingsApp {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 // Categories of the set (when browsing a categorized set).
                 if let Some(cats) = cats {
-                    ui.allocate_ui_with_layout(egui::vec2(cats_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.set_min_size(egui::vec2(cats_w, body_h));
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        egui::ScrollArea::vertical().id_salt(("cats", p.set)).max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                            let all = egui::Button::selectable(p.category.is_none(), (tr("All", "すべて"), egui::Atom::grow()));
-                            if ui.add_sized([cats_w - 14.0, 28.0], all).clicked() {
-                                p.category = None;
-                                p.clear_queue();
-                            }
-                            for (name, n) in cats {
-                                let sel = p.category.as_deref() == Some(name.as_str());
-                                let label = if crate::i18n::is_ja() {
-                                    format!("{name}（{n}）")
-                                } else {
-                                    format!("{name} ({n})")
-                                };
-                                let b = egui::Button::selectable(sel, (label.clone(), egui::Atom::grow()));
-                                if ui.add_sized([cats_w - 14.0, 28.0], b).on_hover_text(label).clicked() {
-                                    p.category = Some(name);
-                                    p.clear_queue();
-                                }
-                            }
-                        });
-                    });
+                    p.category_column(ui, cats, egui::vec2(cats_w, body_h));
                     ui.add_space(gap);
                     ui.painter().vline(ui.cursor().left(), top..=top + body_h, line);
                     ui.add_space(gap);
                 }
                 // Grid of icons.
-                ui.allocate_ui_with_layout(egui::vec2(grid_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_min_size(egui::vec2(grid_w, body_h));
-                    if ids.is_empty() {
-                        let msg = match p.view {
-                            View::Recent => tr("No recent icons yet.", "まだありません。"),
-                            View::Favorites => tr(
-                                "No favorites yet. Select an icon and click the star to add one.",
-                                "お気に入りはまだありません。アイコンを選んで ☆ を押すと追加されます。",
-                            ),
-                            View::Library if p.searching => tr("Searching...", "検索しています..."),
-                            View::Library if !p.query.trim().is_empty() => tr("No matching icons found.", "見つかりませんでした。"),
-                            View::Library if p.set.map(|s| p.loading.contains(s)).unwrap_or(false) => {
-                                tr("Loading icon list...", "一覧を読み込んでいます...")
-                            }
-                            View::Library if p.set.map(|s| p.failed_indexes.contains(s)).unwrap_or(false) => tr(
-                                "Could not load the icon list. Click \"Retry\".",
-                                "一覧を読み込めませんでした。「再試行」を押してください。",
-                            ),
-                            View::Library => tr(
-                                "Search by keyword or choose an icon set.",
-                                "キーワードで検索するか、アイコンセットを選んでください。",
-                            ),
-                        };
-                        ui.add_space(24.0);
-                        ui.label(RichText::new(msg).weak());
-                        return;
-                    }
-                    // Reserve space for the vertical scrollbar so it never overlaps the rightmost column.
-                    let cols = (((grid_w - 16.0).max(CELL) / CELL).floor() as usize).max(1);
-                    let rows = ids.len().div_ceil(cols);
-                    let grid_salt = ("grid", p.view, p.set, p.category.clone(), p.searched.clone());
-                    egui::ScrollArea::vertical().id_salt(grid_salt).max_height(body_h).auto_shrink([false, false]).show_rows(ui, CELL, rows, |ui, range| {
-                        for r in range {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                for id in ids.iter().skip(r * cols).take(cols) {
-                                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(CELL), Sense::click());
-                                    let sel = p.selected.as_deref() == Some(id.as_str());
-                                    let cell = rect.shrink(3.0);
-                                    if sel {
-                                        ui.painter().rect_filled(cell, 12.0, super::ui::ACCENT.gamma_multiply(if dark { 0.45 } else { 0.18 }));
-                                        ui.painter().rect_stroke(cell, 12.0, egui::Stroke::new(1.0, super::ui::ACCENT.gamma_multiply(0.6)), egui::StrokeKind::Inside);
-                                    } else if resp.hovered() {
-                                        ui.painter().rect_filled(cell, 12.0, if dark { Color32::from_white_alpha(20) } else { Color32::from_white_alpha(200) });
-                                    }
-                                    match self.thumbs.library(ctx, id, ICON_PX, grid_rgb) {
-                                        Some(t) => {
-                                            let r = egui::Rect::from_center_size(rect.center(), Vec2::splat(ICON_PX as f32 * 0.85));
-                                            ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                                        }
-                                        None => {
-                                            p.enqueue(id);
-                                            if p.missing.contains(id) {
-                                                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(14.0), ui.visuals().weak_text_color());
-                                            } else {
-                                                ui.painter().circle_filled(rect.center(), 3.0, ui.visuals().weak_text_color());
-                                            }
-                                        }
-                                    }
-                                    let name = iconlib::id_parts(id).map(|(_, n)| n.to_string()).unwrap_or_default();
-                                    let resp = resp.on_hover_text(name);
-                                    if resp.clicked() {
-                                        p.selected = Some(id.clone());
-                                        if !iconlib::is_cached(id) {
-                                            p.enqueue_urgent(id);
-                                        }
-                                    }
-                                    if resp.double_clicked() {
-                                        chosen = Some(id.clone());
-                                    }
-                                }
-                            });
-                        }
-                    });
-                });
+                chosen = self.icon_grid(ui, &mut p, &ids, egui::vec2(grid_w, body_h));
                 ui.add_space(gap);
                 ui.painter().vline(ui.cursor().left(), top..=top + body_h, line);
                 ui.add_space(gap);
                 // Preview of the selected icon.
-                ui.allocate_ui_with_layout(egui::vec2(preview_w, body_h), egui::Layout::top_down(egui::Align::Center), |ui| {
-                    ui.set_min_size(egui::vec2(preview_w, body_h));
-                    egui::ScrollArea::vertical().id_salt("preview").max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.y = 6.0;
-                            let Some(id) = p.selected.clone() else {
-                                ui.add_space(24.0);
-                                ui.label(
-                                    RichText::new(tr(
-                                        "Select an icon to preview it here.",
-                                        "アイコンを選ぶと、ここに大きく表示されます。",
-                                    ))
-                                    .weak(),
-                                );
-                                return;
-                            };
-                            ui.add_space(4.0);
-                            let box_sz = if body_h < 280.0 { 88.0 } else { 120.0 };
-                            let pic_sz = box_sz * (80.0 / 120.0);
-                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(box_sz), Sense::hover());
-                            // As on the dock: a dark plate behind the icon in its color.
-                            let corner = box_sz * 0.2;
-                            ui.painter().rect_filled(rect, corner, Color32::from_rgb(58, 62, 74));
-                            ui.painter().rect_stroke(rect, corner, egui::Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
-                            match self.thumbs.library(ctx, &id, 96, item_rgb) {
-                                Some(t) => {
-                                    let r = egui::Rect::from_center_size(rect.center(), Vec2::splat(pic_sz));
-                                    ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                                }
-                                None => {
-                                    p.enqueue_urgent(&id);
-                                    if p.missing.contains(&id) {
-                                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(28.0), Color32::from_white_alpha(160));
-                                    } else {
-                                        ui.put(rect, egui::Spinner::new());
-                                    }
-                                }
-                            }
-                            if let Some((prefix, name)) = iconlib::id_parts(&id) {
-                                ui.add(egui::Label::new(RichText::new(name).strong()).wrap());
-                                if let Some(c) = iconlib::collection_info(prefix) {
-                                    let credit = if crate::i18n::is_ja() {
-                                        format!("{}（{}）", c.display_name(), c.license)
-                                    } else {
-                                        format!("{} ({})", c.display_name(), c.license)
-                                    };
-                                    ui.label(RichText::new(credit).small());
-                                    if c.brands {
-                                        ui.label(
-                                            RichText::new(tr(
-                                                "Logos are trademarks of their owners.",
-                                                "ロゴは各社の商標です。",
-                                            ))
-                                            .small()
-                                            .weak(),
-                                        );
-                                    }
-                                }
-                            }
-                            let fav = p.prefs.is_favorite(&id);
-                            let star = if fav { glyph::STAR_FILL } else { glyph::STAR };
-                            let label = if fav {
-                                tr("Remove Favorite", "お気に入りから外す")
-                            } else {
-                                tr("Add to Favorites", "お気に入りに追加")
-                            };
-                            if icon_button(ui, star, label).clicked() {
-                                p.prefs.toggle_favorite(&id);
-                                p.prefs.save();
-                            }
-                            let applying = p.pending_apply.as_deref() == Some(id.as_str());
-                            if applying {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(RichText::new(tr("Loading...", "読み込み中...")).small());
-                                });
-                            } else if super::ui::primary_button(ui, tr("Use This Icon", "このアイコンを使う")).clicked() {
-                                chosen = Some(id.clone());
-                            }
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(tr(
-                                        "Change the color under the item's Appearance -> Color (defaults to white).",
-                                        "色はアイテムの「見た目」の「色」で変えられます（未設定は白）。",
-                                    ))
-                                    .small()
-                                    .weak(),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    });
-                });
+                if let Some(id) = self.icon_preview(ui, &mut p, egui::vec2(preview_w, body_h)) {
+                    chosen = Some(id);
+                }
             });
             if let Some(e) = p.error.clone() {
                 ui.add_space(4.0);
@@ -729,10 +764,7 @@ impl SettingsApp {
 
         if let Some(id) = chosen {
             if iconlib::is_cached(&id) {
-                p.prefs.use_icon(&id);
-                p.prefs.save();
-                self.thumbs.forget(&format!("lib:{id}"));
-                self.set_icon_target(p.target, format!("lib:{id}"));
+                self.apply_icon(&mut p, &id);
                 return;
             } else {
                 p.selected = Some(id.clone());
