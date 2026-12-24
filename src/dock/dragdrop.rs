@@ -38,7 +38,10 @@ impl Dropped {
 
     /// A file or folder (something that can be copied, moved or recycled).
     pub fn is_file(&self) -> bool {
-        !self.is_url() && !self.target.to_ascii_lowercase().starts_with("shell:")
+        // "::{...}" names a shell object such as This PC.
+        !self.is_url()
+            && !self.target.starts_with("::")
+            && !self.target.to_ascii_lowercase().starts_with("shell:")
     }
 }
 
@@ -294,6 +297,7 @@ mod tests {
     fn dropped_kinds() {
         assert!(Dropped::file(r"C:\x\a.txt").is_file());
         assert!(!Dropped::file("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App").is_file());
+        assert!(!Dropped::file("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").is_file());
         let u = Dropped { target: "https://example.com/".into(), title: None };
         assert!(u.is_url() && !u.is_file());
     }

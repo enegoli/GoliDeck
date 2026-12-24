@@ -1016,20 +1016,16 @@ fn window_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
 /// Gives the window the exe's icon (resource 1) at the sizes Windows uses, so the small
 /// title bar icon comes from the simplified 16-32 px drawing instead of a scaled one.
 fn set_window_icon(cc: &eframe::CreationContext<'_>) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON,
         SM_CXSMICON, SendMessageW, WM_SETICON,
     };
-    let Ok(handle) = cc.window_handle() else {
+    let hwnd = HWND(window_hwnd(cc) as *mut _);
+    if hwnd.is_invalid() {
         return;
-    };
-    let RawWindowHandle::Win32(h) = handle.as_raw() else {
-        return;
-    };
-    let hwnd = HWND(h.hwnd.get() as *mut _);
+    }
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else {
             return;

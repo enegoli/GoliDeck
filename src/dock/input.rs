@@ -13,7 +13,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_CONTROL, VK_ESCAPE,
 };
 
-use super::frame_layout::{ScrollDir, ScrollHold};
+use super::frame_layout::ScrollHold;
 use super::state::{Action, Dock, Drag, DropAt, ExtDrag, Ghost, Press, SlotRef};
 use super::{dragdrop, key_down, launch, lparam_point};
 use crate::config::{ClickEffect, Item, ItemKind, ShortcutMode, WindowClick};
@@ -188,17 +188,8 @@ impl Dock {
         let (along, _) = self.local_to_axes(x, y);
         if let Some(dir) = self.layout.hit_scroll_btn(along) {
             self.close_stack();
-            let can = match dir {
-                ScrollDir::Prev => self.layout.more.0,
-                ScrollDir::Next => self.layout.more.1,
-            };
-            if can {
-                let step = self.geom.size + self.geom.spacing;
-                let delta = match dir {
-                    ScrollDir::Prev => -step,
-                    ScrollDir::Next => step,
-                };
-                self.scroll_by(delta);
+            if self.layout.can_scroll(dir) {
+                self.scroll_by((self.geom.size + self.geom.spacing) * dir.sign());
                 let now = Instant::now();
                 self.scroll_hold = Some(ScrollHold {
                     dir,
@@ -215,11 +206,10 @@ impl Dock {
             self.close_stack();
         }
         if let Some(list) = &self.window_list {
-            let same = hit.is_some() && hit == self.running.shown;
-            if list.hover || !same {
-                self.close_window_list();
-            } else {
-                self.close_window_list();
+            // A click on the item that the list was opened for only closes the list.
+            let only_close = !list.hover && hit.is_some() && hit == self.running.shown;
+            self.close_window_list();
+            if only_close {
                 return;
             }
         }
@@ -253,8 +243,6 @@ impl Dock {
             return None;
         }
         if let Some(d) = drag {
-            let (along, cross) = self.local_to_axes(x, y);
-            let _ = (along, cross);
             if d.item < self.cfg.items.len() {
                 if let Some(j) = d.onto.filter(|&j| j != d.item && j < self.cfg.items.len()) {
                     // The dragged item leaves no ghost; the gap it had closes smoothly.
@@ -316,6 +304,14 @@ impl Dock {
         }
     }
 
+    pub(super) fn item_or_child(&self, idx: usize, child: Option<usize>) -> Option<&Item> {
+        let item = self.cfg.items.get(idx)?;
+        match child {
+            Some(child) => item.children.get(child),
+            None => Some(item),
+        }
+    }
+
     pub(super) fn activate_running(&mut self, idx: usize, child: Option<usize>) {
         use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
         let shift = super::key_down(VK_SHIFT.0 as i32);
@@ -340,15 +336,8 @@ impl Dock {
             &windows,
         ) {
             super::running::ClickPlan::Launch => {
-                if let Some(item) = match child {
-                    Some(child) => self
-                        .cfg
-                        .items
-                        .get(idx)
-                        .and_then(|g| g.children.get(child))
-                        .cloned(),
-                    None => self.cfg.items.get(idx).cloned(),
-                } && super::running::can_launch_item(&item)
+                if let Some(item) = self.item_or_child(idx, child).cloned()
+                    && super::running::can_launch_item(&item)
                 {
                     self.start_effect(idx);
                     launch::launch(&item, Vec::new());

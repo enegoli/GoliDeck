@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
+use super::stack::FolderOptions;
 use super::style::IconStyle;
 use crate::i18n::tr;
 use crate::security::cmd::file_name_of;
@@ -112,15 +113,23 @@ pub enum StackView {
     Fan,
     /// A panel with a grid of icons.
     Grid,
+    /// One line per entry: icon and full name.
+    List,
 }
 
 impl StackView {
-    pub const ALL: [StackView; 3] = [StackView::Auto, StackView::Fan, StackView::Grid];
+    pub const ALL: [StackView; 4] = [
+        StackView::Auto,
+        StackView::Fan,
+        StackView::Grid,
+        StackView::List,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             StackView::Auto => tr("Auto (grid when many)", "自動（多いときはグリッド）"),
             StackView::Fan => tr("Fan (vertical list)", "ファン（縦に並べる）"),
             StackView::Grid => tr("Grid", "グリッド"),
+            StackView::List => tr("List (one line per item)", "リスト（1行に1件）"),
         }
     }
 }
@@ -196,6 +205,9 @@ pub struct Item {
     /// Stack and group: what the dock icon shows.
     #[serde(skip_serializing_if = "is_default")]
     pub preview: StackPreview,
+    /// Stack only: order, conditions, list columns and subfolders.
+    #[serde(skip_serializing_if = "is_default")]
+    pub folder: FolderOptions,
     /// Own look of this icon; None = the dock's common look (`Config::icon_style`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<IconStyle>,

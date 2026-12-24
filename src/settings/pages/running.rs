@@ -1,14 +1,16 @@
 //! The "Running" tab: running-app indicators and window management.
 
 use eframe::egui;
-use egui::{Color32, Rect, Sense, TextureHandle, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle, pos2, vec2};
 
 use super::lightweight_note;
 use crate::config::{
     IndicatorColor, IndicatorShape, IndicatorSide, MinimizedView, WindowClick, WindowList,
-    WindowSort, parse_color,
+    WindowSort, parse_color, try_parse_color,
 };
+use crate::dock::window_list::colors::{Rgb, center_opacity, colors};
 use crate::i18n::tr;
+use crate::settings::anim_preview::backdrop_texture;
 use crate::settings::ui::{self, card, hint, row, segments, slider_row, toggle_row};
 use crate::settings::{Page, SettingsApp};
 
@@ -280,6 +282,11 @@ impl SettingsApp {
                 &mut self.cfg.effects.lightweight,
                 tr("Thumbnail previews are", "サムネイル表示"),
             );
+            let dark = crate::dock::glass::is_dark(self.cfg.glass.theme);
+            let blurs = !lightweight && self.backdrop_state.is_none_or(|(_, _, on)| on);
+            ui.add_space(6.0);
+            list_preview(ui, &self.cfg.running, dark);
+            ui.add_space(8.0);
             let chosen = self.cfg.running.list;
             let effective = chosen.effective(lightweight);
             let r = &mut self.cfg.running;
@@ -301,6 +308,41 @@ impl SettingsApp {
                         "Showing icons while Lightweight Mode is on.",
                         "軽量モード中はアイコンで表示します。",
                     ),
+                );
+            }
+            row(ui, tr("List color", "一覧の色"), "", |ui| {
+                ui::optional_color(
+                    ui,
+                    &mut r.list_color,
+                    tr("Match theme", "テーマに合わせる"),
+                    "#3A4050",
+                );
+            });
+            slider_row(
+                ui,
+                tr("List opacity", "一覧の不透明度"),
+                tr(
+                    "0 = fully transparent, 100 = opaque. Text color and outline adjust to stay readable.",
+                    "0 で透明、100 で不透明。文字の色と縁取りは読みやすいように自動で変わります。",
+                ),
+                &mut r.list_opacity,
+                0..=100,
+                " %",
+            );
+            if !blurs && r.list_opacity < 100 {
+                hint(
+                    ui,
+                    if lightweight {
+                        tr(
+                            "What is behind the list is not blurred in Lightweight Mode.",
+                            "軽量モードでは一覧の後ろをぼかしません。",
+                        )
+                    } else {
+                        tr(
+                            "What is behind the list is not blurred while Windows \"Transparency effects\" are off (Settings > Personalization > Colors).",
+                            "Windows の「透明効果」がオフのため、一覧の後ろはぼけずにそのまま見えます（設定 → 個人用設定 → 色）。",
+                        )
+                    },
                 );
             }
             match effective {
@@ -361,6 +403,75 @@ impl SettingsApp {
                 segments(ui, &mut r.sort, &WindowSort::ALL, WindowSort::label);
             });
         });
+    }
+}
+
+/// Two rows of the window list over a wallpaper, in the colors the dock will use.
+fn list_preview(ui: &mut egui::Ui, running: &crate::config::RunningConfig, dark: bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let paint = |(rgb, a): (Rgb, f32)| {
+        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (a * 255.0).round() as u8)
+    };
+    let opacity = f32::from(running.list_opacity) / 100.0;
+    let c = colors(dark, try_parse_color(&running.list_color), opacity);
+    let painter = ui.painter().with_clip_rect(rect);
+    let wallpaper = backdrop_texture(ui.ctx(), dark);
+    painter.add(
+        egui::epaint::RectShape::filled(rect, 12.0, Color32::WHITE).with_texture(
+            wallpaper.id(),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        ),
+    );
+    let pane = Rect::from_center_size(rect.center(), vec2((rect.width() - 32.0).min(300.0), 80.0));
+    painter.rect_filled(pane, 16.0, paint((c.body, center_opacity(opacity))));
+    let rim = Stroke::new(1.0, paint(([255; 3], c.rim)));
+    painter.rect_stroke(pane, 16.0, rim, StrokeKind::Inside);
+    for (i, (title, state)) in [
+        (tr("Meeting notes", "会議のメモ"), tr("Active", "使用中")),
+        (tr("Pictures", "ピクチャ"), tr("Minimized", "最小化")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = Rect::from_min_size(
+            pane.min + vec2(8.0, 8.0 + 34.0 * i as f32),
+            vec2(pane.width() - 16.0, 30.0),
+        );
+        if i == 0 {
+            painter.rect_filled(row, 10.0, paint(c.selected));
+            let mark = Rect::from_center_size(row.left_center() + vec2(6.0, 0.0), vec2(3.0, 14.0));
+            painter.rect_filled(mark, 1.5, paint((c.accent, 1.0)));
+        }
+        let ink = if i == 0 { c.text } else { c.muted };
+        for (at, align, size, text, ink) in [
+            (
+                row.left_center() + vec2(16.0, 0.0),
+                Align2::LEFT_CENTER,
+                13.0,
+                title,
+                ink,
+            ),
+            (
+                row.right_center() - vec2(12.0, 0.0),
+                Align2::RIGHT_CENTER,
+                12.0,
+                state,
+                c.muted,
+            ),
+        ] {
+            let font = FontId::proportional(size);
+            for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                let halo = paint((c.halo.0, 0.6 * c.halo.1));
+                painter.text(at + vec2(dx, dy), align, text, font.clone(), halo);
+            }
+            // Small text is fainter here than in the list, so draw it twice.
+            for _ in 0..2 {
+                painter.text(at, align, text, font.clone(), paint((ink, 1.0)));
+            }
+        }
     }
 }
 

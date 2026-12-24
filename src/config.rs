@@ -344,6 +344,22 @@ pub(crate) mod tests {
         }
     }
 
+    /// The wait for the writer lock is short on purpose. While other programs keep the
+    /// disk busy, the first of two writers can need longer: the second one tries again.
+    fn save_when_free(file: &mut ConfigFile, base: &Config, edit: &Config) {
+        for _ in 0..40 {
+            match file.save(base, edit) {
+                Err(SaveError::Io(e))
+                    if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => {}
+                result => {
+                    result.unwrap();
+                    return;
+                }
+            }
+        }
+        panic!("the writer lock was never released");
+    }
+
     #[test]
     fn confirmed_overwrite_rejects_later_edits_or_deletion() {
         let path = test_path("stale-confirmation");
@@ -710,7 +726,7 @@ pub(crate) mod tests {
                 s.spawn(move || {
                     let base = file.load(false).unwrap().unwrap();
                     ready.wait();
-                    file.save(&base, edit).unwrap();
+                    save_when_free(&mut file, &base, edit);
                 });
             }
         });
@@ -795,7 +811,7 @@ pub(crate) mod tests {
                 s.spawn(move || {
                     let base = file.load(false).unwrap().unwrap();
                     ready.wait();
-                    file.save(&base, edit).unwrap();
+                    save_when_free(&mut file, &base, edit);
                 });
             }
         });

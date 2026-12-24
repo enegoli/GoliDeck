@@ -1,5 +1,6 @@
 //! Core state structures of [`Dock`], initialization, config application, and icon building.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +32,8 @@ use super::{
     hotkey, shapes, stack,
 };
 use crate::config::{
-    Config, ConfigFile, Edge, Item, ItemKind, Layering, SaveError, StackPreview, ZoomEffect,
+    Config, ConfigFile, Edge, IconStyle, Item, ItemKind, Layering, SaveError, StackPreview,
+    ZoomEffect,
 };
 use crate::images::ImageLoader;
 use crate::monitors::{self, Monitor};
@@ -42,6 +44,105 @@ pub(crate) struct IconRes {
     pub(crate) large: Option<Bmp>,
     pub(crate) alt_small: Option<Bmp>,
     pub(crate) alt_large: Option<Bmp>,
+    /// Preview of a folder stack: a worker is making a new one.
+    pub(crate) stale: bool,
+    /// Target of the folder stack whose preview this is ("" for any other icon).
+    folder: String,
+}
+
+impl IconRes {
+    /// The picture for drawing at `px`. The small one was made for the `rest` size of the
+    /// dock, the large one for its zoom.
+    pub(crate) fn picture(&self, px: f32, rest: f32) -> Option<&Bmp> {
+        Self::pick(&self.small, &self.large, px, rest)
+    }
+
+    /// The same for the second state (a full recycle bin), if it has a picture.
+    pub(crate) fn other_picture(&self, px: f32, rest: f32) -> Option<&Bmp> {
+        Self::pick(&self.alt_small, &self.alt_large, px, rest)
+    }
+
+    fn pick<'a>(small: &'a Option<Bmp>, large: &'a Option<Bmp>, px: f32, rest: f32) -> Option<&'a Bmp> {
+        let (first, second) = if px - rest < 0.5 { (small, large) } else { (large, small) };
+        first.as_ref().or(second.as_ref())
+    }
+}
+
+/// What the miniature preview of a container depends on besides its contents.
+#[derive(Clone)]
+pub(crate) struct MiniLook {
+    size: f32,
+    zoom: f32,
+    scale: f32,
+    dark: bool,
+    common: IconStyle,
+}
+
+/// The picture of an item before its style is applied (library icons get the style's color).
+fn picture(
+    loader: &ImageLoader,
+    item: &Item,
+    alt: bool,
+    px: u32,
+    common: &IconStyle,
+) -> Option<IWICBitmapSource> {
+    if item.kind.is_divider() {
+        return None;
+    }
+    let image = item.custom_image().unwrap_or(common);
+    loader.load_first(&ImageLoader::item_specs(item, alt), px, &image.color)
+}
+
+fn plain_bitmap(loader: &ImageLoader, src: &IWICBitmapSource, px: f32) -> Option<Bitmap> {
+    let wic = loader.scaled(src, px.round().max(1.0) as u32).ok()?;
+    Bitmap::from_wic(&wic)
+}
+
+/// An item as it looks on the dock (shape, plate, colors...).
+pub(crate) fn styled_icon(
+    loader: &ImageLoader,
+    item: &Item,
+    common: &IconStyle,
+    px: f32,
+    scale: f32,
+) -> Option<Bitmap> {
+    let style = item.style_or(common);
+    let pic = picture(loader, item, false, px.max(64.0) as u32, common)
+        .and_then(|src| plain_bitmap(loader, &src, px));
+    if style.is_plain() {
+        return pic;
+    }
+    let n = px.round().max(1.0) as u32;
+    Some(shapes::compose_icon(pic.as_ref(), &style, n, scale))
+}
+
+/// Small versions of the contents on a plate, like a folder on a phone: at the base and
+/// (if there is one) the magnified size.
+pub(crate) fn mini_icon(
+    loader: &ImageLoader,
+    item: &Item,
+    contents: &[stack::Entry],
+    look: &MiniLook,
+) -> (Option<Bitmap>, Option<Bitmap>) {
+    let style = item.style_or(&look.common);
+    let make = |px: f32| {
+        let small = (px * 0.34).round().max(8.0);
+        let pics: Vec<Bitmap> = contents
+            .iter()
+            .filter_map(|entry| {
+                let px = small.max(32.0) as u32;
+                let src = picture(loader, &entry.picture(), false, px, &look.common)?;
+                plain_bitmap(loader, &src, small)
+            })
+            .collect();
+        let preview = shapes::mini_preview(&pics, px.round().max(8.0) as u32, look.dark);
+        if style.is_plain() {
+            return preview;
+        }
+        let n = px.round().max(1.0) as u32;
+        shapes::compose_icon(Some(&preview), &style, n, look.scale)
+    };
+    (Some(make(look.size)), (look.zoom > look.size).then(|| make(look.zoom)))
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -255,12 +356,20 @@ pub struct Dock {
     /// A popup playing its closing animation (no longer interactive).
     pub(crate) stack_closing: Option<stack::Popup>,
     pub(crate) stack_icons: HashMap<String, Option<Bmp>>,
+    /// Reads folders and icons for stacks in the background.
+    pub(super) stack_jobs: stack::Jobs,
+    /// Edit control of an open search.
+    pub(super) stack_field: Option<stack::Field>,
+    /// Folders on other than fixed disks: a worker finds out whether they can be watched.
+    pub(super) probing: Vec<std::path::PathBuf>,
     /// Shared running-window index. Empty and unhooked while both features are off.
     pub(super) running: super::running::Tracker,
     /// Transient minimized-window group icon. Never stored in Config.
     pub(crate) minimized_icon: Option<(u32, usize, Bmp)>,
     pub(crate) windows_hwnd: HWND,
     pub(super) window_list: Option<super::window_list::Picker>,
+    /// Blur behind the window list. Kept hidden between openings.
+    pub(super) windows_backdrop: Rc<RefCell<glass::Backdrop>>,
 }
 
 impl Dock {
@@ -356,10 +465,14 @@ impl Dock {
             stack: None,
             stack_closing: None,
             stack_icons: HashMap::new(),
+            stack_jobs: stack::Jobs::new(),
+            stack_field: None,
+            probing: Vec::new(),
             running: super::running::Tracker::default(),
             minimized_icon: None,
             windows_hwnd: HWND::default(),
             window_list: None,
+            windows_backdrop: Rc::new(RefCell::new(glass::Backdrop::new())),
         };
         d.ids = (1..=d.cfg.items.len() as u64).collect();
         d.next_id = d.ids.len() as u64 + 1;
@@ -612,8 +725,11 @@ impl Dock {
         let preview = if item.kind.is_container() && item.preview == StackPreview::Mini {
             // Children can inherit the library color even if the group overrides it.
             format!(
-                "{:?}{}|{}",
-                item.children, self.dark, self.cfg.icon_style.color
+                "{:?}{:?}{}|{}",
+                item.children,
+                item.folder.preview_conditions(),
+                self.dark,
+                self.cfg.icon_style.color
             )
         } else {
             String::new()
@@ -638,29 +754,69 @@ impl Dock {
     }
 
     pub(crate) fn make_plain_bitmap(&self, src: &IWICBitmapSource, px: f32) -> Option<Bitmap> {
-        let wic = self.loader.scaled(src, px.round().max(1.0) as u32).ok()?;
-        Bitmap::from_wic(&wic)
+        plain_bitmap(&self.loader, src, px)
     }
 
-    /// The picture of an item before its style is applied (library icons get the style's color).
-    pub(crate) fn load_picture(&self, item: &Item, alt: bool, px: u32) -> Option<IWICBitmapSource> {
-        if item.kind.is_divider() {
-            return None;
+    fn load_picture(&self, item: &Item, alt: bool, px: u32) -> Option<IWICBitmapSource> {
+        picture(&self.loader, item, alt, px, &self.cfg.icon_style)
+    }
+
+    fn mini_look(&self) -> MiniLook {
+        let size = self.geom.size.max(16.0);
+        MiniLook {
+            size,
+            zoom: self.geom.zoom_size.max(size),
+            scale: self.geom.scale.max(0.5),
+            dark: self.dark,
+            common: self.cfg.icon_style.clone(),
         }
-        let image = item.custom_image().unwrap_or(&self.cfg.icon_style);
-        self.loader
-            .load_first(&ImageLoader::item_specs(item, alt), px, &image.color)
     }
 
-    /// Pictures shown by the dock icon of a group or folder stack (its first items).
-    fn preview_pictures(&self, contents: &[stack::Entry], px: f32) -> Vec<Bitmap> {
-        contents
-            .iter()
-            .filter_map(|entry| {
-                let src = self.load_picture(&entry.picture(), false, px.max(32.0) as u32)?;
-                self.make_plain_bitmap(&src, px)
-            })
-            .collect()
+    /// Reading the folder can take long: its preview is made in the background.
+    fn previews_later(&self, item: &Item) -> bool {
+        !self.offscreen && item.is_folder_stack() && item.preview == StackPreview::Mini
+    }
+
+    /// Asks for the previews that are missing or outdated. `changed`: items whose folder
+    /// has just changed.
+    pub(super) fn request_previews(&self, changed: &[usize]) {
+        if self.offscreen {
+            return;
+        }
+        let mut wanted: Vec<stack::Request<String, stack::PreviewJob>> = Vec::new();
+        for (i, (item, icon)) in self.cfg.items.iter().zip(&self.icons).enumerate() {
+            let Some(icon) = icon.as_ref().filter(|r| r.stale) else {
+                continue;
+            };
+            let again = changed.contains(&i);
+            if let Some(same) = wanted.iter_mut().find(|w| w.key == icon.key) {
+                same.again |= again;
+                continue;
+            }
+            wanted.push(stack::Request {
+                key: icon.key.clone(),
+                job: stack::PreviewJob {
+                    item: item.clone(),
+                    look: self.mini_look(),
+                },
+                again,
+            });
+        }
+        // Shares and removable drives, which may not answer, come last.
+        wanted.sort_by_cached_key(|w| {
+            !crate::shortcuts::fixed_disk(&stack::folder_of(&w.job.item))
+        });
+        self.stack_jobs.previews.request(wanted);
+    }
+
+    pub(super) fn set_preview(&mut self, key: &str, small: Option<Bitmap>, large: Option<Bitmap>, outdated: bool) {
+        let (small, large) = (small.map(Rc::new), large.map(Rc::new));
+        for icon in self.icons.iter_mut().flatten().filter(|r| r.key == key) {
+            icon.small = small.clone();
+            icon.large = large.clone();
+            icon.stale = outdated;
+            self.needs_redraw = true;
+        }
     }
 
     /// Builds the bitmaps of one item at the base and the magnified size.
@@ -685,19 +841,23 @@ impl Dock {
             )))
         };
         if mini {
-            // Small versions of the contents on a plate, like a folder on a phone.
-            let (contents, _) = stack::contents(item, 9);
-            let mk = |px: f32| {
-                let pics = self.preview_pictures(&contents, (px * 0.34).round().max(8.0));
-                let preview = shapes::mini_preview(&pics, px.round().max(8.0) as u32, self.dark);
-                make(Some(preview), px)
+            let stale = self.previews_later(item);
+            let contents = if stale {
+                Vec::new()
+            } else if item.is_folder_stack() {
+                stack::preview_entries(item, &AtomicBool::new(false))
+            } else {
+                stack::group_entries(item, stack::PREVIEW_ENTRIES)
             };
+            let (small, large) = mini_icon(&self.loader, item, &contents, &self.mini_look());
             return IconRes {
-                small: mk(size),
-                large: if zoom > size { mk(zoom) } else { None },
+                small: small.map(Rc::new),
+                large: large.map(Rc::new),
                 alt_small: None,
                 alt_large: None,
                 key,
+                folder: if stale { item.target.clone() } else { String::new() },
+                stale,
             };
         }
         let mut picture = item.clone();
@@ -723,6 +883,8 @@ impl Dock {
             alt_small: mk(&alt, size),
             alt_large: if zoom > size { mk(&alt, zoom) } else { None },
             key,
+            stale: false,
+            folder: String::new(),
         }
     }
 
@@ -744,9 +906,26 @@ impl Dock {
                 icons.push(Some(r));
                 continue;
             }
+            // The former preview of a folder stays until a worker has made the new one.
+            let former = |r: &&IconRes| !r.folder.is_empty() && r.folder == item.target;
+            if self.previews_later(item)
+                && let Some(r) = old.values().find(former)
+            {
+                icons.push(Some(IconRes {
+                    key,
+                    small: r.small.clone(),
+                    large: r.large.clone(),
+                    alt_small: None,
+                    alt_large: None,
+                    stale: true,
+                    folder: r.folder.clone(),
+                }));
+                continue;
+            }
             icons.push(Some(self.build_icon(item, key)));
         }
         self.icons = icons;
+        self.request_previews(&[]);
         crate::util::compact_heap();
         self.needs_redraw = true;
     }

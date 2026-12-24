@@ -192,15 +192,18 @@ pub fn dock_running() -> bool {
     unsafe { FindWindowW(DOCK_CLASS, PCWSTR::null()).map(|h| !h.is_invalid()).unwrap_or(false) }
 }
 
-/// Starts the settings window as a separate process.
-pub fn open_settings(item: Option<usize>) {
-    let mut cmd = std::process::Command::new(crate::paths::exe_path());
-    cmd.arg("--settings");
-    if let Some(i) = item {
-        cmd.arg("--item").arg(i.to_string());
+/// Starts this program again as a separate process.
+fn start_self(what: &str, args: &[&str]) {
+    if let Err(e) = std::process::Command::new(crate::paths::exe_path()).args(args).spawn() {
+        crate::util::log(&format!("failed to start {what}: {e}"));
     }
-    if let Err(e) = cmd.spawn() {
-        crate::util::log(&format!("failed to start settings: {e}"));
+}
+
+/// Opens the settings window, at an item if given.
+pub fn open_settings(item: Option<usize>) {
+    match item {
+        Some(i) => start_self("settings", &["--settings", "--item", &i.to_string()]),
+        None => start_self("settings", &["--settings"]),
     }
 }
 
@@ -212,18 +215,12 @@ pub fn open_settings_new(kind: crate::config::ItemKind, pos: usize) {
         crate::config::ItemKind::Group => "group",
         _ => "shortcut",
     };
-    let mut cmd = std::process::Command::new(crate::paths::exe_path());
-    cmd.args(["--settings", "--new", name, "--at", &pos.to_string()]);
-    if let Err(e) = cmd.spawn() {
-        crate::util::log(&format!("failed to start settings: {e}"));
-    }
+    start_self("settings", &["--settings", "--new", name, "--at", &pos.to_string()]);
 }
 
 /// Starts the dock as a separate process.
 pub fn start_dock() {
-    if let Err(e) = std::process::Command::new(crate::paths::exe_path()).spawn() {
-        crate::util::log(&format!("failed to start dock: {e}"));
-    }
+    start_self("dock", &[]);
 }
 
 #[cfg(test)]

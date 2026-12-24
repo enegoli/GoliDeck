@@ -36,6 +36,49 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         "アイコン背景を個別に設定",
         "per-item override appearance shape color glass padding shadow アイテムごと 見た目 形 色 ガラス 余白 影",
     ),
+    // Folder stacks (rows of the item editor)
+    (
+        Page::Items,
+        "View style",
+        "表示方法",
+        "stack group auto fan grid list スタック グループ 自動 ファン グリッド リスト 一覧",
+    ),
+    (
+        Page::Items,
+        "Show in stack",
+        "表示する対象",
+        "stack filter files only folders only スタック 絞り込み ファイルのみ フォルダのみ",
+    ),
+    (
+        Page::Items,
+        "File extensions",
+        "ファイルの拡張子",
+        "stack filter type pdf xlsx png スタック 絞り込み 種類",
+    ),
+    (
+        Page::Items,
+        "Sort by",
+        "並べ替え",
+        "stack order name date modified type size ascending descending newest スタック 並び順 名前 更新日時 種類 サイズ 昇順 降順 新しい順",
+    ),
+    (
+        Page::Items,
+        "Folders first",
+        "フォルダを先に表示",
+        "stack order sort スタック 並び順 並べ替え",
+    ),
+    (
+        Page::Items,
+        "Click on a subfolder",
+        "サブフォルダのクリック",
+        "stack browse navigate folder explorer breadcrumb back スタック内で移動 階層 パンくず 戻る エクスプローラー",
+    ),
+    (
+        Page::Items,
+        "List columns",
+        "リストに表示する情報",
+        "stack list date modified size スタック リスト 更新日時 サイズ",
+    ),
     // Icons: size, hover, labels, common look, click, motion
     (Page::Icons, "Icon size", "アイコンのサイズ", "size 大きさ"),
     (
@@ -340,6 +383,18 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         "List style",
         "一覧の表示",
         "text details strip grid icons thumbnail lightweight テキスト 詳細 サムネイル グリッド アイコン 軽量",
+    ),
+    (
+        Page::Running,
+        "List color",
+        "一覧の色",
+        "window list glass color tint ウィンドウ一覧 ガラス 色",
+    ),
+    (
+        Page::Running,
+        "List opacity",
+        "一覧の不透明度",
+        "window list glass transparent opacity ウィンドウ一覧 ガラス 濃さ 透過 透明",
     ),
     (
         Page::Running,
@@ -707,6 +762,27 @@ mod tests {
     }
 
     #[test]
+    fn folder_stack_settings_are_discoverable_in_both_languages() {
+        for (query, label) in [
+            ("newest", "Sort by"),
+            ("更新日時", "Sort by"),
+            ("xlsx", "File extensions"),
+            ("拡張子", "File extensions"),
+            ("ファイルのみ", "Show in stack"),
+            ("folders first", "Folders first"),
+            ("スタック内で移動", "Click on a subfolder"),
+            ("breadcrumb", "Click on a subfolder"),
+            ("リスト", "View style"),
+            ("サイズ", "List columns"),
+        ] {
+            let ja = INDEX.iter().find(|entry| entry.1 == label).unwrap().2;
+            let found = search(query);
+            let hit = |(page, name): &(Page, &str)| *page == Page::Items && [label, ja].contains(name);
+            assert!(found.iter().any(hit), "{query}");
+        }
+    }
+
+    #[test]
     fn running_settings_are_discoverable_in_both_languages() {
         for query in [
             "running indicator",
@@ -717,6 +793,9 @@ mod tests {
             "複数のとき一覧",
             "軽量",
             "ホバーまでの時間",
+            "window list transparent",
+            "一覧の色",
+            "透過",
         ] {
             assert!(
                 search(query).iter().any(|(page, _)| *page == Page::Running),

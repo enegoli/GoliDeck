@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "golideck"
-version = "0.1.9"
+version = "0.1.10"
 edition = "2024"
 authors = ["enegolin"]
 description = "A lightweight application dock for Windows, inspired by RocketDock"
@@ -63,6 +63,7 @@ features = [
     "Win32_System_Registry",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_Time",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Composition",
     "Win32_UI_Accessibility",

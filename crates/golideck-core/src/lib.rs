@@ -20,4 +20,5 @@ pub mod pe_inspect;
 pub mod resolve_parse;
 pub mod security;
 pub mod shapes;
+pub mod stack;
 pub mod vector;

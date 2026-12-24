@@ -6,7 +6,7 @@ use std::path::Path;
 use windows::Win32::Storage::FileSystem::SearchPathW;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
@@ -22,7 +22,7 @@ pub use golideck_core::resolve_parse::{
 };
 use golideck_core::resolve_parse::parse_default_icon_spec;
 
-use crate::util::{expand_env, from_wide, take_co_string};
+use crate::util::{expand_env, from_wide, registry_string, take_co_string};
 
 /// Application user model id of the Windows Settings app.
 const SETTINGS_APP: &str =
@@ -104,23 +104,8 @@ pub fn default_browser() -> Option<String> {
 }
 
 fn reg_default(root: HKEY, sub: &str) -> Option<String> {
-    unsafe {
-        let mut buf = vec![0u16; 1024];
-        let mut size = (buf.len() * 2) as u32;
-        RegGetValueW(
-            root,
-            &HSTRING::from(sub),
-            PCWSTR::null(),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr() as *mut _),
-            Some(&mut size),
-        )
-        .ok()
-        .ok()?;
-        let s = from_wide(&buf);
-        (!s.is_empty()).then(|| expand_env(s.trim_matches('"')))
-    }
+    let s = registry_string(root, sub, "").filter(|s| !s.is_empty())?;
+    Some(expand_env(s.trim_matches('"')))
 }
 
 /// A display-only hint, without the search path or per-user overrides.

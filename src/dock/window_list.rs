@@ -2,46 +2,49 @@
 //! stay with the parent. This module shows one stable snapshot. Live DWM thumbnails
 //! are never copied out or written to disk.
 
+pub(crate) mod colors;
 mod layout;
+mod render;
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION,
     DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize,
     DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateFontW, DC_BRUSH, DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint,
-    FF_DONTCARE, FW_NORMAL, FillRect, GetMonitorInfoW, GetStockObject, HDC, HFONT, InvalidateRect,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    SRCCOPY, SelectObject, SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
-    TrackMouseEvent, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_M, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RIGHT, VK_SPACE, VK_UP,
+    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, SetFocus, VK_DELETE, VK_DOWN,
+    VK_ESCAPE, VK_LEFT, VK_M, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::{
-    SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
+    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::fullscreen::is_cloaked;
+use super::gfx::Bmp;
+use super::glass::{Backdrop, BlurRegion, BlurShape};
 use super::running::{Operation, Window};
-use super::{Dock, WM_APP_WINDOWS_CLOSE, launch, with_dock};
-use crate::config::{Config, WindowList};
+use super::{
+    Dock, WM_APP_WINDOWS_CLOSE, WM_MOUSELEAVE, launch, lparam_point, track_mouse_leave, with_dock,
+};
+use crate::config::{BlurMode, Config, try_parse_color};
 use crate::i18n::tr;
 use layout::{Hit, Layout, contains, rect};
+use render::{Material, Painter, draw, pane_radius};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Choice {
@@ -49,6 +52,18 @@ pub(super) enum Choice {
     Minimize(usize),
     Close(usize),
     Launch,
+}
+
+impl Choice {
+    /// The row that is chosen, and what happens to its window.
+    fn operation(self) -> Option<(usize, Operation)> {
+        match self {
+            Choice::Activate(i) => Some((i, Operation::Activate)),
+            Choice::Minimize(i) => Some((i, Operation::Minimize)),
+            Choice::Close(i) => Some((i, Operation::Close)),
+            Choice::Launch => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,14 +77,30 @@ pub(super) struct Picker {
     pub hover: bool,
     source: Source,
     popup: Box<Popup>,
+    _only: OnlyOne,
 }
 
 const CLASS: PCWSTR = w!("GoliDeck.WindowList");
 const TIMER: usize = 1;
 const TITLE_MAX: usize = 240;
-const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 static OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Held from the moment a list is being opened until it is gone: calls in between
+/// dispatch messages that could open another one.
+struct OnlyOne;
+
+impl OnlyOne {
+    fn new() -> Option<Self> {
+        (!OPEN.swap(true, Ordering::SeqCst)).then_some(Self)
+    }
+}
+
+impl Drop for OnlyOne {
+    fn drop(&mut self) {
+        OPEN.store(false, Ordering::SeqCst);
+    }
+}
 
 thread_local! {
     static STATE: RefCell<Option<*mut Popup>> = const { RefCell::new(None) };
@@ -109,12 +140,14 @@ struct Popup {
     rows: Vec<Window>,
     minimized: Vec<bool>,
     gone: Vec<bool>,
-    icons: Vec<Option<Icon>>,
+    icons: Vec<Option<Bmp>>,
     thumbs: Vec<Option<Thumb>>,
     layout: Layout,
     selected: usize,
     hover: Option<Hit>,
-    dark: bool,
+    /// Where the pointer is along the pane, for the moving reflection.
+    pointer: Option<i32>,
+    reflects: bool,
     hover_mode: bool,
     entered: bool,
     left_at: Option<Instant>,
@@ -122,12 +155,44 @@ struct Popup {
     escape_down: bool,
     done: bool,
     choice: Option<Choice>,
-    font: HFONT,
+    painter: Painter,
+    backdrop: Rc<RefCell<Backdrop>>,
     tracking: bool,
 }
 
 impl Popup {
+    fn redraw(&mut self) {
+        if self.done {
+            return;
+        }
+        draw(self);
+        let pos = POINT {
+            x: self.layout.bounds.left - self.painter.pad,
+            y: self.layout.bounds.top - self.painter.pad,
+        };
+        if let Err(e) = self.painter.gfx.present(self.hwnd, pos, None, 255) {
+            crate::util::log(&format!("window list present failed: {e}"));
+        }
+    }
+
+    /// Blurs the desktop under the pane.
+    fn blur(&self, dark: bool) {
+        let b = self.layout.bounds;
+        // Stay just inside the antialiased rim, like the dock.
+        let region = BlurRegion {
+            left: b.left as f32 + 1.0,
+            top: b.top as f32 + 1.0,
+            right: b.right as f32 - 1.0,
+            bottom: b.bottom as f32 - 1.0,
+            shape: BlurShape::Rounded(pane_radius(&self.layout) - 1.0),
+        };
+        self.backdrop
+            .borrow_mut()
+            .update(BlurMode::Blur, dark, &[region], self.hwnd);
+    }
+
     fn page_changed(&mut self) {
+        self.painter.forget_labels();
         self.icons.clear();
         self.thumbs.clear();
         self.icons.resize_with(self.rows.len(), || None);
@@ -135,17 +200,24 @@ impl Popup {
         for i in self.layout.page(self.selected, self.rows.len()) {
             self.gone[i] = !alive(&self.rows[i]);
             if !self.gone[i] {
-                self.icons[i] = load_icon(&self.rows[i]);
+                let large = self.layout.icon > self.layout.px(16);
+                self.icons[i] =
+                    load_icon(&self.rows[i], large).and_then(|icon| self.painter.icon(icon.handle));
                 self.thumbs[i] = self.register(i);
             }
         }
-        unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
-        }
+        self.redraw();
     }
 
     fn register(&self, i: usize) -> Option<Thumb> {
         let preview = self.layout.preview(self.layout.cell(i))?;
+        let pad = self.painter.pad;
+        let preview = rect(
+            preview.left + pad,
+            preview.top + pad,
+            preview.right - preview.left,
+            preview.bottom - preview.top,
+        );
         if self.gone[i] || self.rows[i].minimized || protected(self.rows[i].hwnd) {
             return None;
         }
@@ -174,16 +246,13 @@ impl Popup {
                 let _ = ReleaseCapture();
             }
             let _ = ShowWindow(self.hwnd, SW_HIDE);
+            self.backdrop.borrow_mut().hide();
             let _ = PostMessageW(Some(self.owner), WM_APP_WINDOWS_CLOSE, WPARAM(0), LPARAM(0));
         }
     }
 
     fn choose(&mut self, choice: Choice) {
-        let index = match choice {
-            Choice::Activate(i) | Choice::Minimize(i) | Choice::Close(i) => Some(i),
-            Choice::Launch => None,
-        };
-        if let Some(i) = index {
+        if let Some((i, _)) = choice.operation() {
             if i >= self.rows.len() || self.gone[i] {
                 return;
             }
@@ -192,9 +261,7 @@ impl Popup {
                 Some(false) => {
                     self.gone[i] = true;
                     self.thumbs[i] = None;
-                    unsafe {
-                        let _ = InvalidateRect(Some(self.hwnd), None, false);
-                    }
+                    self.redraw();
                     return;
                 }
                 None => return,
@@ -214,9 +281,7 @@ impl Popup {
         if self.layout.page(self.selected, self.rows.len()) != before {
             self.page_changed();
         } else {
-            unsafe {
-                let _ = InvalidateRect(Some(self.hwnd), None, false);
-            }
+            self.redraw();
         }
     }
 
@@ -304,9 +369,15 @@ fn clip_title(title: &str) -> String {
     }
 }
 
-fn load_icon(row: &Window) -> Option<Icon> {
+/// `large` picks the big icon first, so it is not a stretched 16 px image.
+fn load_icon(row: &Window, large: bool) -> Option<Icon> {
     let h = HWND(row.hwnd as _);
-    for kind in [ICON_SMALL2, ICON_SMALL, ICON_BIG] {
+    let kinds = if large {
+        [ICON_BIG, ICON_SMALL2, ICON_SMALL]
+    } else {
+        [ICON_SMALL2, ICON_SMALL, ICON_BIG]
+    };
+    for kind in kinds {
         let mut result = 0usize;
         let sent = unsafe {
             SendMessageTimeoutW(
@@ -329,7 +400,12 @@ fn load_icon(row: &Window) -> Option<Icon> {
             });
         }
     }
-    for class in [GCLP_HICONSM, GCLP_HICON] {
+    let classes = if large {
+        [GCLP_HICON, GCLP_HICONSM]
+    } else {
+        [GCLP_HICONSM, GCLP_HICON]
+    };
+    for class in classes {
         let raw = unsafe { GetClassLongPtrW(h, class) };
         if raw != 0
             && let Ok(copy) = unsafe { CopyIcon(HICON(raw as _)) }
@@ -340,7 +416,7 @@ fn load_icon(row: &Window) -> Option<Icon> {
             });
         }
     }
-    file_icon(&row.path).or_else(|| unsafe {
+    file_icon(&row.path, large).or_else(|| unsafe {
         LoadIconW(None, IDI_APPLICATION).ok().map(|handle| Icon {
             handle,
             owned: false,
@@ -348,19 +424,24 @@ fn load_icon(row: &Window) -> Option<Icon> {
     })
 }
 
-fn file_icon(path: &str) -> Option<Icon> {
+fn file_icon(path: &str, large: bool) -> Option<Icon> {
     if path.is_empty() || path.starts_with("\\\\") || path.contains('\0') {
         return None;
     }
     let mut info = SHFILEINFOW::default();
     let wide = HSTRING::from(path);
+    let size = if large {
+        SHGFI_LARGEICON
+    } else {
+        SHGFI_SMALLICON
+    };
     let ok = unsafe {
         SHGetFileInfoW(
             &wide,
             FILE_ATTRIBUTE_NORMAL,
             Some(&mut info),
             std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES,
+            SHGFI_ICON | size | SHGFI_USEFILEATTRIBUTES,
         )
     };
     (ok != 0 && !info.hIcon.is_invalid()).then_some(Icon {
@@ -371,54 +452,57 @@ fn file_icon(path: &str) -> Option<Icon> {
 
 fn with_popup<R>(f: impl FnOnce(&mut Popup) -> R) -> Option<R> {
     STATE.with(|slot| {
-        // DestroyWindow re-enters the wndproc while finish() still holds the popup.
-        let ptr = (*slot.try_borrow().ok()?)?;
-        Some(f(unsafe { &mut *ptr }))
+        // Hiding the window re-enters the wndproc while `f` still holds the popup.
+        // The exclusive borrow lets such a message find no popup, never a second `&mut`.
+        let slot = slot.try_borrow_mut().ok()?;
+        Some(f(unsafe { &mut *(*slot)? }))
     })
 }
 
-fn point(lp: LPARAM) -> (i32, i32) {
-    (
-        (lp.0 & 0xFFFF) as i16 as i32,
-        ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
-    )
+/// Client coordinates relative to the pane. The window also holds the shadow around it.
+fn point(p: &Popup, lp: LPARAM) -> (i32, i32) {
+    let (x, y) = lparam_point(lp);
+    (x - p.painter.pad, y - p.painter.pad)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        // The shadow is not part of the list: the pointer belongs to what lies under it.
+        WM_NCHITTEST => {
+            let (x, y) = lparam_point(lp);
+            if with_popup(|p| !contains(p.layout.bounds, x, y)).unwrap_or(false) {
+                return LRESULT(HTTRANSPARENT as isize);
+            }
+        }
         WM_MOUSEACTIVATE if with_popup(|p| p.hover_mode).unwrap_or(false) => {
             return LRESULT(MA_NOACTIVATE as isize);
         }
-        WM_PAINT => {
-            with_popup(paint);
-            return LRESULT(0);
-        }
-        WM_ERASEBKGND => return LRESULT(1),
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             with_popup(|p| on_key(p, wp.0 as u16));
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
-            let (x, y) = point(lp);
-            with_popup(|p| on_move(p, x, y));
+            with_popup(|p| {
+                let (x, y) = point(p, lp);
+                on_move(p, x, y);
+            });
             return LRESULT(0);
         }
-        WM_MOUSELEAVE_MSG => {
+        WM_MOUSELEAVE => {
             with_popup(|p| {
                 p.tracking = false;
                 p.hover = None;
+                p.pointer = None;
                 if p.hover_mode && p.entered {
                     p.left_at = Some(Instant::now());
                 }
-                unsafe {
-                    let _ = InvalidateRect(Some(p.hwnd), None, false);
-                }
+                p.redraw();
             });
             return LRESULT(0);
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
-            let (x, y) = point(lp);
             with_popup(|p| {
+                let (x, y) = point(p, lp);
                 let w = p.layout.bounds.right - p.layout.bounds.left;
                 let h = p.layout.bounds.bottom - p.layout.bounds.top;
                 if x < 0 || y < 0 || x >= w || y >= h {
@@ -428,8 +512,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
-            let (x, y) = point(lp);
             with_popup(|p| {
+                let (x, y) = point(p, lp);
                 if let Some(hit) = p.layout.hit(&p.minimized, p.selected, (x, y)) {
                     p.apply(hit);
                 }
@@ -437,11 +521,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_MBUTTONUP => {
-            let (x, y) = point(lp);
             with_popup(|p| {
-                if let Some(Hit::Choose(
-                    Choice::Activate(i) | Choice::Minimize(i) | Choice::Close(i),
-                )) = p.layout.hit(&p.minimized, p.selected, (x, y))
+                let (x, y) = point(p, lp);
+                if let Some(Hit::Choose(choice)) =
+                    p.layout.hit(&p.minimized, p.selected, (x, y))
+                    && let Some((i, _)) = choice.operation()
                     && i < p.rows.len()
                     && !p.rows[i].minimized
                 {
@@ -509,26 +593,27 @@ fn on_key(p: &mut Popup, key: u16) {
 
 fn on_move(p: &mut Popup, x: i32, y: i32) {
     let hit = p.layout.hit(&p.minimized, p.selected, (x, y));
-    if p.hover != hit {
-        p.hover = hit;
-        unsafe {
-            let _ = InvalidateRect(Some(p.hwnd), None, false);
-        }
+    let (w, h) = p.layout.size();
+    // A clicked list captures the mouse and also hears about moves far outside.
+    let inside = contains(rect(0, 0, w, h), x, y);
+    let pointer = (p.reflects && inside).then_some(x);
+    let moved = match (p.pointer, pointer) {
+        (Some(old), Some(new)) => old.abs_diff(new) >= 2,
+        (old, new) => old != new,
+    };
+    if moved {
+        p.pointer = pointer;
     }
-    if p.hover_mode {
+    if moved || p.hover != hit {
+        p.hover = hit;
+        p.redraw();
+    }
+    if p.hover_mode && inside {
         p.entered = true;
         p.left_at = None;
     }
     if !p.tracking {
-        let mut tme = TRACKMOUSEEVENT {
-            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: TME_LEAVE,
-            hwndTrack: p.hwnd,
-            dwHoverTime: 0,
-        };
-        if unsafe { TrackMouseEvent(&mut tme).is_ok() } {
-            p.tracking = true;
-        }
+        p.tracking = track_mouse_leave(p.hwnd);
     }
 }
 
@@ -584,246 +669,8 @@ fn on_timer(p: &mut Popup) {
         }
     }
     if dirty {
-        unsafe {
-            let _ = InvalidateRect(Some(p.hwnd), None, false);
-        }
+        p.redraw();
     }
-}
-
-fn paint(p: &mut Popup) {
-    unsafe {
-        let mut ps = PAINTSTRUCT::default();
-        let hdc = BeginPaint(p.hwnd, &mut ps);
-        let w = p.layout.bounds.right - p.layout.bounds.left;
-        let h = p.layout.bounds.bottom - p.layout.bounds.top;
-        let mem = CreateCompatibleDC(Some(hdc));
-        let bmp = CreateCompatibleBitmap(hdc, w.max(1), h.max(1));
-        let old_bmp = SelectObject(mem, bmp.into());
-        let old_font = SelectObject(mem, p.font.into());
-        draw(p, mem, w, h);
-        let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
-        SelectObject(mem, old_font);
-        SelectObject(mem, old_bmp);
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(mem);
-        let _ = EndPaint(p.hwnd, &ps);
-    }
-}
-
-fn draw(p: &Popup, hdc: HDC, w: i32, h: i32) {
-    let (bg, fg, muted, sel) = if p.dark {
-        (
-            [32, 34, 40],
-            [236, 236, 236],
-            [168, 172, 180],
-            [58, 74, 104],
-        )
-    } else {
-        (
-            [246, 247, 249],
-            [28, 30, 36],
-            [90, 96, 108],
-            [214, 226, 244],
-        )
-    };
-    fill(hdc, rect(0, 0, w, h), bg);
-    unsafe {
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, rgb(fg));
-    }
-    let page = p.layout.page(p.selected, p.rows.len());
-    for i in page.clone() {
-        let cell = p.layout.cell(i);
-        let hot = p.hover.is_some_and(|hit| {
-            matches!(
-                hit,
-                Hit::Choose(Choice::Activate(j) | Choice::Minimize(j) | Choice::Close(j)) if j == i
-            )
-        });
-        if i == p.selected || hot {
-            fill(hdc, cell, sel);
-        }
-        draw_row(p, hdc, i, cell, fg, muted);
-    }
-    if let Some(r) = p.layout.launch {
-        if p.hover == Some(Hit::Choose(Choice::Launch)) {
-            fill(hdc, r, sel);
-        }
-        text(hdc, r, tr("Launch", "起動"), true);
-    }
-    let pages = p.rows.len().div_ceil(p.layout.capacity.max(1)).max(1);
-    let current = p.selected / p.layout.capacity.max(1) + 1;
-    let mid = rect(
-        p.layout.prev.right,
-        p.layout.prev.top,
-        (p.layout.next.left - p.layout.prev.right).max(0),
-        p.layout.line,
-    );
-    text(hdc, mid, &format!("{current} / {pages}"), true);
-    if page.start > 0 {
-        text(hdc, p.layout.prev, "<", true);
-    }
-    if page.end < p.rows.len() {
-        text(hdc, p.layout.next, ">", true);
-    }
-}
-
-fn draw_row(p: &Popup, hdc: HDC, i: usize, cell: RECT, fg: [u8; 3], muted: [u8; 3]) {
-    let row = &p.rows[i];
-    let gone = p.gone[i];
-    let title = if gone {
-        tr("Unavailable", "利用できません").to_string()
-    } else {
-        clip_title(&row.title)
-    };
-    let mark = if gone {
-        ""
-    } else if row.minimized {
-        tr("Minimized", "最小化")
-    } else if row.active {
-        tr("Active", "使用中")
-    } else {
-        ""
-    };
-    unsafe {
-        SetTextColor(hdc, rgb(if gone || row.minimized { muted } else { fg }));
-    }
-    let buttons = p.layout.line * (1 + i32::from(p.layout.close));
-    match p.layout.kind {
-        WindowList::Text | WindowList::Details => {
-            let icon = p.layout.icon.min(cell.bottom - cell.top - 4).max(1);
-            let ix = cell.left + 4;
-            let iy = cell.top + (cell.bottom - cell.top - icon) / 2;
-            draw_icon(p, hdc, i, ix, iy, icon);
-            let left = ix + icon + 6;
-            let right = cell.right - buttons - 4;
-            if p.layout.kind == WindowList::Details {
-                let mut title_rc = RECT {
-                    left,
-                    top: cell.top + 2,
-                    right,
-                    bottom: cell.top + p.layout.line,
-                };
-                text_in(hdc, &mut title_rc, &title, false);
-                let detail = if mark.is_empty() {
-                    short_path(&row.path)
-                } else {
-                    format!("{mark}  {}", short_path(&row.path))
-                };
-                let mut detail_rc = RECT {
-                    left,
-                    top: title_rc.bottom,
-                    right,
-                    bottom: cell.bottom - 2,
-                };
-                unsafe {
-                    SetTextColor(hdc, rgb(muted));
-                }
-                text_in(hdc, &mut detail_rc, &detail, false);
-            } else {
-                let label = if mark.is_empty() {
-                    title
-                } else {
-                    format!("{title}  ({mark})")
-                };
-                let mut rc = RECT {
-                    left,
-                    top: cell.top,
-                    right,
-                    bottom: cell.bottom,
-                };
-                text_in(hdc, &mut rc, &label, false);
-            }
-        }
-        WindowList::Strip | WindowList::Grid | WindowList::Icons => {
-            if let Some(preview) = p.layout.preview(cell) {
-                let live = p.thumbs.get(i).and_then(|t| t.as_ref()).is_some();
-                if !live {
-                    fill(
-                        hdc,
-                        preview,
-                        if p.dark {
-                            [22, 24, 30]
-                        } else {
-                            [228, 230, 234]
-                        },
-                    );
-                    let side = p
-                        .layout
-                        .icon
-                        .min(preview.bottom - preview.top)
-                        .min(preview.right - preview.left)
-                        .max(1);
-                    let x = preview.left + (preview.right - preview.left - side) / 2;
-                    let y = preview.top + (preview.bottom - preview.top - side) / 2;
-                    draw_icon(p, hdc, i, x, y, side);
-                }
-            } else {
-                let side = p.layout.icon;
-                let x = cell.left + (cell.right - cell.left - side) / 2;
-                let y = cell.top + p.layout.line + 2;
-                draw_icon(p, hdc, i, x, y, side);
-            }
-            if p.layout.titles || gone {
-                let mut rc = RECT {
-                    left: cell.left + 2,
-                    top: cell.bottom - p.layout.line,
-                    right: cell.right - 2,
-                    bottom: cell.bottom,
-                };
-                text_in(hdc, &mut rc, &title, true);
-            }
-        }
-    }
-    if !gone && !row.minimized {
-        text(hdc, p.layout.button(cell, false), "–", true);
-    }
-    if p.layout.close && !gone {
-        text(hdc, p.layout.button(cell, true), "×", true);
-    }
-}
-
-fn draw_icon(p: &Popup, hdc: HDC, i: usize, x: i32, y: i32, side: i32) {
-    if let Some(icon) = p.icons.get(i).and_then(|v| v.as_ref()) {
-        unsafe {
-            let _ = DrawIconEx(hdc, x, y, icon.handle, side, side, 0, None, DI_NORMAL);
-        }
-    }
-}
-
-fn short_path(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-fn text(hdc: HDC, rc: RECT, s: &str, center: bool) {
-    let mut rc = rc;
-    text_in(hdc, &mut rc, s, center);
-}
-
-fn text_in(hdc: HDC, rc: &mut RECT, s: &str, center: bool) {
-    let mut wide: Vec<u16> = s.encode_utf16().collect();
-    let mut flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
-    if center {
-        flags |= DT_CENTER;
-    }
-    unsafe {
-        DrawTextW(hdc, &mut wide, rc, flags);
-    }
-}
-
-fn fill(hdc: HDC, rc: RECT, color: [u8; 3]) {
-    unsafe {
-        SetDCBrushColor(hdc, rgb(color));
-        let brush = windows::Win32::Graphics::Gdi::HBRUSH(GetStockObject(DC_BRUSH).0);
-        let _ = FillRect(hdc, &rc, brush);
-    }
-}
-
-fn rgb(c: [u8; 3]) -> COLORREF {
-    COLORREF(u32::from(c[0]) | (u32::from(c[1]) << 8) | (u32::from(c[2]) << 16))
 }
 
 fn ensure_class() -> bool {
@@ -885,36 +732,32 @@ impl Picker {
     }
 
     fn close(mut self) -> (Source, Option<Choice>, Vec<Window>) {
-        self.popup.finish(self.popup.choice);
-        let choice = self.popup.choice;
-        let rows = std::mem::take(&mut self.popup.rows);
-        self.release();
-        (self.source, choice, rows)
-    }
-
-    fn release(&mut self) {
+        // From here on, messages of the window find no popup.
         STATE.with(|slot| *slot.borrow_mut() = None);
-        OPEN.store(false, Ordering::SeqCst);
+        self.popup.finish(self.popup.choice);
+        let rows = std::mem::take(&mut self.popup.rows);
+        (self.source, self.popup.choice, rows)
+    }
+}
+
+impl Drop for Picker {
+    fn drop(&mut self) {
+        STATE.with(|slot| *slot.borrow_mut() = None);
         self.popup.thumbs.clear();
         self.popup.icons.clear();
         unsafe {
             if IsWindow(Some(self.popup.hwnd)).as_bool() {
                 let _ = DestroyWindow(self.popup.hwnd);
             }
-            if !self.popup.font.is_invalid() {
-                let _ = DeleteObject(self.popup.font.into());
-                self.popup.font = HFONT::default();
-            }
         }
     }
 }
 
-impl Drop for Picker {
-    fn drop(&mut self) {
-        if OPEN.load(Ordering::SeqCst) {
-            self.release();
-        }
-    }
+/// How the picker was asked for.
+struct Request {
+    source: Source,
+    can_launch: bool,
+    hover: bool,
 }
 
 /// Opens the picker. `None` means cancel, reentry, or a work area that cannot fit a row.
@@ -923,34 +766,35 @@ fn open(
     rows: &[Window],
     cfg: &Config,
     dark: bool,
-    can_launch: bool,
-    hover: bool,
-    source: Source,
+    request: Request,
+    backdrop: Rc<RefCell<Backdrop>>,
 ) -> Option<Picker> {
-    if OPEN.swap(true, Ordering::SeqCst) {
-        return None;
-    }
+    let Request {
+        source,
+        can_launch,
+        hover,
+    } = request;
+    let only = OnlyOne::new()?;
     if (rows.is_empty() && !can_launch) || unsafe { !IsWindow(Some(owner)).as_bool() } {
-        OPEN.store(false, Ordering::SeqCst);
         return None;
     }
     let mut cursor = POINT::default();
-    if unsafe { GetCursorPos(&mut cursor) }.is_err() {
-        OPEN.store(false, Ordering::SeqCst);
-        return None;
-    }
-    let Some((work, dpi)) = work_area(cursor) else {
-        OPEN.store(false, Ordering::SeqCst);
-        return None;
-    };
-    let Some(layout) = Layout::new(cfg, rows.len().max(1), can_launch, cursor, work, dpi) else {
-        OPEN.store(false, Ordering::SeqCst);
-        return None;
-    };
+    unsafe { GetCursorPos(&mut cursor) }.ok()?;
+    let (work, dpi) = work_area(cursor)?;
+    let layout = Layout::new(cfg, rows.len(), can_launch, cursor, work, dpi)?;
     if !ensure_class() {
-        OPEN.store(false, Ordering::SeqCst);
         return None;
     }
+    let lightweight = cfg.effects.lightweight;
+    let material = Material {
+        dark,
+        color: try_parse_color(&cfg.running.list_color),
+        opacity: f32::from(cfg.running.list_opacity) / 100.0,
+        lightweight,
+    };
+    let painter = Painter::new(&layout, material)
+        .inspect_err(|e| crate::util::log(&format!("window list: {e}")))
+        .ok()?;
 
     let snapshot = rows.to_vec();
     let selected = snapshot
@@ -958,29 +802,10 @@ fn open(
         .position(|w| w.active && !w.minimized)
         .unwrap_or(0)
         .min(snapshot.len().saturating_sub(1));
-    let font = unsafe {
-        CreateFontW(
-            -((12 * dpi as i32 + 48) / 96),
-            0,
-            0,
-            0,
-            FW_NORMAL.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            u32::from(FF_DONTCARE.0),
-            &HSTRING::from("Yu Gothic UI"),
-        )
-    };
-    let ex = if hover {
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE
-    } else {
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST
-    };
+    let mut ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+    if hover {
+        ex |= WS_EX_NOACTIVATE;
+    }
     let hwnd = unsafe {
         CreateWindowExW(
             ex,
@@ -997,16 +822,7 @@ fn open(
             None,
         )
     }
-    .ok()
-    .or_else(|| {
-        OPEN.store(false, Ordering::SeqCst);
-        if !font.is_invalid() {
-            unsafe {
-                let _ = DeleteObject(font.into());
-            }
-        }
-        None
-    })?;
+    .ok()?;
 
     let mut popup = Box::new(Popup {
         hwnd,
@@ -1019,7 +835,8 @@ fn open(
         layout,
         selected,
         hover: None,
-        dark,
+        pointer: None,
+        reflects: !lightweight,
         hover_mode: hover,
         entered: false,
         left_at: None,
@@ -1027,7 +844,8 @@ fn open(
         escape_down: unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0,
         done: false,
         choice: None,
-        font,
+        painter,
+        backdrop,
         tracking: false,
     });
     STATE.with(|slot| *slot.borrow_mut() = Some(popup.as_mut() as *mut Popup));
@@ -1043,10 +861,15 @@ fn open(
             let _ = SetCapture(hwnd);
         }
     }
+    if !lightweight {
+        // After activation, so nothing can slip between the list and its blur.
+        popup.blur(dark);
+    }
     Some(Picker {
         hover,
         source,
         popup,
+        _only: only,
     })
 }
 
@@ -1087,13 +910,9 @@ impl Dock {
                     Some(child) => self.filtered_windows(self.running.child_windows(index, child)),
                     None => self.filtered_windows(self.running.item_windows(index)),
                 };
-                let can_launch = self.cfg.items.get(index).is_some_and(|item| match child {
-                    Some(child) => item
-                        .children
-                        .get(child)
-                        .is_some_and(super::running::can_launch_item),
-                    None => super::running::can_launch_item(item),
-                });
+                let can_launch = self
+                    .item_or_child(index, child)
+                    .is_some_and(super::running::can_launch_item);
                 (rows, can_launch, Some(index))
             }
             Source::Minimized => (
@@ -1106,7 +925,16 @@ impl Dock {
             return;
         }
         let Some(picker) = open(
-            self.hwnd, &rows, &self.cfg, self.dark, can_launch, hover, source,
+            self.hwnd,
+            &rows,
+            &self.cfg,
+            self.dark,
+            Request {
+                source,
+                can_launch,
+                hover,
+            },
+            self.windows_backdrop.clone(),
         ) else {
             return;
         };
@@ -1125,35 +953,19 @@ impl Dock {
         self.windows_hwnd = HWND::default();
         self.running.shown = None;
         let Some(choice) = choice else { return };
-        match choice {
-            Choice::Activate(i) | Choice::Minimize(i) | Choice::Close(i) => {
+        match choice.operation() {
+            Some((i, op)) => {
                 let Some(row) = rows.get(i) else { return };
-                let op = match choice {
-                    Choice::Activate(_) => Operation::Activate,
-                    Choice::Minimize(_) => Operation::Minimize,
-                    Choice::Close(_) => Operation::Close,
-                    Choice::Launch => return,
-                };
                 if !self.running.operate(row, op) {
                     self.open_windows(source, false);
                 }
             }
-            Choice::Launch => {
-                if let Source::Item { index, child } = source {
-                    let item = match child {
-                        Some(child) => self
-                            .cfg
-                            .items
-                            .get(index)
-                            .and_then(|g| g.children.get(child))
-                            .cloned(),
-                        None => self.cfg.items.get(index).cloned(),
-                    };
-                    if let Some(item) = item
-                        && super::running::can_launch_item(&item)
-                    {
-                        launch::launch(&item, Vec::new());
-                    }
+            None => {
+                if let Source::Item { index, child } = source
+                    && let Some(item) = self.item_or_child(index, child)
+                    && super::running::can_launch_item(item)
+                {
+                    launch::launch(item, Vec::new());
                 }
             }
         }
@@ -1249,9 +1061,12 @@ mod tests {
                 &[],
                 &cfg,
                 true,
-                true,
-                false,
-                Source::Minimized
+                Request {
+                    source: Source::Minimized,
+                    can_launch: true,
+                    hover: false,
+                },
+                Rc::new(RefCell::new(Backdrop::new())),
             )
             .is_none()
         );

@@ -15,7 +15,7 @@ use windows_numerics::Matrix3x2;
 use super::gfx::{Bitmap, Canvas, Mask, Ramp, RectF, rectf};
 use super::glass::{BlurRegion, BlurShape};
 use super::layout::Slot;
-use super::{Bmp, Dock, DropAt, ScrollDir, SlotRef, ease, shapes};
+use super::{Bmp, Dock, DropAt, FrameLayout, ScrollDir, SlotRef, ease, shapes};
 use crate::config::{
     BlurMode, ClickEffect, DockBackground, Edge, IconShape, IconStyle, ItemKind, LabelMode,
     ShowEffect, ZoomEffect, parse_color, try_parse_color,
@@ -59,8 +59,23 @@ fn plate_blur_region(style: &IconStyle, left: f32, top: f32, size: f32) -> Optio
 /// Picture of an item to draw in a slot.
 enum Pic<'a> {
     Item(usize),
-    Ghost(&'a super::IconRes, bool),
+    Ghost(&'a super::IconRes),
     Minimized,
+}
+
+/// What the pointer does to a frame.
+struct Hover {
+    slot: Option<usize>,
+    /// How far the effects on that slot have come in (0..1).
+    amount: f32,
+    /// The slot whose label is shown because of the pointer.
+    label: Option<usize>,
+}
+
+/// The slots are drawn in two passes: the fixed ones first, then those that scroll
+/// inside `clip` (if the scrollable section is longer than its place).
+fn slot_passes(clip: Option<&RectF>) -> impl Iterator<Item = Option<&RectF>> {
+    std::iter::once(None).chain(clip.map(Some))
 }
 
 impl Dock {
@@ -168,6 +183,11 @@ impl Dock {
         )
     }
 
+    /// Dark lines and highlights on a light background instead of light ones on a dark one.
+    pub(crate) fn light_theme(&self) -> bool {
+        self.uses_theme_colors() && !self.dark
+    }
+
     fn glass_radius(&self) -> f32 {
         (self.cfg.glass.corner_radius as f32 * self.geom.scale)
             .min(self.geom.bg_thick * 0.5)
@@ -236,7 +256,7 @@ impl Dock {
     }
 
     /// 9-slice drawing of a skin image.
-    fn draw_nine(cv: &mut Canvas, img: &Bitmap, m: [f32; 4], dst: RectF, scale: f32, opacity: f32) {
+    pub(super) fn draw_nine(cv: &mut Canvas, img: &Bitmap, m: [f32; 4], dst: RectF, scale: f32, opacity: f32) {
         let (iw, ih) = img.size();
         let (l, t, r, b) = (dst.left, dst.top, dst.right, dst.bottom);
         let (dw, dh) = (r - l, b - t);
@@ -357,132 +377,116 @@ impl Dock {
         }
     }
 
-    /// Device line of the icons' base (where reflections are mirrored), and the
-    /// transform that mirrors across it.
-    fn mirror(&self, base: f32) -> (Matrix3x2, Ramp, f32) {
+    /// The transform that mirrors across the icons' base line toward the screen edge,
+    /// and how the reflection fades out there.
+    fn mirror(&self, base: f32) -> (Matrix3x2, Ramp) {
         let g = &self.geom;
-        let (w, h) = (g.w as f32, g.h as f32);
-        let reflect_len = g.size * self.cfg.effects.reflection_size as f32 / 100.0;
-        let a0 = self.cfg.effects.reflection_opacity as f32 / 100.0;
-        match g.edge {
-            Edge::Bottom => {
-                let y = h - base;
-                (
-                    Matrix3x2 {
-                        m11: 1.0,
-                        m12: 0.0,
-                        m21: 0.0,
-                        m22: -1.0,
-                        m31: 0.0,
-                        m32: 2.0 * y,
-                    },
-                    Ramp {
-                        along_y: true,
-                        from: y,
-                        to: y + reflect_len,
-                        a0,
-                        a1: 0.0,
-                    },
-                    reflect_len,
-                )
-            }
-            Edge::Top => (
-                Matrix3x2 {
-                    m11: 1.0,
-                    m12: 0.0,
-                    m21: 0.0,
-                    m22: -1.0,
-                    m31: 0.0,
-                    m32: 2.0 * base,
-                },
-                Ramp {
-                    along_y: true,
-                    from: base,
-                    to: base - reflect_len,
-                    a0,
-                    a1: 0.0,
-                },
-                reflect_len,
-            ),
-            Edge::Left => (
-                Matrix3x2 {
-                    m11: -1.0,
-                    m12: 0.0,
-                    m21: 0.0,
-                    m22: 1.0,
-                    m31: 2.0 * base,
-                    m32: 0.0,
-                },
-                Ramp {
-                    along_y: false,
-                    from: base,
-                    to: base - reflect_len,
-                    a0,
-                    a1: 0.0,
-                },
-                reflect_len,
-            ),
-            Edge::Right => {
-                let x = w - base;
-                (
-                    Matrix3x2 {
-                        m11: -1.0,
-                        m12: 0.0,
-                        m21: 0.0,
-                        m22: 1.0,
-                        m31: 2.0 * x,
-                        m32: 0.0,
-                    },
-                    Ramp {
-                        along_y: false,
-                        from: x,
-                        to: x + reflect_len,
-                        a0,
-                        a1: 0.0,
-                    },
-                    reflect_len,
-                )
-            }
+        let fx = &self.cfg.effects;
+        let along_y = g.edge.is_horizontal();
+        // Device position of the base line, and the direction of the screen edge.
+        let (from, direction) = match g.edge {
+            Edge::Bottom => (g.h as f32 - base, 1.0),
+            Edge::Right => (g.w as f32 - base, 1.0),
+            Edge::Top | Edge::Left => (base, -1.0),
+        };
+        let mut m = Matrix3x2::identity();
+        if along_y {
+            (m.m22, m.m32) = (-1.0, 2.0 * from);
+        } else {
+            (m.m11, m.m31) = (-1.0, 2.0 * from);
         }
+        let ramp = Ramp {
+            along_y,
+            from,
+            to: from + direction * (g.size * fx.reflection_size as f32 / 100.0),
+            a0: fx.reflection_opacity as f32 / 100.0,
+            a1: 0.0,
+        };
+        (m, ramp)
     }
 
+    /// Draws the frame for the current state and shows it.
     pub(crate) fn render(&mut self) {
         self.layout = self.compute_layout();
         self.ensure_skin_bitmaps();
         self.ensure_effect_bitmaps();
         self.ensure_minimized_icon();
         let lay = self.layout.clone();
-        let g = self.geom;
         let now = Instant::now();
-        let peak = (g.zoom_size / g.size.max(1.0) - 1.0).max(0.0);
-        let fx = self.cfg.effects.clone();
-        let reveal = ease(self.reveal);
         // "Zoom" transition: icons grow out of the screen edge.
-        let show_scale = if fx.show_effect == ShowEffect::Zoom {
-            0.5 + 0.5 * reveal
+        let show_scale = if self.cfg.effects.show_effect == ShowEffect::Zoom {
+            0.5 + 0.5 * ease(self.reveal)
         } else {
             1.0
         };
+        let hover = self.frame_hover(&lay);
+        let alpha = self.window_alpha();
+        let full = self.full_present || alpha != self.last_alpha;
+        let dirty = self.dirty_band(&lay, hover.label, full);
 
-        let hovered_slot = if self.hovering {
-            lay.hit(self.mouse_along)
-        } else {
-            None
-        };
-        let hover_amount = if self.cfg.icons.zoom_effect == ZoomEffect::None || peak <= 0.0 {
-            if self.hovering { 1.0 } else { 0.0 }
-        } else {
-            self.zoom
-        };
-        let mode = self.cfg.style.label_mode;
-        let hover_label = hovered_slot.filter(|&si| {
-            mode == LabelMode::Hover
+        let mut surf = std::mem::replace(&mut self.gfx.surf, super::gfx::Surface::detached());
+        let mut cv = surf.canvas();
+        cv.clear(dirty);
+        self.icon_blur.clear();
+        if self.reveal > 0.0 {
+            // Invisible (alpha 1/255) fill so the whole dock area receives the mouse.
+            let hit = self.local_rectf(lay.bg_a0, lay.bg_a1, 0.0, lay.hover_top);
+            cv.fill_rect(&hit, [0, 0, 0], 1.0 / 255.0);
+            self.draw_live_glass(&mut cv, &lay, now);
+            self.draw_background(&mut cv, &lay, hover.amount);
+            // Only the scrollable section is clipped, not the fixed items around it.
+            let g = self.geom;
+            let clip = lay
+                .clip
+                .map(|(c0, c1)| self.local_rectf(c0, c1, -g.thick, g.thick * 2.0));
+            self.draw_dividers(&mut cv, &lay, clip.as_ref());
+            self.icon_blur = self.draw_icons(&mut cv, &lay, &hover, clip.as_ref(), show_scale, now);
+            self.draw_scroll_hints(&mut cv, &lay);
+            self.draw_dragged_item(&mut cv, &lay);
+            self.draw_labels(&mut cv, &lay, hover.label, show_scale);
+        } else if !self.offscreen {
+            self.live_glass.stop(self.hwnd);
+        }
+        self.gfx.surf = surf;
+
+        if !self.offscreen {
+            let pos = POINT { x: self.geom.x, y: self.geom.y };
+            let dirty = if full { None } else { Some(dirty) };
+            if let Err(e) = self.gfx.present(self.hwnd, pos, dirty, alpha) {
+                crate::util::log(&format!("present failed: {e}"));
+                self.full_present = true;
+                if self.live_glass.active() {
+                    // Retry once without the sampled layer; don't spin on a lost window.
+                    self.live_glass.fail(self.hwnd);
+                    self.needs_redraw = true;
+                    self.update_backdrop(&lay);
+                }
+                return;
+            }
+            self.update_backdrop(&lay);
+        }
+        self.last_alpha = alpha;
+        self.full_present = false;
+    }
+
+    fn frame_hover(&self, lay: &FrameLayout) -> Hover {
+        let slot = self.hovering.then(|| lay.hit(self.mouse_along)).flatten();
+        let grows = self.cfg.icons.zoom_effect != ZoomEffect::None
+            && self.geom.zoom_size / self.geom.size.max(1.0) > 1.0;
+        let amount = if grows { self.zoom } else { self.hovering as u8 as f32 };
+        let label = slot.filter(|&si| {
+            self.cfg.style.label_mode == LabelMode::Hover
                 && self.drag.is_none()
                 && self.reveal > 0.99
                 && self.ext_drag.as_ref().is_none_or(|e| matches!(e.at, DropAt::Onto(_)))
                 && matches!(lay.order[si], SlotRef::Item(i) if !self.cfg.items[i].kind.is_divider() && !self.effects.contains_key(&i))
         });
+        Hover { slot, amount, label }
+    }
 
+    /// The part of the window that this frame or the one before it draws on.
+    fn dirty_band(&mut self, lay: &FrameLayout, hover_label: Option<usize>, full: bool) -> RECT {
+        let g = self.geom;
         // Closing a drag gap shrinks the background before the icons finish
         // gliding. Include their actual slots (also the persistent label clips)
         // in last_dirty. The scroll viewport already clips its slots inside the bar.
@@ -494,18 +498,15 @@ impl Dock {
                 a1 = a1.max(slot.end());
             }
         }
-        let glow_reach = if fx.glow_on() || self.cfg.behavior.click_effect == ClickEffect::Flash {
-            g.zoom_size * 0.6
-        } else {
-            0.0
-        };
-        a0 -= 2.0 + glow_reach;
-        a1 += 2.0 + glow_reach;
-        if self.uses_glass() {
-            let pad = self.glass_bmp.as_ref().map(|b| b.2).unwrap_or(0.0);
-            a0 -= pad;
-            a1 += pad;
+        let mut reach = 2.0;
+        if self.cfg.effects.glow_on() || self.cfg.behavior.click_effect == ClickEffect::Flash {
+            reach += g.zoom_size * 0.6;
         }
+        if self.uses_glass() {
+            reach += self.glass_bmp.as_ref().map_or(0.0, |b| b.2);
+        }
+        a0 -= reach;
+        a1 += reach;
         if let Some(si) = hover_label {
             let c = lay.slots[si].center();
             let half = if g.edge.is_horizontal() {
@@ -520,383 +521,315 @@ impl Dock {
             a0 = a0.min(self.mouse_along - g.zoom_size);
             a1 = a1.max(self.mouse_along + g.zoom_size);
         }
-        let mut dirty = self.band_rect(a0, a1);
-        if let Some(prev) = self.last_dirty.replace(dirty) {
-            dirty = RECT {
-                left: dirty.left.min(prev.left),
-                top: dirty.top.min(prev.top),
-                right: dirty.right.max(prev.right),
-                bottom: dirty.bottom.max(prev.bottom),
-            };
-        }
-        let alpha = self.window_alpha();
-        let full = self.full_present || alpha != self.last_alpha;
+        let now = self.band_rect(a0, a1);
+        let before = self.last_dirty.replace(now).unwrap_or(now);
         if full {
-            dirty = RECT {
-                left: 0,
-                top: 0,
-                right: g.w,
-                bottom: g.h,
-            };
+            return RECT { left: 0, top: 0, right: g.w, bottom: g.h };
         }
-
-        let mut surf = std::mem::replace(&mut self.gfx.surf, super::gfx::Surface::detached());
-        let mut cv = surf.canvas();
-        cv.clear(dirty);
-        let mut icon_blur = Vec::new();
-
-        if !self.offscreen && self.reveal <= 0.0 {
-            self.live_glass.stop(self.hwnd);
+        RECT {
+            left: now.left.min(before.left),
+            top: now.top.min(before.top),
+            right: now.right.max(before.right),
+            bottom: now.bottom.max(before.bottom),
         }
-        if self.reveal > 0.0 {
-            // Invisible (alpha 1/255) fill so the whole dock area receives the mouse.
-            let hit = self.local_rectf(lay.bg_a0, lay.bg_a1, 0.0, lay.hover_top);
-            cv.fill_rect(&hit, [0, 0, 0], 1.0 / 255.0);
+    }
 
-            // Background.
-            let bg_mode = self.effective_background();
-            let bg_opacity = self.cfg.style.skin_opacity as f32 / 100.0;
-            if !self.offscreen {
-                let dst = self.local_rectf(
-                    lay.bg_a0.round(),
-                    lay.bg_a1.round(),
-                    lay.c0.round(),
-                    (lay.c0 + g.bg_thick).round(),
-                );
-                let capture = self.live_capture(dst, &lay, now);
-                if let Some(image) = self.live_glass.prepare(self.hwnd, capture) {
-                    cv.draw_bitmap(image, &dst, bg_opacity, None);
+    fn background_opacity(&self) -> f32 {
+        self.cfg.style.skin_opacity as f32 / 100.0
+    }
+
+    /// The desktop refracted by the glass, if that is on and available.
+    fn draw_live_glass(&mut self, cv: &mut Canvas, lay: &FrameLayout, now: Instant) {
+        if self.offscreen {
+            return;
+        }
+        let dst = self.local_rectf(
+            lay.bg_a0.round(),
+            lay.bg_a1.round(),
+            lay.c0.round(),
+            (lay.c0 + self.geom.bg_thick).round(),
+        );
+        let capture = self.live_capture(dst, lay, now);
+        let opacity = self.background_opacity();
+        if let Some(image) = self.live_glass.prepare(self.hwnd, capture) {
+            cv.draw_bitmap(image, &dst, opacity, None);
+        }
+    }
+
+    fn draw_background(&self, cv: &mut Canvas, lay: &FrameLayout, hover_amount: f32) {
+        let g = self.geom;
+        let opacity = self.background_opacity();
+        cv.set_transform(self.skin_transform());
+        let bg = self.bottom_space(lay.bg_a0, lay.bg_a1, lay.c0, lay.c0 + g.bg_thick);
+        match self.effective_background() {
+            DockBackground::None => {}
+            DockBackground::Skin => {
+                if let (Some(ns), Some(bmp)) = (
+                    &self.skin.background,
+                    self.skin_bmps.as_ref().and_then(|b| b.0.as_ref()),
+                ) {
+                    Self::draw_nine(cv, bmp, ns.margins, bg, g.scale, opacity);
                 }
             }
-            cv.set_transform(self.skin_transform());
-            let bg = self.bottom_space(lay.bg_a0, lay.bg_a1, lay.c0, lay.c0 + g.bg_thick);
-            match bg_mode {
-                DockBackground::None => {}
-                DockBackground::Skin => {
-                    if let (Some(ns), Some(bmp)) = (
-                        &self.skin.background,
-                        self.skin_bmps.as_ref().and_then(|b| b.0.as_ref()),
-                    ) {
-                        Self::draw_nine(&mut cv, bmp, ns.margins, bg, g.scale, bg_opacity);
-                    }
-                }
-                DockBackground::Glass => {
-                    if let Some((_, bmp, pad)) = &self.glass_bmp {
-                        let side = (pad + self.glass_radius().ceil() + 2.0)
-                            .min((bmp.width as f32 - 2.0) * 0.5);
-                        let d = rectf(bg.left - pad, bg.top - pad, bg.right + pad, bg.bottom + pad);
-                        Self::draw_nine(&mut cv, bmp, [side, 0.0, side, 0.0], d, 1.0, bg_opacity);
-                        if !fx.lightweight && hover_amount > 0.0 {
-                            let light = self.cfg.glass.highlight as f32 / 100.0;
-                            shapes::glass_glint(
-                                &mut cv,
-                                bg,
-                                self.glass_radius(),
-                                self.mouse_along,
-                                g.scale,
-                                light * bg_opacity * hover_amount,
-                            );
-                        }
-                    } else {
-                        let r = 10.0 * g.scale;
-                        cv.fill_round_rect(&bg, r, [22, 24, 30], 0.62 * bg_opacity);
-                        cv.stroke_round_rect(&bg, r, [255, 255, 255], 0.22 * bg_opacity);
-                    }
-                }
-            }
-
-            // Clip region for the scrollable section only (fixed prefix/suffix are never clipped).
-            let clip = lay
-                .clip
-                .map(|(c0, c1)| self.local_rectf(c0, c1, -g.thick, g.thick * 2.0));
-            cv.set_transform(Matrix3x2::identity());
-
-            // Separators and scroll boundaries (in skin space), fixed first then clipped scrollable.
-            let sep_half = (g.size + (g.out[1] + g.out[3]) * 0.5) * 0.5;
-            let sep_center = lay.base + g.size * 0.5;
-            let sep_rgb = if self.uses_theme_colors() && !self.dark {
-                [0, 0, 0]
-            } else {
-                [255, 255, 255]
-            };
-            let sep_alpha = if bg_mode == DockBackground::None {
-                0.45
-            } else {
-                0.35 * bg_opacity
-            };
-            let bound_rgb = if self.uses_theme_colors() && !self.dark {
-                [40, 120, 245]
-            } else {
-                [110, 175, 255]
-            };
-            for clipped_pass in [false, true] {
-                if clipped_pass && clip.is_none() {
-                    continue;
-                }
-                cv.set_transform(Matrix3x2::identity());
-                cv.set_clip(if clipped_pass { clip.as_ref() } else { None });
-                cv.set_transform(self.skin_transform());
-                for (si, (slot, r)) in lay.slots.iter().zip(lay.order.iter()).enumerate() {
-                    if lay.is_scrollable_slot(si) != clipped_pass {
-                        continue;
-                    }
-                    if self.is_scroll_boundary(*r) {
-                        if slot.len < 1.0 {
-                            continue;
-                        }
-                        let p = lay.presence.get(si).copied().unwrap_or(1.0);
-                        let c = slot.center();
-                        let h = sep_half * 0.78;
-                        let line =
-                            self.bottom_space(c - 1.0, c + 1.0, sep_center - h, sep_center + h);
-                        cv.fill_round_rect(&line, 1.0, bound_rgb, 0.58 * p);
-                        continue;
-                    }
-                    if !self.is_separator(*r) {
-                        continue;
-                    }
-                    let p = lay.presence.get(si).copied().unwrap_or(1.0);
-                    let c = slot.center();
-                    match (
-                        &self.skin.separator,
-                        self.skin_bmps.as_ref().and_then(|b| b.1.as_ref()),
-                    ) {
-                        (Some(sk), Some(bmp)) if bg_mode == DockBackground::Skin => {
-                            let wdt = separator_width(sk.width, g.scale, slot);
-                            let d = self.bottom_space(
-                                c - wdt * 0.5,
-                                c + wdt * 0.5,
-                                sep_center - sep_half,
-                                sep_center + sep_half,
-                            );
-                            Self::draw_nine(
-                                &mut cv,
-                                bmp,
-                                [0.0, sk.margins[0], 0.0, sk.margins[1]],
-                                d,
-                                g.scale,
-                                bg_opacity * p,
-                            );
-                        }
-                        _ => {
-                            let d = self.bottom_space(
-                                c - 0.5,
-                                c + 0.5,
-                                sep_center - sep_half * 0.8,
-                                sep_center + sep_half * 0.8,
-                            );
-                            cv.fill_rect(&d, sep_rgb, sep_alpha * p);
-                        }
-                    }
-                }
-            }
-            cv.set_transform(Matrix3x2::identity());
-
-            // Icons (fixed section unclipped, scrollable section clipped with edge fade).
-            let onto = match &self.ext_drag {
-                Some(e) => match e.at {
-                    DropAt::Onto(i) => Some(i),
-                    _ => None,
-                },
-                None => self.drag.as_ref().and_then(|d| d.onto),
-            };
-            let open_stack = self.stack_owner();
-            let glow = if fx.glow_on() {
-                self.glow_bmp.as_ref().map(|g| g.1.clone())
-            } else {
-                None
-            };
-            let flash_glow = self.glow_bmp.as_ref().map(|g| g.1.clone());
-            let glow_strength = fx.glow_strength as f32 / 100.0;
-            let mirror = if fx.reflection_on() {
-                Some(self.mirror(lay.base))
-            } else {
-                None
-            };
-            for clipped_pass in [false, true] {
-                if clipped_pass && clip.is_none() {
-                    continue;
-                }
-                cv.set_clip(if clipped_pass { clip.as_ref() } else { None });
-                for (si, (slot, r)) in lay.slots.iter().zip(lay.order.iter()).enumerate() {
-                    if lay.is_scrollable_slot(si) != clipped_pass {
-                        continue;
-                    }
-                    let pic = match *r {
-                        SlotRef::Item(i) if !self.cfg.items[i].kind.is_divider() => Pic::Item(i),
-                        SlotRef::Ghost(k) => {
-                            match self.ghosts.get(k).and_then(|gh| gh.icon.as_ref()) {
-                                Some(res) => Pic::Ghost(res, self.ghosts[k].separator),
-                                None => continue,
-                            }
-                        }
-                        SlotRef::Minimized => Pic::Minimized,
-                        _ => continue,
-                    };
-                    if let Pic::Ghost(_, true) = pic {
-                        continue;
-                    }
-                    if clipped_pass
-                        && let Some((c0, c1)) = lay.clip
-                        && (slot.end() < c0 - 1.0 || slot.start > c1 + 1.0)
-                    {
-                        continue;
-                    }
-                    let pose = self.icon_pose(&lay, si, now, show_scale);
-                    let IconPose {
-                        dst,
-                        px,
-                        opacity: op,
-                        flash,
-                        pulse,
-                    } = pose;
-                    let c = slot.center();
-                    let (dcx, dcy) = ((dst.left + dst.right) * 0.5, (dst.top + dst.bottom) * 0.5);
-                    if let Pic::Item(i) = pic {
-                        if onto == Some(i) || open_stack == Some(i) {
-                            let pad = 4.0 * g.scale;
-                            let hl = rectf(
-                                dst.left - pad,
-                                dst.top - pad,
-                                dst.right + pad,
-                                dst.bottom + pad,
-                            );
-                            let a = if onto == Some(i) { 0.28 } else { 0.16 };
-                            let rgb = if self.uses_theme_colors() && !self.dark {
-                                [0, 0, 0]
-                            } else {
-                                [255, 255, 255]
-                            };
-                            cv.fill_round_rect(
-                                &hl,
-                                8.0 * g.scale,
-                                rgb,
-                                a * if rgb[0] == 0 { 0.5 } else { 1.0 },
-                            );
-                        }
-                        // Glow behind the icon under the cursor.
-                        if let Some(gb) = &glow
-                            && hovered_slot == Some(si)
-                            && hover_amount > 0.0
-                        {
-                            let gs = px * 1.8;
-                            let gd = rectf(
-                                dcx - gs * 0.5,
-                                dcy - gs * 0.5,
-                                dcx + gs * 0.5,
-                                dcy + gs * 0.5,
-                            );
-                            cv.draw_bitmap(gb, &gd, glow_strength * hover_amount, None);
-                        }
-                        if flash > 0.0
-                            && let Some(gb) = &flash_glow
-                        {
-                            let gs = px * 2.2;
-                            let gd = rectf(
-                                dcx - gs * 0.5,
-                                dcy - gs * 0.5,
-                                dcx + gs * 0.5,
-                                dcy + gs * 0.5,
-                            );
-                            cv.draw_bitmap(gb, &gd, flash.min(1.0), None);
-                        }
-                        if let Some(t) = pulse {
-                            let k = 1.0 + t * 0.9 * fx.launch_strength as f32 / 100.0;
-                            let pd = self.local_rectf(
-                                c - px * k * 0.5,
-                                c + px * k * 0.5,
-                                lay.base,
-                                lay.base + px * k,
-                            );
-                            self.draw_pic(&mut cv, &pic, &pd, px * k, (1.0 - t) * 0.6, None);
-                        }
-                    }
-                    let fade = if clipped_pass {
-                        self.edge_fade(&lay, slot)
-                    } else {
-                        None
-                    };
-                    if let (Pic::Item(i), false) = (&pic, fx.lightweight) {
-                        let style = self.cfg.items[*i]
-                            .custom_background()
-                            .unwrap_or(&self.cfg.icon_style);
-                        if style.wants_blur() && op > 0.0 {
-                            let hover = if hovered_slot == Some(si) {
-                                hover_amount
-                            } else {
-                                0.0
-                            };
-                            let region = self.draw_plate_lens(&mut cv, style, &pose, fade, hover);
-                            // The native blur window has no scroll clip. A partial
-                            // plate must not blur a fixed neighbor or scroll button.
-                            icon_blur.extend(region.filter(|r| {
-                                !clipped_pass
-                                    || clip.is_some_and(|v| {
-                                        r.left >= v.left
-                                            && r.top >= v.top
-                                            && r.right <= v.right
-                                            && r.bottom <= v.bottom
-                                    })
-                            }));
-                        }
-                    }
-                    if let Some((m, ramp, _)) = mirror {
-                        // Reflection toward the screen edge, mirrored at the base line.
-                        cv.set_transform(m);
-                        self.draw_pic(&mut cv, &pic, &dst, px, op, Some(ramp));
-                        cv.set_transform(Matrix3x2::identity());
-                    }
-                    self.draw_pic(&mut cv, &pic, &dst, px, op, fade);
-                    if let Pic::Item(i) = pic {
-                        let label = mode == LabelMode::Always;
-                        self.draw_dock_indicator(
-                            &mut cv,
-                            indicator::DockMark {
-                                lay: &lay,
-                                slot: si,
-                                item: i,
-                                icon: dst,
-                                px,
-                                opacity: op,
-                                fade,
-                                label,
-                            },
+            DockBackground::Glass => {
+                if let Some((_, bmp, pad)) = &self.glass_bmp {
+                    let side = (pad + self.glass_radius().ceil() + 2.0)
+                        .min((bmp.width as f32 - 2.0) * 0.5);
+                    let d = rectf(bg.left - pad, bg.top - pad, bg.right + pad, bg.bottom + pad);
+                    Self::draw_nine(cv, bmp, [side, 0.0, side, 0.0], d, 1.0, opacity);
+                    if !self.cfg.effects.lightweight && hover_amount > 0.0 {
+                        let light = self.cfg.glass.highlight as f32 / 100.0;
+                        shapes::glass_glint(
+                            cv,
+                            bg,
+                            self.glass_radius(),
+                            self.mouse_along,
+                            g.scale,
+                            light * opacity * hover_amount,
                         );
                     }
-                }
-            }
-            cv.set_clip(None);
-
-            // Arrows / clickable buttons at the ends of a scrolled section.
-            if lay.clip.is_some() {
-                self.draw_scroll_hints(&mut cv, &lay);
-            }
-
-            // Item being dragged follows the cursor.
-            if let Some(d) = &self.drag {
-                let px = g.size + (g.zoom_size - g.size) * self.zoom;
-                let c = self.mouse_along;
-                let dst = self.local_rectf(c - px * 0.5, c + px * 0.5, lay.base, lay.base + px);
-                let op = if d.off { 0.45 } else { 0.9 };
-                let i = d.item;
-                if self
-                    .cfg
-                    .items
-                    .get(i)
-                    .map(|it| it.kind.is_divider())
-                    .unwrap_or(false)
-                {
-                    let sd = self.local_rectf(c - 1.0, c + 1.0, lay.base, lay.base + px);
-                    cv.fill_rect(&sd, [255, 255, 255], op * 0.6);
                 } else {
-                    self.draw_pic(&mut cv, &Pic::Item(i), &dst, px, op, None);
+                    let r = 10.0 * g.scale;
+                    cv.fill_round_rect(&bg, r, [22, 24, 30], 0.62 * opacity);
+                    cv.stroke_round_rect(&bg, r, [255, 255, 255], 0.22 * opacity);
                 }
             }
         }
+        cv.set_transform(Matrix3x2::identity());
+    }
 
-        // Persistent labels stay inside their icon's slot and scroll viewport.
-        // A single hover label can use the full width, as in older versions.
-        if mode == LabelMode::Always && self.reveal > 0.0 {
+    /// Separators and the boundaries of the scrollable section.
+    fn draw_dividers(&self, cv: &mut Canvas, lay: &FrameLayout, clip: Option<&RectF>) {
+        let g = self.geom;
+        let mode = self.effective_background();
+        let opacity = self.background_opacity();
+        let half = (g.size + (g.out[1] + g.out[3]) * 0.5) * 0.5;
+        let center = lay.base + g.size * 0.5;
+        let (line_rgb, bound_rgb) = if self.light_theme() {
+            ([0, 0, 0], [40, 120, 245])
+        } else {
+            ([255, 255, 255], [110, 175, 255])
+        };
+        let line_alpha = if mode == DockBackground::None {
+            0.45
+        } else {
+            0.35 * opacity
+        };
+        let image = self
+            .skin
+            .separator
+            .as_ref()
+            .zip(self.skin_bmps.as_ref().and_then(|b| b.1.as_ref()))
+            .filter(|_| mode == DockBackground::Skin);
+        for pass in slot_passes(clip) {
+            cv.set_clip(pass);
+            cv.set_transform(self.skin_transform());
+            for (si, (slot, &r)) in lay.slots.iter().zip(&lay.order).enumerate() {
+                if lay.is_scrollable_slot(si) != pass.is_some() {
+                    continue;
+                }
+                let p = lay.presence.get(si).copied().unwrap_or(1.0);
+                let c = slot.center();
+                let area = |half_width: f32, half: f32| {
+                    self.bottom_space(c - half_width, c + half_width, center - half, center + half)
+                };
+                if self.is_scroll_boundary(r) {
+                    if slot.len >= 1.0 {
+                        cv.fill_round_rect(&area(1.0, half * 0.78), 1.0, bound_rgb, 0.58 * p);
+                    }
+                } else if !self.is_separator(r) {
+                    continue;
+                } else if let Some((sep, bmp)) = image {
+                    let margins = [0.0, sep.margins[0], 0.0, sep.margins[1]];
+                    let dst = area(separator_width(sep.width, g.scale, slot) * 0.5, half);
+                    Self::draw_nine(cv, bmp, margins, dst, g.scale, opacity * p);
+                } else {
+                    cv.fill_rect(&area(0.5, half * 0.8), line_rgb, line_alpha * p);
+                }
+            }
+            cv.set_transform(Matrix3x2::identity());
+        }
+        cv.set_clip(None);
+    }
+
+    fn slot_pic(&self, r: SlotRef) -> Option<Pic<'_>> {
+        match r {
+            SlotRef::Item(i) => (!self.cfg.items[i].kind.is_divider()).then_some(Pic::Item(i)),
+            SlotRef::Ghost(k) => {
+                let ghost = self.ghosts.get(k).filter(|g| !g.separator)?;
+                ghost.icon.as_ref().map(Pic::Ghost)
+            }
+            SlotRef::Minimized => Some(Pic::Minimized),
+            SlotRef::Gap => None,
+        }
+    }
+
+    /// Draws the icons with everything that belongs to them. Returns the areas where the
+    /// desktop behind their plates is to be blurred.
+    fn draw_icons(
+        &self,
+        cv: &mut Canvas,
+        lay: &FrameLayout,
+        hover: &Hover,
+        clip: Option<&RectF>,
+        show_scale: f32,
+        now: Instant,
+    ) -> Vec<BlurRegion> {
+        let fx = &self.cfg.effects;
+        let mirror = fx.reflection_on().then(|| self.mirror(lay.base));
+        let label = self.cfg.style.label_mode == LabelMode::Always;
+        let mut blur = Vec::new();
+        for pass in slot_passes(clip) {
+            cv.set_clip(pass);
+            for (si, (slot, &r)) in lay.slots.iter().zip(&lay.order).enumerate() {
+                if lay.is_scrollable_slot(si) != pass.is_some() {
+                    continue;
+                }
+                let Some(pic) = self.slot_pic(r) else { continue };
+                if pass.is_some()
+                    && let Some((c0, c1)) = lay.clip
+                    && (slot.end() < c0 - 1.0 || slot.start > c1 + 1.0)
+                {
+                    continue;
+                }
+                let pose = self.icon_pose(lay, si, now, show_scale);
+                let IconPose { dst, px, opacity, .. } = pose;
+                let fade = pass.and_then(|_| self.edge_fade(lay, slot));
+                let amount = if hover.slot == Some(si) { hover.amount } else { 0.0 };
+                if let Pic::Item(i) = pic {
+                    self.draw_behind_icon(cv, lay, si, i, &pose, amount);
+                    let style = self.icon_look(i);
+                    if !fx.lightweight && style.wants_blur() && opacity > 0.0 {
+                        let region = self.draw_plate_lens(cv, style, &pose, fade, amount);
+                        // The native blur window has no scroll clip. A partial
+                        // plate must not blur a fixed neighbor or scroll button.
+                        blur.extend(region.filter(|r| {
+                            pass.is_none_or(|v| {
+                                r.left >= v.left
+                                    && r.top >= v.top
+                                    && r.right <= v.right
+                                    && r.bottom <= v.bottom
+                            })
+                        }));
+                    }
+                }
+                if let Some((m, ramp)) = mirror {
+                    cv.set_transform(m);
+                    self.draw_pic(cv, &pic, &dst, px, opacity, Some(ramp));
+                    cv.set_transform(Matrix3x2::identity());
+                }
+                self.draw_pic(cv, &pic, &dst, px, opacity, fade);
+                if let Pic::Item(item) = pic {
+                    let mark = indicator::DockMark {
+                        lay,
+                        slot: si,
+                        item,
+                        icon: dst,
+                        px,
+                        opacity,
+                        fade,
+                        label,
+                    };
+                    self.draw_dock_indicator(cv, mark);
+                }
+            }
+        }
+        cv.set_clip(None);
+        blur
+    }
+
+    /// The look of an item's icon: its own one or that of the dock.
+    pub(super) fn icon_look(&self, item: usize) -> &IconStyle {
+        self.cfg.items[item]
+            .custom_background()
+            .unwrap_or(&self.cfg.icon_style)
+    }
+
+    /// Highlights and glows under an icon.
+    fn draw_behind_icon(
+        &self,
+        cv: &mut Canvas,
+        lay: &FrameLayout,
+        si: usize,
+        item: usize,
+        pose: &IconPose,
+        hover_amount: f32,
+    ) {
+        let g = self.geom;
+        let fx = &self.cfg.effects;
+        let IconPose { dst, px, .. } = *pose;
+        let drop_target = match &self.ext_drag {
+            Some(e) => match e.at {
+                DropAt::Onto(i) => Some(i),
+                _ => None,
+            },
+            None => self.drag.as_ref().and_then(|d| d.onto),
+        };
+        let highlight = if drop_target == Some(item) {
+            0.28
+        } else if self.stack_owner() == Some(item) {
+            0.16
+        } else {
+            0.0
+        };
+        if highlight > 0.0 {
+            let pad = 4.0 * g.scale;
+            let area = rectf(dst.left - pad, dst.top - pad, dst.right + pad, dst.bottom + pad);
+            let (rgb, k) = if self.light_theme() {
+                ([0, 0, 0], 0.5)
+            } else {
+                ([255, 255, 255], 1.0)
+            };
+            cv.fill_round_rect(&area, 8.0 * g.scale, rgb, highlight * k);
+        }
+        if let Some((_, glow)) = &self.glow_bmp {
+            let mut burst = |size: f32, opacity: f32| {
+                let (x, y) = ((dst.left + dst.right) * 0.5, (dst.top + dst.bottom) * 0.5);
+                let half = size * 0.5;
+                cv.draw_bitmap(glow, &rectf(x - half, y - half, x + half, y + half), opacity, None);
+            };
+            if fx.glow_on() && hover_amount > 0.0 {
+                burst(px * 1.8, fx.glow_strength as f32 / 100.0 * hover_amount);
+            }
+            if pose.flash > 0.0 {
+                burst(px * 2.2, pose.flash.min(1.0));
+            }
+        }
+        if let Some(t) = pose.pulse {
+            let px = px * (1.0 + t * 0.9 * fx.launch_strength as f32 / 100.0);
+            let c = lay.slots[si].center();
+            let area = self.local_rectf(c - px * 0.5, c + px * 0.5, lay.base, lay.base + px);
+            self.draw_pic(cv, &Pic::Item(item), &area, px, (1.0 - t) * 0.6, None);
+        }
+    }
+
+    /// The item being dragged follows the cursor.
+    fn draw_dragged_item(&self, cv: &mut Canvas, lay: &FrameLayout) {
+        let Some(drag) = &self.drag else { return };
+        let g = self.geom;
+        let px = g.size + (g.zoom_size - g.size) * self.zoom;
+        let c = self.mouse_along;
+        let opacity = if drag.off { 0.45 } else { 0.9 };
+        if self.is_divider(SlotRef::Item(drag.item)) {
+            let line = self.local_rectf(c - 1.0, c + 1.0, lay.base, lay.base + px);
+            cv.fill_rect(&line, [255, 255, 255], opacity * 0.6);
+        } else {
+            let dst = self.local_rectf(c - px * 0.5, c + px * 0.5, lay.base, lay.base + px);
+            self.draw_pic(cv, &Pic::Item(drag.item), &dst, px, opacity, None);
+        }
+    }
+
+    /// Persistent labels stay inside their icon's slot and scroll viewport.
+    /// A single hover label can use the full width, as in older versions.
+    fn draw_labels(
+        &mut self,
+        cv: &mut Canvas,
+        lay: &FrameLayout,
+        hover_label: Option<usize>,
+        show_scale: f32,
+    ) {
+        let g = self.geom;
+        if self.cfg.style.label_mode == LabelMode::Always {
             for (si, slot) in lay.slots.iter().enumerate() {
                 let SlotRef::Item(i) = lay.order[si] else {
                     continue;
@@ -915,41 +848,16 @@ impl Dock {
                     continue;
                 }
                 cv.set_clip(Some(&self.local_rectf(start, end, 0.0, g.thick)));
-                self.draw_label(
-                    &mut cv,
-                    i,
-                    slot.center(),
-                    lay.base + g.size * slot.scale * show_scale,
-                );
+                let top = lay.base + g.size * slot.scale * show_scale;
+                self.draw_label(cv, i, slot.center(), top);
             }
             cv.set_clip(None);
         } else if let Some(si) = hover_label
             && let SlotRef::Item(i) = lay.order[si]
         {
             let slot = lay.slots[si];
-            self.draw_label(&mut cv, i, slot.center(), lay.base + g.size * slot.scale);
+            self.draw_label(cv, i, slot.center(), lay.base + g.size * slot.scale);
         }
-
-        self.gfx.surf = surf;
-        self.icon_blur = icon_blur;
-        if !self.offscreen {
-            let pos = POINT { x: g.x, y: g.y };
-            let dirty = if full { None } else { Some(dirty) };
-            if let Err(e) = self.gfx.present(self.hwnd, pos, dirty, alpha) {
-                crate::util::log(&format!("present failed: {e}"));
-                self.full_present = true;
-                if self.live_glass.active() {
-                    // Retry once without the sampled layer; don't spin on a lost window.
-                    self.live_glass.fail(self.hwnd);
-                    self.needs_redraw = true;
-                    self.update_backdrop(&lay);
-                }
-                return;
-            }
-            self.update_backdrop(&lay);
-        }
-        self.last_alpha = alpha;
-        self.full_present = false;
     }
 
     fn draw_label(&mut self, cv: &mut Canvas, i: usize, c: f32, top: f32) {
@@ -1004,7 +912,7 @@ impl Dock {
     }
 
     /// Keeps the blur window under the glass (only while the dock is fully shown).
-    fn update_backdrop(&mut self, lay: &super::FrameLayout) {
+    fn update_backdrop(&mut self, lay: &FrameLayout) {
         let dock_mode = self.cfg.glass.blur;
         // The sampled dock replaces only its own blur. Zoomed glass icons can
         // extend beyond it and still need the separate Windows blur underneath.
@@ -1060,7 +968,7 @@ impl Dock {
     }
 
     /// Icons fade out toward an end of a scrolled dock that has more items beyond it.
-    fn edge_fade(&self, lay: &super::FrameLayout, slot: &super::layout::Slot) -> Option<Ramp> {
+    fn edge_fade(&self, lay: &FrameLayout, slot: &Slot) -> Option<Ramp> {
         let (c0, c1) = lay.clip?;
         let fade = self.geom.size * 0.75;
         let along_y = !self.geom.edge.is_horizontal();
@@ -1087,11 +995,11 @@ impl Dock {
 
     /// Clickable scroll buttons (when `scroll_buttons` is on) or visual chevron hints at
     /// the ends of the scrollable section.
-    fn draw_scroll_hints(&mut self, cv: &mut Canvas, lay: &super::FrameLayout) {
+    fn draw_scroll_hints(&mut self, cv: &mut Canvas, lay: &FrameLayout) {
         let g = self.geom;
         let Some((c0, c1)) = lay.clip else { return };
         let mid = lay.base + g.size * 0.5;
-        let light_theme = self.uses_theme_colors() && !self.dark;
+        let light_theme = self.light_theme();
 
         if let (Some(prev), Some(next)) = (lay.btn_prev, lay.btn_next) {
             let hovered = if self.hovering {
@@ -1209,13 +1117,8 @@ impl Dock {
         let svg = format!(
             r#"<svg viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
         );
-        let bmp = crate::vector::render_svg(&svg, px, Some(rgb)).map(|img| {
-            let mut bgra = img.pixels;
-            for p in bgra.as_chunks_mut::<4>().0 {
-                p.swap(0, 2);
-            }
-            Rc::new(Bitmap::from_bgra(img.width, img.height, &bgra))
-        });
+        let bmp = crate::vector::render_svg(&svg, px, Some(rgb))
+            .map(|img| Rc::new(Bitmap::from_rgba(img.width, img.height, img.pixels)));
         self.stack_icons.insert(key, bmp.clone());
         bmp
     }
@@ -1264,41 +1167,14 @@ impl Dock {
                 ),
                 _ => return,
             },
-            Pic::Ghost(res, _) => (*res, false),
+            Pic::Ghost(res) => (*res, false),
             Pic::Minimized => return,
         };
         let size = self.geom.size;
-        let near_base = (px - size).abs() < 0.5;
-        let pick = |small: &Option<Bmp>, large: &Option<Bmp>| -> Option<Bmp> {
-            if near_base || px < size {
-                small.clone().or(large.clone())
-            } else {
-                large.clone().or(small.clone())
-            }
-        };
-        let bmp = if alt {
-            pick(&res.alt_small, &res.alt_large).or_else(|| pick(&res.small, &res.large))
-        } else {
-            pick(&res.small, &res.large)
-        };
-        let Some(bmp) = bmp else { return };
-        // Keep the aspect ratio inside the square slot.
-        let (bw, bh) = bmp.size();
-        let k = dst.width().abs() / bw.max(bh);
-        let (w, h) = (bw * k, bh * k);
-        let cx = (dst.left + dst.right) * 0.5;
-        let cy = (dst.top + dst.bottom) * 0.5;
-        let mut d = rectf(cx - w * 0.5, cy - h * 0.5, cx + w * 0.5, cy + h * 0.5);
-        if (w - bw).abs() < 0.01 && (h - bh).abs() < 0.01 {
-            // Pixel-align unscaled icons so they stay crisp.
-            d = rectf(
-                d.left.round(),
-                d.top.round(),
-                d.left.round() + bw,
-                d.top.round() + bh,
-            );
+        let other = if alt { res.other_picture(px, size) } else { None };
+        if let Some(bmp) = other.or_else(|| res.picture(px, size)) {
+            cv.draw_bitmap_ramp(bmp, &bmp.fit(dst), opacity.clamp(0.0, 1.0), None, ramp);
         }
-        cv.draw_bitmap_ramp(&bmp, &d, opacity.clamp(0.0, 1.0), None, ramp);
     }
 }
 

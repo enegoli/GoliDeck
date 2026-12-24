@@ -23,7 +23,7 @@ mod text;
 pub mod ticker;
 mod undo;
 mod watch_web;
-mod window_list;
+pub(crate) mod window_list;
 
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -45,7 +45,9 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetKeyState};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -77,7 +79,7 @@ pub(crate) const WM_APP_WEB_DONE: u32 = WM_APP + 5;
 pub(crate) const WM_APP_WINDOWS_CLOSE: u32 = WM_APP + 6;
 /// At most this many folder stacks are watched for changes.
 pub(crate) const MAX_FOLDER_WATCHES: usize = 48;
-const WM_MOUSELEAVE: u32 = 0x02A3;
+pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
 pub(crate) static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
 pub(crate) static WEB_DONE_QUEUE: Mutex<Vec<crate::web::PageInfo>> = Mutex::new(Vec::new());
@@ -568,6 +570,17 @@ pub(crate) fn lparam_point(lp: LPARAM) -> (i32, i32) {
     )
 }
 
+/// Asks for one WM_MOUSELEAVE. True if it will come.
+pub(crate) fn track_mouse_leave(hwnd: HWND) -> bool {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    unsafe { TrackMouseEvent(&mut tme).is_ok() }
+}
+
 pub(crate) fn key_down(vk: i32) -> bool {
     unsafe { GetKeyState(vk) < 0 }
 }
@@ -696,7 +709,8 @@ impl Dock {
                 self.running.system_event(wp.0 as u32, lp.0);
                 if wp.0 as u32 == EVENT_SYSTEM_FOREGROUND {
                     let fg = unsafe { GetForegroundWindow() };
-                    if fg != self.stack_hwnd && fg != self.hwnd && fg != self.windows_hwnd {
+                    let ours = [self.stack_hwnd, self.hwnd, self.windows_hwnd];
+                    if !ours.contains(&fg) && !stack::is_field(fg) {
                         self.close_stack();
                         if self.window_list.as_ref().is_some_and(|p| !p.hover) {
                             self.close_window_list();
@@ -711,6 +725,11 @@ impl Dock {
             }
             stack::WM_APP_STACK_CLOSE => {
                 self.close_stack();
+                return Some(LRESULT(0));
+            }
+            stack::WM_APP_STACK_JOBS => {
+                self.take_stack_results();
+                self.frame();
                 return Some(LRESULT(0));
             }
             WM_APP_WINDOWS_CLOSE => {
@@ -748,6 +767,14 @@ impl Dock {
                 return Some(LRESULT(0));
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                // Windows can send the wheel to the dock although the pointer is on the popup.
+                let (x, y) = lparam_point(lp);
+                if self.over_stack(x, y) {
+                    if msg == WM_MOUSEWHEEL {
+                        self.stack_wheel(((wp.0 >> 16) & 0xFFFF) as i16 as i32);
+                    }
+                    return Some(LRESULT(0));
+                }
                 if !self.cfg.icons.scroll_wheel {
                     return Some(LRESULT(0));
                 }

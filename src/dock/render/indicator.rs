@@ -21,7 +21,7 @@ impl Dock {
             cfg: &self.cfg.running,
             edge: self.geom.edge,
             dpi: self.geom.scale,
-            light: self.uses_theme_colors() && !self.dark,
+            light: self.light_theme(),
             lightweight: self.cfg.effects.lightweight,
         }
     }
@@ -379,25 +379,15 @@ impl Dock {
         if !self.cfg.running.indicator {
             return;
         }
-        let image = self
-            .icons
-            .get(mark.item)
-            .and_then(|res| res.as_ref())
-            .and_then(|res| {
-                let near = (mark.px - self.geom.size).abs() < 0.5;
-                if near || mark.px < self.geom.size {
-                    res.small.clone().or(res.large.clone())
-                } else {
-                    res.large.clone().or(res.small.clone())
-                }
-            });
+        let icon = self.icons.get(mark.item).and_then(Option::as_ref);
+        let image = icon.and_then(|icon| icon.picture(mark.px, self.geom.size));
         self.indicators().draw(
             cv,
             self.running.summary(mark.item),
             Target {
                 icon: mark.icon,
                 bounds: self.indicator_bounds(mark.lay, mark.slot, mark.icon, mark.label),
-                image: image.as_deref(),
+                image: image.map(|image| &**image),
                 opacity: mark.opacity,
                 fade: mark.fade,
             },

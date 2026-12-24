@@ -2,6 +2,7 @@
 
 pub mod item;
 mod running;
+mod stack;
 pub mod style;
 
 use std::path::Path;
@@ -14,6 +15,7 @@ pub use running::{
     IndicatorColor, IndicatorShape, IndicatorSide, MinimizedView, RunningConfig, WindowClick,
     WindowList, WindowSort,
 };
+pub use stack::{FolderOptions, StackShow, StackSort};
 pub use style::{
     BlurMode, DockBackground, EffectsConfig, GlassConfig, IconColorMode, IconShape, IconStyle,
     LabelMode, ShowEffect, StackEffect, StyleConfig, ThemeMode, format_color, parse_color,
@@ -693,6 +695,43 @@ mod tests {
         assert_eq!(c, back);
         assert_eq!(text.matches("view =").count(), 1);
         assert_eq!(text.matches("admin =").count(), 1);
+    }
+
+    #[test]
+    fn folder_options_are_per_stack_and_old_files_stay_as_they_are() {
+        let old = "[[items]]\nkind = \"stack\"\ntarget = 'C:\\Tools'\nview = \"fan\"\n";
+        let mut cfg = Config::from_toml(old).unwrap();
+        assert_eq!(cfg.items[0].folder, FolderOptions::default());
+        assert!(cfg.items[0].folder.folders_first && !cfg.items[0].folder.navigate);
+        assert!(!toml::to_string_pretty(&cfg).unwrap().contains("folder"));
+
+        let mut downloads = Item::stack("Downloads", r"C:\Downloads");
+        downloads.view = StackView::List;
+        downloads.folder = FolderOptions {
+            sort: StackSort::Modified,
+            descending: true,
+            folders_first: false,
+            show: StackShow::Files,
+            extensions: "PDF、xlsx".into(),
+            show_modified: true,
+            show_size: true,
+            navigate: true,
+        };
+        let mut group = Item::group("Tools");
+        group.children = vec![Item::shortcut("b", "b"), Item::shortcut("a", "a")];
+        cfg.items.extend([downloads, group]);
+        let back = Config::from_toml(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(back, cfg);
+        assert_eq!(back.items[0].view, StackView::Fan);
+        assert_eq!(back.items[0].folder, FolderOptions::default());
+
+        // One changed option does not reset the others to something else than the default.
+        let one = Config::from_toml(&format!("{old}[items.folder]\nsort = \"size\"\n")).unwrap();
+        assert_eq!(
+            one.items[0].folder,
+            FolderOptions { sort: StackSort::Size, ..Default::default() }
+        );
+        assert!(Config::from_toml(&format!("{old}[items.folder]\nsort = \"color\"\n")).is_err());
     }
 
     #[test]

@@ -15,7 +15,8 @@ use crate::util::ComGuard;
 use golideck_core::fs_util::write_atomic;
 pub use golideck_core::html::host_of;
 use golideck_core::html::{
-    base_href, charset_in, code_page, head_part, icon_links, manifest_link, page_title, sizes_value,
+    MAX_ICON_LINKS, base_href, charset_in, code_page, head_part, icon_links, manifest_link,
+    page_title, sizes_value,
 };
 use golideck_core::security::cmd::hash64;
 use golideck_core::security::url::parse_http_url;
@@ -354,6 +355,9 @@ fn manifest_icons(url: &str, deadline: Instant) -> Vec<(i32, String)> {
     ) else {
         return Vec::new();
     };
+    if !(200..300).contains(&r.status) {
+        return Vec::new();
+    }
     let Some(j) = crate::json::parse(&String::from_utf8_lossy(&r.body)) else {
         return Vec::new();
     };
@@ -382,6 +386,7 @@ fn manifest_icons(url: &str, deadline: Instant) -> Vec<(i32, String)> {
                         src,
                     ))
                 })
+                .take(MAX_ICON_LINKS)
                 .collect()
         })
         .unwrap_or_default()

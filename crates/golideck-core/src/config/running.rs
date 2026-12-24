@@ -255,6 +255,11 @@ pub struct RunningConfig {
     pub click: WindowClick,
     pub minimized_view: MinimizedView,
     pub list: WindowList,
+    /// Glass color of the list. Empty follows the light or dark theme.
+    pub list_color: String,
+    /// 0 is clear and 100 is opaque.
+    #[serde(deserialize_with = "read_opacity")]
+    pub list_opacity: u8,
     #[serde(deserialize_with = "read_size")]
     pub icon_size: u32,
     #[serde(deserialize_with = "read_size")]
@@ -296,6 +301,8 @@ impl Default for RunningConfig {
             click: WindowClick::Launch,
             minimized_view: MinimizedView::Registered,
             list: WindowList::Text,
+            list_color: String::new(),
+            list_opacity: 50,
             icon_size: 32,
             thumbnail_size: 160,
             spacing: 8,
@@ -321,7 +328,11 @@ impl RunningConfig {
         if try_parse_color(&self.color).is_none() {
             self.color = Self::default().color;
         }
+        if try_parse_color(&self.list_color).is_none() {
+            self.list_color.clear();
+        }
         self.opacity = self.opacity.min(100);
+        self.list_opacity = self.list_opacity.min(100);
         self.size = self.size.clamp(2, 16);
         self.gap = self.gap.min(12);
         self.icon_size = self.icon_size.clamp(16, 64);
@@ -379,6 +390,8 @@ mod tests {
             click: WindowClick::List,
             minimized_view: MinimizedView::Unregistered,
             list: WindowList::Grid,
+            list_color: "#204060".into(),
+            list_opacity: 35,
             icon_size: 41,
             thumbnail_size: 220,
             spacing: 17,
@@ -408,6 +421,7 @@ mod tests {
     fn running_bounds_and_invalid_color_are_sanitized_without_changing_other_sections() {
         let cfg = Config::from_toml(
             "items = []\n[running]\nopacity = 999\nsize = -1\ngap = 100\ncolor = '#ああ'\n\
+             list_color = 'blue'\nlist_opacity = 400\n\
              icon_size = 0\nthumbnail_size = 500\nspacing = 1\nlimit = 0\ncolumns = 99\nhover_ms = 1",
         )
         .unwrap();
@@ -415,6 +429,7 @@ mod tests {
         let r = &cfg.running;
         assert_eq!((r.opacity, r.size, r.gap), (100, 2, 12));
         assert_eq!(r.color, RunningConfig::default().color);
+        assert_eq!((r.list_color.as_str(), r.list_opacity), ("", 100));
         assert_eq!((r.icon_size, r.thumbnail_size, r.spacing), (16, 320, 2));
         assert_eq!((r.limit, r.columns, r.hover_ms), (1, 8, 300));
         assert_eq!(cfg.clone().sanitized(), cfg);

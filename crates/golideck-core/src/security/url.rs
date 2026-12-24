@@ -142,15 +142,14 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
     if seg0 == 0x2002 {
         return is_blocked_ipv4(Ipv4Addr::new(bytes[2], bytes[3], bytes[4], bytes[5]));
     }
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        // fc00::/7 Unique Local Address (ULA)
-        || (seg0 & 0xfe00) == 0xfc00
-        // fe80::/10 Link-local
-        || (seg0 & 0xffc0) == 0xfe80
-        // fec0::/10 Deprecated site-local
-        || (seg0 & 0xffc0) == 0xfec0
+    // Public addresses are all in 2000::/3. This leaves out loopback, link-local,
+    // unique local, multicast, discard-only and everything not assigned yet.
+    (seg0 & 0xe000) != 0x2000
+        // 2001::/23 protocol assignments (Teredo, benchmarking, ORCHID)
+        || (seg0 == 0x2001 && b < 0x200)
+        // 2001:db8::/32 and 3fff::/20 documentation
+        || (seg0 == 0x2001 && b == 0xdb8)
+        || (seg0 == 0x3fff && b < 0x1000)
 }
 
 /// Checks whether a URL host is safe for external web/favicon fetches (blocks localhost,
@@ -234,10 +233,19 @@ pub fn is_expected_host(url: &str, expected_host: &str, require_https: bool) -> 
         .eq_ignore_ascii_case(expected_host)
 }
 
+/// Longest address taken from a page. Without a limit, a page that combines one huge
+/// `<base>` with many links would make each of them just as huge.
+const MAX_LINK_LEN: usize = 8 * 1024;
+
 /// Resolves a link found on a page against the page's URL.
 pub fn join_url(base: &str, href: &str) -> Option<String> {
+    resolve_link(base, href).filter(|url| url.len() <= MAX_LINK_LEN)
+}
+
+fn resolve_link(base: &str, href: &str) -> Option<String> {
     let href = href.trim();
     if href.is_empty()
+        || href.len() > MAX_LINK_LEN
         || href.bytes().any(|b| b <= 0x20 || b == 0x7f)
         || href.to_ascii_lowercase().starts_with("data:")
         || href.to_ascii_lowercase().starts_with("javascript:")

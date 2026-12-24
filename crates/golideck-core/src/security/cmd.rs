@@ -130,6 +130,12 @@ fn program_name(target: &str) -> &str {
         .unwrap_or("")
 }
 
+/// Programs that run whatever their arguments name: a command, a script or a DLL.
+const COMMAND_HOSTS: [&str; 13] = [
+    "cmd.exe", "powershell.exe", "pwsh.exe", "wt.exe", "conhost.exe", "openconsole.exe", "wsl.exe",
+    "bash.exe", "mshta.exe", "wscript.exe", "cscript.exe", "rundll32.exe", "regsvr32.exe",
+];
+
 /// A link is only a candidate. Its destination must pass `is_safe_argument_program`.
 pub fn is_safe_drop_target_path(target: &str) -> bool {
     if target.is_empty() || target.contains(['\0', '"']) || program_path(target) != target {
@@ -138,10 +144,7 @@ pub fn is_safe_drop_target_path(target: &str) -> bool {
     let name = program_name(target).to_ascii_lowercase();
     // Quoting a path does not stop a command host from interpreting it as code.
     !name.contains(':')
-        && !matches!(
-            name.as_str(),
-            "cmd.exe" | "powershell.exe" | "pwsh.exe" | "wt.exe" | "wsl.exe" | "bash.exe" | "mshta.exe"
-        )
+        && !COMMAND_HOSTS.contains(&name.as_str())
         && (name.ends_with(".exe") || name.ends_with(".com") || name.ends_with(".lnk"))
 }
 
@@ -203,6 +206,8 @@ mod tests {
         for path in [
             "powershell.exe", r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE",
             "powershell.exe.", "pwsh.exe", "wt.exe", "wsl.exe", "bash.exe", "mshta.exe",
+            "conhost.exe", "OpenConsole.exe", "rundll32.exe", "regsvr32.exe", "wscript.exe",
+            "cscript.exe", r"C:\Windows\SysWOW64\RunDll32.exe",
         ] {
             assert!(!is_safe_drop_target_path(path), "{path}");
             assert!(!is_safe_argument_program(path), "{path}");

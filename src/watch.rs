@@ -19,6 +19,8 @@ pub enum WatchKind {
     Skins,
     /// The folder shown by a folder stack.
     Folder(PathBuf),
+    /// A subfolder on screen in an open stack. Ends with it.
+    Level(PathBuf),
 }
 
 pub struct DirWatch {
