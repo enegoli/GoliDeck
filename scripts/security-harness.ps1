@@ -153,6 +153,9 @@ try {
             'dock::render::indicator::tests::every_shape_stays_inside_the_slot_on_each_edge'
             'dock::window_list::layout::tests::pages_fit_negative_monitor_on_every_edge_and_scale'
             'dock::window_list::layout::tests::second_page_clicks_keep_the_original_row_index'
+            'dock::window_list::layout::tests::titles_buttons_and_images_never_overlap'
+            'dock::window_list::render::tests::text_stays_readable_over_white_and_black_windows'
+            'dock::window_list::colors::tests::ink_follows_the_glass_color_not_only_the_theme'
             'shortcuts::tests::nested_links_and_conflicting_arguments_are_never_flattened'
             'shortcuts::tests::remote_link_sources_are_not_opened_but_unc_destinations_are_preserved'
             'shortcuts::tests::web_links_survive_restart_and_preview_does_not_touch_originals'
@@ -251,6 +254,7 @@ try {
         Invoke-Step "Offscreen drag-off, animation redraw and stack popup" {
             $tests = @(
                 'dock::stack::offscreen_tests::folder_button_is_reachable_in_every_view_and_on_every_edge'
+                'dock::window_list::render::offscreen_tests::the_shadow_does_not_count_as_entering_or_leaving_the_list'
                 'dock::render::tests::drag_off_clears_gliding_icons_and_labels'
                 'dock::animation::tests::stationary_click_redraws_through_the_final_rest_frame'
                 'dock::animation::tests::wheel_burst_does_not_animate_time_before_input'

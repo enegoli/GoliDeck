@@ -23,7 +23,7 @@ mod text;
 pub mod ticker;
 mod undo;
 mod watch_web;
-mod window_list;
+pub(crate) mod window_list;
 
 use std::cell::RefCell;
 use std::sync::Mutex;

@@ -343,6 +343,18 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
     ),
     (
         Page::Running,
+        "List color",
+        "一覧の色",
+        "window list glass color tint ウィンドウ一覧 ガラス 色",
+    ),
+    (
+        Page::Running,
+        "List opacity",
+        "一覧の不透明度",
+        "window list glass transparent opacity ウィンドウ一覧 ガラス 濃さ 透過 透明",
+    ),
+    (
+        Page::Running,
         "List icon size",
         "一覧のアイコンサイズ",
         "icon size list アイコン 大きさ",
@@ -717,6 +729,9 @@ mod tests {
             "複数のとき一覧",
             "軽量",
             "ホバーまでの時間",
+            "window list transparent",
+            "一覧の色",
+            "透過",
         ] {
             assert!(
                 search(query).iter().any(|(page, _)| *page == Page::Running),

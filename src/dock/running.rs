@@ -34,6 +34,21 @@ impl Window {
             && self.path == other.path
             && self.app_id == other.app_id
     }
+
+    #[cfg(test)]
+    pub(super) fn sample(hwnd: isize, path: &str, active: bool, minimized: bool) -> Self {
+        Self {
+            hwnd,
+            title: format!("w{hwnd}"),
+            path: path.into(),
+            active,
+            minimized,
+            monitor: 1,
+            app_id: None,
+            identity: native::Identity::default(),
+            generation: hwnd as u64,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -582,17 +597,7 @@ mod tests {
     use crate::config::{Item, ItemKind};
 
     fn window(hwnd: isize, path: &str, active: bool, minimized: bool) -> Window {
-        Window {
-            hwnd,
-            title: format!("w{hwnd}"),
-            path: path.into(),
-            active,
-            minimized,
-            monitor: 1,
-            app_id: None,
-            identity: native::Identity::default(),
-            generation: hwnd as u64,
-        }
+        Window::sample(hwnd, path, active, minimized)
     }
 
     #[test]

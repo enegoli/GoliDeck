@@ -236,7 +236,7 @@ impl Dock {
     }
 
     /// 9-slice drawing of a skin image.
-    fn draw_nine(cv: &mut Canvas, img: &Bitmap, m: [f32; 4], dst: RectF, scale: f32, opacity: f32) {
+    pub(super) fn draw_nine(cv: &mut Canvas, img: &Bitmap, m: [f32; 4], dst: RectF, scale: f32, opacity: f32) {
         let (iw, ih) = img.size();
         let (l, t, r, b) = (dst.left, dst.top, dst.right, dst.bottom);
         let (dw, dh) = (r - l, b - t);

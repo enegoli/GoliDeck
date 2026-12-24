@@ -2,6 +2,13 @@
 
 ## 未リリース / Unreleased
 
+- ウィンドウ一覧をドックと同じリキッドグラスにしました。後ろが透けて見え、縁の反射がマウスに追従します。Windows の「透明効果」がオンなら後ろがぼけます（軽量モードを除く）。
+- 設定の「起動中」で、一覧の色と不透明度を変えられます。文字の色と縁取りは、選んだ色と不透明度に合わせて読みやすく変わります。
+- サムネイルやアイコンとタイトルが重ならず、長いタイトルでも「最小化」などの状態が見えます。使用中、選択中、ホバー中を見分けられます。
+- ページ番号は2ページ以上あるときだけ表示します。開いているウィンドウがないときはその旨を表示します。
+
+The window list now uses the dock's liquid glass: what is behind it shows through, and a reflection follows the pointer. With Windows transparency effects on, the background is blurred, except in Lightweight Mode. Its color and opacity can be changed on the Running tab, and the text color and outline adjust to stay readable. Titles no longer overlap thumbnails or icons, states such as Minimized stay visible next to long titles, and the active, selected and hovered windows are easy to tell apart. Page numbers appear only when there is more than one page, and an empty list says so.
+
 ## v0.1.9
 
 - フルスクリーンのとき、ドックを隠す代わりに別のモニターへ一時的に表示できます。「ドック」→「フルスクリーン」か右クリックメニューで選びます。空いているモニターがなければ隠します。初期設定は従来どおり「隠す」です。

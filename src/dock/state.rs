@@ -1,5 +1,6 @@
 //! Core state structures of [`Dock`], initialization, config application, and icon building.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -261,6 +262,8 @@ pub struct Dock {
     pub(crate) minimized_icon: Option<(u32, usize, Bmp)>,
     pub(crate) windows_hwnd: HWND,
     pub(super) window_list: Option<super::window_list::Picker>,
+    /// Blur behind the window list. Kept hidden between openings.
+    pub(super) windows_backdrop: Rc<RefCell<glass::Backdrop>>,
 }
 
 impl Dock {
@@ -360,6 +363,7 @@ impl Dock {
             minimized_icon: None,
             windows_hwnd: HWND::default(),
             window_list: None,
+            windows_backdrop: Rc::new(RefCell::new(glass::Backdrop::new())),
         };
         d.ids = (1..=d.cfg.items.len() as u64).collect();
         d.next_id = d.ids.len() as u64 + 1;
