@@ -361,7 +361,7 @@ impl ImageLoader {
         // (Store / MSIX apps) have no icon file: their pictures come from the package,
         // and only the image factory gives them at full size.
         if px > 48
-            && let Some(src) = place.and_then(|p| self.load_shell_direct(&p)) {
+            && let Some(src) = place.and_then(|p| self.load_shell_direct(&p, parsing_name)) {
                 return Ok(src);
             }
         unsafe {
@@ -379,7 +379,7 @@ impl ImageLoader {
     }
 
     /// The 256 px icon of a shell object, through its icon handler (`IExtractIcon`).
-    fn load_shell_direct(&self, place: &IconPlace) -> Option<IWICBitmapSource> {
+    fn load_shell_direct(&self, place: &IconPlace, parsing_name: &str) -> Option<IWICBitmapSource> {
         if place.flags & GIL_NOTFILENAME == 0 && !place.file.is_empty() {
             return self.load_resource_icon(&crate::util::expand_env(&place.file), place.index, 256).ok();
         }
@@ -387,9 +387,12 @@ impl ImageLoader {
             // The handler makes the icon itself.
             let mut hicon = HICON::default();
             let file = HSTRING::from(&place.file);
-            place.handler.Extract(&file, place.index as u32, Some(&mut hicon), None, 256 | (16 << 16)).ok()?;
-            if hicon.is_invalid() {
-                return None;
+            let extracted = place.handler.Extract(&file, place.index as u32, Some(&mut hicon), None, 256 | (16 << 16));
+            if extracted.is_err() || hicon.is_invalid() {
+                // The handler of programs gives up when the largest icon is 48 px or less.
+                // The image factory would put that icon in the middle of a framed picture.
+                let program = parsing_name.to_ascii_lowercase().ends_with(".exe");
+                return if program { self.load_resource_icon(parsing_name, 0, 256).ok() } else { None };
             }
             let bmp = self.wic.CreateBitmapFromHICON(hicon);
             let _ = DestroyIcon(hicon);
@@ -601,6 +604,47 @@ mod tests {
         }
         unsafe { CoUninitialize() };
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The width of the solid part of a picture as a share of the whole, and the share of
+    /// the pixels along its edges that are faint (the frame the shell draws).
+    fn solid_width_and_frame(src: &IWICBitmapSource) -> (f32, f32) {
+        let (w, h, px) = ImageLoader::copy_pixels(src).unwrap();
+        let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
+        let solid = |x: &u32| (0..h).any(|y| alpha(*x, y) > 200);
+        let left = (0..w).find(solid).unwrap_or(0);
+        let right = (0..w).rev().find(solid).map_or(0, |x| x + 1);
+        let edge: Vec<u8> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .filter(|&(x, y)| x == 0 || y == 0 || x + 1 == w || y + 1 == h)
+            .map(|(x, y)| alpha(x, y))
+            .collect();
+        let faint = edge.iter().filter(|a| (9..=120).contains(*a)).count();
+        (right.saturating_sub(left) as f32 / w as f32, faint as f32 / edge.len() as f32)
+    }
+
+    /// dxdiag has no icon larger than 48 px. The shell's image factory centers such an icon
+    /// in a 256 px picture and draws a faint frame around it.
+    #[test]
+    #[ignore = "reads the icon of a Windows program without starting it"]
+    fn a_program_with_only_small_icons_fills_its_slot() {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+        {
+            let loader = ImageLoader::new().expect("WIC factory");
+            let exe = crate::util::expand_env(r"%SystemRoot%\System32\dxdiag.exe");
+            for px in [49, 96, 256] {
+                let src = loader.load_shell(&exe, px).unwrap();
+                let (solid, frame) = solid_width_and_frame(&src);
+                println!("{px} px: {:?}, solid {solid:.2}, frame {frame:.2}", ImageLoader::size(&src));
+                assert!(solid > 0.7, "{px} px: the icon covers only {solid:.2} of the slot");
+                assert!(frame < 0.5, "{px} px: there is a frame around the icon");
+            }
+            // A program without any icon still gets the generic one.
+            let exe = crate::util::expand_env(r"%SystemRoot%\System32\where.exe");
+            let (solid, _) = solid_width_and_frame(&loader.load_shell(&exe, 96).unwrap());
+            assert!(solid > 0.7, "the generic icon covers only {solid:.2} of the slot");
+        }
+        unsafe { CoUninitialize() };
     }
 
     #[test]

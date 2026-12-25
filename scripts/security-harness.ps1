@@ -232,6 +232,7 @@ try {
                 'dock::launch::apartment_tests::failed_apartment_switch_does_not_release_the_callers_com'
                 'images::tests::checks_source_dimensions_before_downscaling'
                 'images::tests::an_icon_on_a_share_is_never_requested'
+                'images::tests::a_program_with_only_small_icons_fills_its_slot'
                 'ipc::tests::preview_requires_the_pending_bytes_and_another_process'
                 'net::winhttp_tests::accepts_pinned_endpoint_before_send'
                 'shortcuts::lnk::live::reads_offline_link_without_modifying_it'

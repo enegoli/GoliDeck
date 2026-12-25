@@ -2,6 +2,10 @@
 
 ## 未リリース / Unreleased
 
+- [#23](https://github.com/enegoli/GoliDeck/issues/23) 48 px 以下のアイコンしか持たないアプリが、薄い枠の中央に小さく表示される問題を直しました。ほかのアイコンと同じ大きさで表示します。
+
+Programs whose largest icon is 48 px or smaller no longer appear as a tiny icon inside a faint square frame. The icon now fills its slot like the others.
+
 ## v0.1.10
 
 - フォルダのスタックに「リスト」表示を追加しました。更新日時とサイズも表示できます。長い名前は末尾と拡張子を残して省略し、マウスを乗せると全文を表示します。

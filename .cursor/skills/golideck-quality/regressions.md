@@ -36,6 +36,8 @@
 
 - 自動：`label_mode_preserves_old_settings_and_round_trips` と `-RenderSmoke`。上下左右で静止時の「ホバー時のみ」と「常に非表示」が同じ、「常に表示」は異なること。ホバー中の「ホバー時のみ」と「常に非表示」は異なること。
 - 実機：長い日本語・英語名、複数アイコン、拡大とスクロールで重なりや見切れを確認する。ライブラリ変更時は検索、選択、保存、再起動後の再表示、取得失敗時の既存アイコン維持を確認する。
+- 自動（`-Deep`）：`a_program_with_only_small_icons_fills_its_slot`。48 px のアイコンしかない `dxdiag.exe` が枠なしでスロットいっぱいに表示され、アイコンのない `where.exe` には汎用のアイコンが出ること。
+- 関連：[小さいアイコンの枠](https://github.com/enegoli/GoliDeck/issues/23)。
 
 ## Windows 連携と反復動作
 
