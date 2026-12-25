@@ -124,7 +124,7 @@ impl Dock {
     pub(crate) fn on_mouse_move(&mut self, x: i32, y: i32) {
         let (along, cross) = self.local_to_axes(x, y);
         if self.hovering || self.hover_contains(along, cross) {
-            self.mouse_along = along;
+            (self.mouse_along, self.mouse_cross) = (along, cross);
             self.needs_redraw = true;
         }
         if let Some(p) = &self.press
@@ -136,6 +136,7 @@ impl Dock {
             let item = p.item;
             self.finish_transition();
             self.close_stack();
+            self.close_panel();
             self.drag = Some(Drag {
                 item,
                 insert: place,
@@ -197,7 +198,7 @@ impl Dock {
     }
 
     pub(crate) fn on_lbutton_down(&mut self, x: i32, y: i32) {
-        let (along, _) = self.local_to_axes(x, y);
+        let (along, cross) = self.local_to_axes(x, y);
         if let Some(dir) = self.layout.hit_scroll_btn(along) {
             self.close_stack();
             if self.layout.can_scroll(dir) {
@@ -229,8 +230,12 @@ impl Dock {
             self.open_minimized_windows(false);
             return;
         }
+        if self.panel.is_some() && hit != self.panel_owner() {
+            self.close_panel();
+        }
         if let Some(item) = hit {
-            self.press = Some(Press { item, x, y });
+            let spot = self.tile_spot(along, cross).filter(|(i, _)| *i == item).map(|(_, spot)| spot);
+            self.press = Some(Press { item, x, y, spot });
             self.note_window(item);
             unsafe { SetCapture(self.hwnd) };
         }
@@ -261,13 +266,14 @@ impl Dock {
                     // The dragged item leaves no ghost; the gap it had closes smoothly.
                     let group = if d.item < j { j - 1 } else { j };
                     self.instant_change = true;
+                    let aspect = self.item_aspect(d.item);
                     let wrote_items = self.modify_config(|c| {
                         let it = c.items.remove(d.item);
                         c.items[group].children.push(it);
                     });
                     self.instant_change = false;
                     if wrote_items {
-                        self.close_gap(d.insert);
+                        self.close_gap(d.insert, aspect);
                         self.start_effect(group);
                     }
                 } else if d.off {
@@ -287,8 +293,18 @@ impl Dock {
             return None;
         }
         let press = press?;
-        let (along, _) = self.local_to_axes(x, y);
+        let (along, cross) = self.local_to_axes(x, y);
         if self.item_at(along) != Some(press.item) {
+            return None;
+        }
+        // A button on a widget, not the widget. Released beside it: neither.
+        let spot = self.tile_spot(along, cross).map(|(_, spot)| spot);
+        if press.spot.is_some() || spot.is_some() {
+            if press.spot == spot
+                && let Some(track) = spot.and_then(|s| self.tile_act(press.item, s))
+            {
+                self.control_media(track);
+            }
             return None;
         }
         self.activate(press.item)
@@ -298,6 +314,9 @@ impl Dock {
         let item = self.cfg.items.get(idx)?.clone();
         if !item.kind.is_container() {
             self.close_stack();
+        }
+        if item.kind != ItemKind::Widget {
+            self.close_panel();
         }
         match item.kind {
             ItemKind::Separator | ItemKind::ScrollBoundary => None,
@@ -394,11 +413,12 @@ impl Dock {
     }
 
     /// An empty slot at `at` (the gap of a finished drag) that shrinks away.
-    fn close_gap(&mut self, at: usize) {
+    fn close_gap(&mut self, at: usize, aspect: f32) {
         if self.cfg.effects.add_remove_on() && self.ghosts.len() < 32 {
             self.ghosts.push(Ghost {
                 icon: None,
                 separator: false,
+                aspect,
                 at,
                 started: Instant::now(),
             });

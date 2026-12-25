@@ -87,7 +87,7 @@ function Read-Tree([string]$Relative, [int]$Depth) {
         if (++$plan.Visited -gt 4096) { throw 'Entry limit exceeded (4096).' }
         if (!$Depth) {
             $selected = $name -eq 'config.toml' -or
-                (($restore -or !$ConfigOnly) -and $name -in 'iconlib.toml','icons','skins','shortcuts')
+                (($restore -or !$ConfigOnly) -and $name -in 'iconlib.toml','notes.toml','icons','skins','shortcuts')
             if ($selected -and $folder -ne ($name -in 'icons','skins','shortcuts')) { throw "Wrong file type: $path" }
         } elseif ($Relative -eq 'shortcuts') {
             # Only GoliDeck's flat, generated filenames. Never follow an imported shortcut.
@@ -147,7 +147,7 @@ function Get-ZoneDigest([string]$File) {
 function Get-Digest([string]$Path) {
     $stream = Open-Source $Path
     try {
-        if ($Path -in 'config.toml','iconlib.toml') {
+        if ($Path -in 'config.toml','iconlib.toml','notes.toml') {
             $reader = [IO.StreamReader]::new($stream, $utf8, $false, 4096, $true)
             try { $text = $reader.ReadToEnd().TrimStart([char]0xfeff) }
             catch { throw "Invalid UTF-8: $Path" }

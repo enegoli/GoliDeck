@@ -9,6 +9,7 @@ mod general;
 mod icons;
 mod running;
 mod search;
+mod widgets;
 
 use eframe::egui;
 use egui::{Color32, RichText, TextureHandle, Vec2};
@@ -142,6 +143,7 @@ impl SettingsApp {
         let c = &mut self.cfg;
         match page {
             Page::Items | Page::Decks | Page::General => {}
+            Page::Widgets => c.widgets = d.widgets,
             Page::Running => {
                 c.running = d.running;
             }

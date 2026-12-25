@@ -312,7 +312,7 @@ impl Dock {
         // Trim at the resting slot width, so zooming never invalidates the cached mask.
         let g = self.geom;
         let max_w = if self.cfg.style.label_mode == LabelMode::Always && g.edge.is_horizontal() {
-            (g.size + g.spacing - 4.0 * g.scale).max(1.0)
+            (g.size * self.item_aspect(idx) + g.spacing - 4.0 * g.scale).max(1.0)
         } else {
             g.label_max_w
         };
@@ -555,6 +555,7 @@ impl Dock {
         let label = slot.filter(|&si| {
             self.cfg.style.label_mode == LabelMode::Hover
                 && self.notice.is_none()
+                && self.panel.is_none()
                 && self.drag.is_none()
                 && self.reveal > 0.99
                 && self.ext_drag.as_ref().is_none_or(|e| matches!(e.at, DropAt::Onto(_)))
@@ -616,9 +617,10 @@ impl Dock {
             a0 = a0.min(lo);
             a1 = a1.max(hi);
         }
-        if self.drag.is_some() {
-            a0 = a0.min(self.mouse_along - g.zoom_size);
-            a1 = a1.max(self.mouse_along + g.zoom_size);
+        if let Some(drag) = &self.drag {
+            let reach = g.zoom_size * self.item_aspect(drag.item);
+            a0 = a0.min(self.mouse_along - reach);
+            a1 = a1.max(self.mouse_along + reach);
         }
         let now = self.band_rect(a0, a1);
         let before = self.last_dirty.replace(now).unwrap_or(now);
@@ -807,7 +809,8 @@ impl Dock {
                 if let Pic::Item(i) = pic {
                     self.draw_behind_icon(cv, lay, si, i, &pose, amount);
                     let style = self.icon_look(i);
-                    if !fx.lightweight && style.wants_blur() && opacity > 0.0 {
+                    let tile = self.icons[i].as_ref().is_some_and(|r| r.tile.is_some());
+                    if !tile && !fx.lightweight && style.wants_blur() && opacity > 0.0 {
                         let region = self.draw_plate_lens(cv, style, &pose, fade, amount);
                         // The native blur window has no scroll clip. A partial
                         // plate must not blur a fixed neighbor or scroll button.
@@ -890,11 +893,13 @@ impl Dock {
             };
             cv.fill_round_rect(&area, 8.0 * g.scale, rgb, highlight * k);
         }
+        let wide = self.item_aspect(item);
         if let Some((_, glow)) = &self.glow_bmp {
             let mut burst = |size: f32, opacity: f32| {
                 let (x, y) = ((dst.left + dst.right) * 0.5, (dst.top + dst.bottom) * 0.5);
-                let half = size * 0.5;
-                cv.draw_bitmap(glow, &rectf(x - half, y - half, x + half, y + half), opacity, None);
+                // It reaches equally far out of a wide widget on all sides.
+                let (h, w) = (size * 0.5, size * 0.5 + px * (wide - 1.0) * 0.5);
+                cv.draw_bitmap(glow, &rectf(x - w, y - h, x + w, y + h), opacity, None);
             };
             if fx.glow_on() && hover_amount > 0.0 {
                 burst(px * 1.8, fx.glow_strength as f32 / 100.0 * hover_amount);
@@ -906,7 +911,8 @@ impl Dock {
         if let Some(t) = pose.pulse {
             let px = px * (1.0 + t * 0.9 * fx.launch_strength as f32 / 100.0);
             let c = lay.slots[si].center();
-            let area = self.local_rectf(c - px * 0.5, c + px * 0.5, lay.base, lay.base + px);
+            let half = px * wide * 0.5;
+            let area = self.local_rectf(c - half, c + half, lay.base, lay.base + px);
             self.draw_pic(cv, &Pic::Item(item), &area, px, (1.0 - t) * 0.6, None);
         }
     }
@@ -922,7 +928,8 @@ impl Dock {
             let line = self.local_rectf(c - 1.0, c + 1.0, lay.base, lay.base + px);
             cv.fill_rect(&line, [255, 255, 255], opacity * 0.6);
         } else {
-            let dst = self.local_rectf(c - px * 0.5, c + px * 0.5, lay.base, lay.base + px);
+            let half = px * self.item_aspect(drag.item) * 0.5;
+            let dst = self.local_rectf(c - half, c + half, lay.base, lay.base + px);
             self.draw_pic(cv, &Pic::Item(drag.item), &dst, px, opacity, None);
         }
     }

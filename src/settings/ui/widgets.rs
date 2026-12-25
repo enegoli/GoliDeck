@@ -47,12 +47,14 @@ fn accent_pill(painter: &egui::Painter, rect: Rect, r: f32, t: f32) {
 }
 
 const TAB_FONT: f32 = 14.5;
+/// Beside the label of a tab without an icon: those are for narrow windows.
+const TAB_PAD: f32 = 13.0;
 
 /// How wide `tab` is.
 pub fn tab_width(ui: &Ui, icon: bool, label: &str) -> f32 {
     let font = FontId::proportional(TAB_FONT);
     let text = ui.painter().layout_no_wrap(label.to_string(), font, Color32::WHITE);
-    text.size().x + if icon && has_icons(ui.ctx()) { 58.0 } else { 36.0 }
+    text.size().x + if icon && has_icons(ui.ctx()) { 58.0 } else { 2.0 * TAB_PAD }
 }
 
 /// A tab of the bar at the top of the window: icon (if there is room for it) and label,
@@ -74,7 +76,7 @@ pub fn tab(ui: &mut Ui, selected: bool, icon: Option<char>, label: &str) -> egui
         }
         accent_pill(painter, rect, r, t);
         let fg = text_color(dark).lerp_to_gamma(Color32::WHITE, t);
-        let mut x = rect.left() + 18.0;
+        let mut x = rect.left() + if icon.is_some() { 18.0 } else { TAB_PAD };
         if let Some(c) = icon {
             painter.text(
                 pos2(x + 8.0, rect.center().y),
@@ -218,6 +220,16 @@ pub fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
         add(ui);
     });
     ui.add_space(12.0);
+}
+
+/// A colored ground for pictures of what the dock shows, like a desktop behind it.
+pub fn stage(rect: Rect, radius: f32, dark: bool) -> Shape {
+    let (top, bottom) = if dark {
+        (Color32::from_rgb(46, 62, 108), Color32::from_rgb(92, 62, 112))
+    } else {
+        (Color32::from_rgb(158, 190, 236), Color32::from_rgb(206, 186, 228))
+    };
+    Shape::mesh(vgradient(rect, radius, top, bottom, 1.0))
 }
 
 /// A subtle horizontal divider inside a card.

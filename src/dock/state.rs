@@ -25,6 +25,7 @@ use super::animation::display_frame_interval;
 use super::frame_layout::{FrameLayout, ScrollDir, ScrollHold, matching_ids};
 use super::gfx::{Bitmap, Bmp, Gfx, Mask, Surface};
 use super::skin::Skin;
+use super::tiles::Tile;
 use super::undo::{ItemChange, ItemHistory};
 use super::decks::{DeckState, LastDeck};
 use super::watch_web::query_recycle_full;
@@ -37,6 +38,8 @@ use crate::config::{
     SharedPlace, StackPreview, ZoomEffect,
 };
 use crate::images::ImageLoader;
+use crate::live::Hub;
+use crate::live::desk::Desk;
 use crate::monitors::{self, Monitor};
 
 pub(crate) struct IconRes {
@@ -49,9 +52,29 @@ pub(crate) struct IconRes {
     pub(crate) stale: bool,
     /// Target of the folder stack whose preview this is ("" for any other icon).
     folder: String,
+    /// The widget it shows. Its picture is as wide as the tile and is drawn as it is.
+    pub(crate) tile: Option<Tile>,
 }
 
 impl IconRes {
+    pub(super) fn tile(key: String, small: Option<Bmp>, large: Option<Bmp>, tile: Tile) -> Self {
+        IconRes {
+            key,
+            small,
+            large,
+            alt_small: None,
+            alt_large: None,
+            stale: false,
+            folder: String::new(),
+            tile: Some(tile),
+        }
+    }
+
+    /// Width of the picture in icon sizes.
+    pub(crate) fn aspect(&self) -> f32 {
+        self.tile.as_ref().map_or(1.0, |t| t.scene.w / t.scene.h)
+    }
+
     /// The picture for drawing at `px`. The small one was made for the `rest` size of the
     /// dock, the large one for its zoom.
     pub(crate) fn picture(&self, px: f32, rest: f32) -> Option<&Bmp> {
@@ -160,6 +183,8 @@ pub(crate) enum SlotRef {
 pub(crate) struct Ghost {
     pub(crate) icon: Option<IconRes>,
     pub(crate) separator: bool,
+    /// Width of what was there, in icon sizes.
+    pub(crate) aspect: f32,
     /// Position in the slot order.
     pub(crate) at: usize,
     pub(crate) started: Instant,
@@ -191,6 +216,8 @@ pub(crate) struct Press {
     pub(crate) item: usize,
     pub(crate) x: i32,
     pub(crate) y: i32,
+    /// The button of a widget that was pressed, if it was one.
+    pub(super) spot: Option<usize>,
 }
 
 pub(crate) struct Drag {
@@ -239,8 +266,8 @@ impl ExtDrag {
 
 pub(crate) enum Action {
     OpenSettings(Option<usize>),
-    /// Opens the page of the settings window about decks.
-    ManageDecks,
+    /// Opens a tab of the settings window.
+    OpenPage(&'static str),
     /// Opens a list of the decks at this point of the screen.
     DeckMenu((i32, i32)),
     /// Opens the settings window with a new item of this kind, inserted at the spot.
@@ -305,6 +332,7 @@ pub struct Dock {
 
     // dynamic state
     pub(crate) mouse_along: f32,
+    pub(super) mouse_cross: f32,
     pub(crate) hovering: bool,
     pub(crate) tracking_leave: bool,
     pub(crate) zoom: f32,
@@ -402,6 +430,10 @@ pub struct Dock {
     pub(super) stack_field: Option<stack::Field>,
     /// Folders on other than fixed disks: a worker finds out whether they can be watched.
     pub(super) probing: Vec<std::path::PathBuf>,
+    /// Values of the widgets, and what shows them.
+    pub(super) tiles: super::tiles::Tiles,
+    /// The open panel of a widget.
+    pub(super) panel: Option<super::panel::Panel>,
     /// Shared running-window index. Empty and unhooked while both features are off.
     pub(super) running: super::running::Tracker,
     /// Transient minimized-window group icon. Never stored in Config.
@@ -422,6 +454,12 @@ impl Dock {
         let gfx = Gfx::new()?;
         let loader = ImageLoader::with_factory(gfx.wic.clone());
         let skin = Skin::load_for(&loader, &cfg.style);
+        // An offscreen dock watches nothing and saves nothing.
+        let (hub, desk) = if offscreen {
+            (Hub::default(), Desk::default())
+        } else {
+            (Hub::new(hwnd), Desk::load(crate::paths::data_dir().join("notes.toml")))
+        };
         let last = LastDeck::load(&config_file);
         let deck = last.choose(&cfg);
         let view = cfg.deck_view(&deck, cfg.decks.shows_shared());
@@ -454,6 +492,7 @@ impl Dock {
             geom: Geom::default(),
             layout: FrameLayout::default(),
             mouse_along: 0.0,
+            mouse_cross: 0.0,
             hovering: false,
             tracking_leave: false,
             zoom: 0.0,
@@ -525,6 +564,8 @@ impl Dock {
             stack_jobs: stack::Jobs::new(),
             stack_field: None,
             probing: Vec::new(),
+            tiles: super::tiles::Tiles::new(hub, desk),
+            panel: None,
             running: super::running::Tracker::default(),
             minimized_icon: None,
             windows_hwnd: HWND::default(),
@@ -919,6 +960,7 @@ impl Dock {
                 key,
                 folder: if stale { item.target.clone() } else { String::new() },
                 stale,
+                tile: None,
             };
         }
         let mut picture = item.clone();
@@ -946,6 +988,7 @@ impl Dock {
             key,
             stale: false,
             folder: String::new(),
+            tile: None,
         }
     }
 
@@ -968,12 +1011,17 @@ impl Dock {
             shown[i] = true;
         }
         let mut icons = Vec::with_capacity(items.len());
-        for (item, shown) in items.iter().zip(shown) {
+        for (i, (item, shown)) in items.iter().zip(shown).enumerate() {
             if item.kind.is_divider() || !shown {
                 icons.push(None);
                 continue;
             }
             let key = self.icon_key(item);
+            // What a tile showed when its deck was seen last is old by now.
+            if let Some(tile) = self.build_tile(Some(i), item, key.clone()) {
+                icons.push(Some(tile));
+                continue;
+            }
             if let Some(r) = old.remove(&key) {
                 icons.push(Some(r));
                 continue;
@@ -991,12 +1039,14 @@ impl Dock {
                     alt_large: None,
                     stale: true,
                     folder: r.folder.clone(),
+                    tile: None,
                 }));
                 continue;
             }
             icons.push(Some(self.build_icon(item, key)));
         }
         self.icons = icons;
+        self.tiles_changed();
         self.request_previews(&[]);
         self.needs_redraw = true;
         old
@@ -1010,6 +1060,8 @@ impl Dock {
             self.dark = dark;
             self.glass_bmp = None;
             self.needs_redraw = true;
+            self.refresh_tiles(|_| true);
+            self.refresh_panel();
             if self
                 .cfg
                 .items
@@ -1073,7 +1125,7 @@ impl Dock {
         }
         let new = &self.cfg;
         let skin_changed =
-            old.style.skin != new.style.skin || old.style.background != new.style.background;
+            old.style.skin != new.style.skin || old.style.background_mode() != new.style.background_mode();
         let layout_changed = old.position != new.position || old.icons != new.icons;
         let geometry_changed = layout_changed || old.style != new.style;
         if geometry_changed
@@ -1085,7 +1137,11 @@ impl Dock {
         {
             self.live_glass.stop(self.hwnd);
         }
-        let look_changed = old.icon_style != new.icon_style || old.glass != new.glass;
+        // Tiles are light or dark, like the background of the dock.
+        let look_changed = old.icon_style != new.icon_style
+            || old.glass != new.glass
+            || old.widgets != new.widgets
+            || old.style.background_mode() != new.style.background_mode();
         let items_changed = list_changed || look_changed;
         let behavior_changed =
             old.behavior != new.behavior || old.position.layering != new.position.layering;
@@ -1199,6 +1255,7 @@ impl Dock {
             if animate && self.ghosts.len() < 32 {
                 let icon = self.icons.get_mut(j).and_then(|s| s.take());
                 self.ghosts.push(Ghost {
+                    aspect: icon.as_ref().map_or(1.0, IconRes::aspect),
                     icon,
                     separator: old[j].kind.is_divider(),
                     at: survivors_before,

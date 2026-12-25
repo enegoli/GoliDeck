@@ -6,6 +6,8 @@ pub(crate) mod colors;
 mod layout;
 mod render;
 
+pub(crate) use render::halo;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};

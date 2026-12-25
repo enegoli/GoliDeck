@@ -17,7 +17,7 @@ pub struct Thumbs {
     cache: HashMap<String, Option<TextureHandle>>,
 }
 
-fn texture(ctx: &egui::Context, key: &str, bmp: &Bitmap) -> TextureHandle {
+pub(super) fn texture(ctx: &egui::Context, key: &str, bmp: &Bitmap) -> TextureHandle {
     let mut rgba = Vec::with_capacity(bmp.pixels().len() * 4);
     for p in bmp.pixels() {
         rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]);

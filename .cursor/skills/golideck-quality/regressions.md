@@ -51,7 +51,10 @@
 
 - 自動：`power_is_not_on_the_list`（電源・ロック・サインアウトの操作を持たないこと）、`every_action_has_its_own_name_and_survives_restart`、`unknown_or_broken_widgets_do_nothing_and_cost_nothing_else`、`every_widget_has_one_fixed_operation`、`no_window_means_no_operation`、`the_volume_stays_between_0_and_100`、`a_device_that_is_unplugged_is_replaced_or_reported`。
 - 自動（`-RenderSmoke`）：`a_click_runs_a_widget_once_and_nothing_else_does`、`a_deck_change_never_hands_a_click_on`、`a_widget_that_cannot_work_says_why`、`late_results_find_their_item_or_nobody`。OS の操作は差し替え、実際の音量やウィンドウは変えないこと。
-- 明示指定（読み取りだけ。`-Deep` には含めない）：`the_default_devices_answer`、`the_media_manager_answers`。
+- 自動（操作パネルと値）：`a_dragged_slider_leaves_only_its_last_value`（つまみを速く動かしても命令がたまらないこと）、`topics_are_watched_only_for_widgets_that_need_them`（置いていないウィジェットの監視と通信を始めないこと）、`only_the_position_of_the_city_is_sent`、`a_failed_request_does_not_take_a_fresh_forecast_away`、`a_broken_file_is_never_replaced`（読めない `notes.toml` を上書きしないこと）、`a_second_click_brings_back_what_was_there`、`everything_can_be_read_on_its_ground`（背後をぼかせないときも文字を読めること）。
+- 自動（`-RenderSmoke`）：`dock::panel::offscreen_tests` の6件。`the_volume_is_changed_on_the_dock_and_nothing_else_opens` は、音量の操作で Windows の画面を開かないこと。
+- 明示指定（読み取りだけ。`-Deep` には含めない）：`the_default_devices_answer`、`the_media_manager_answers`、`src/live` の `live_tests`（音・画面・無線・性能カウンター・再生中の曲）。`the_weather_service_answers` は Open-Meteo へ1回だけ問い合わせる。Open-Meteo の deflate 応答は WinHTTP で読めず E_ABORT になるため、`net.rs` では gzip だけを要求する。
+- 実機（パネル）：値の変更は元に戻してから終える。つまみのドラッグ、ホイール、ミュート、再生デバイスの一覧、Esc・再クリック・外側クリックで閉じること、メモの入力と再起動後の復元を確認する。ダークモードは2回押して元の組み合わせに戻り、パネルが開いたままであること。Windows の「透明効果」のオンとオフの両方で文字を読めること。Claude などのストア版アプリから起動した検証用ドックでは HKCU への書き込みがそのアプリの中だけに残ることがあるため、設定の確認は通常のターミナルから行う。
 - 実機：メモ帳などを手前にして、最小化・最大化・固定・左右スナップを押す。ドックではなくそのウィンドウが動き、別のモニターではそのモニターの中で動くこと。音量は変更前の値に戻してから終える。
 
 ## ラベルとアイコン

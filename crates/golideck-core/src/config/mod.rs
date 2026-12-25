@@ -27,7 +27,9 @@ pub use style::{
     LabelMode, ShowEffect, StackEffect, StyleConfig, ThemeMode, format_color, parse_color,
     try_parse_color,
 };
-pub use widget::{Widget, WidgetAction, WidgetCategory, stepped_volume};
+pub use widget::{
+    Widget, WidgetAction, WidgetCategory, WidgetLook, WidgetPanel, WidgetsConfig, stepped_volume,
+};
 
 use crate::i18n::tr;
 use item::is_default;
@@ -361,6 +363,8 @@ pub struct Config {
     pub running: RunningConfig,
     #[serde(skip_serializing_if = "DecksConfig::is_default")]
     pub decks: DecksConfig,
+    #[serde(skip_serializing_if = "WidgetsConfig::is_default")]
+    pub widgets: WidgetsConfig,
     /// Application preferences shared with the settings window.
     pub settings: WindowConfig,
     /// Common look of the icons (items can override it).
@@ -379,6 +383,7 @@ impl Default for Config {
             behavior: BehaviorConfig::default(),
             running: RunningConfig::default(),
             decks: DecksConfig::default(),
+            widgets: WidgetsConfig::default(),
             icon_style: IconStyle::default(),
             settings: WindowConfig::default(),
             items: vec![
@@ -467,6 +472,7 @@ impl Config {
         g.shadow = g.shadow.min(100);
         self.icon_style.sanitize();
         self.running.sanitize();
+        self.widgets.sanitize();
         let s = &mut self.style;
         s.skin_opacity = s.skin_opacity.min(100);
         s.outline_opacity = s.outline_opacity.min(100);
