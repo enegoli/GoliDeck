@@ -288,6 +288,7 @@ try {
                 'dock::stack::offscreen_tests::only_visible_entries_hold_icons_and_long_names_keep_their_end'
                 'dock::window_list::render::offscreen_tests::the_shadow_does_not_count_as_entering_or_leaving_the_list'
                 'dock::render::tests::drag_off_clears_gliding_icons_and_labels'
+                'dock::render::tests::an_idle_dock_frees_its_picture_and_draws_the_same_again'
                 'dock::animation::tests::stationary_click_redraws_through_the_final_rest_frame'
                 'dock::animation::tests::wheel_burst_does_not_animate_time_before_input'
                 'dock::animation::tests::edge_motion_preserves_wheel_interpolation_during_hover_and_drag'

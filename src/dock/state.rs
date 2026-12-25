@@ -284,6 +284,8 @@ pub struct Dock {
     pub(crate) needs_redraw: bool,
     pub(crate) full_present: bool,
     pub(crate) last_dirty: Option<RECT>,
+    /// When the last frame was drawn.
+    pub(super) last_render: Instant,
     pub(crate) press: Option<Press>,
     pub(crate) drag: Option<Drag>,
     pub(crate) ext_drag: Option<ExtDrag>,
@@ -416,6 +418,7 @@ impl Dock {
             needs_redraw: true,
             full_present: true,
             last_dirty: None,
+            last_render: Instant::now(),
             press: None,
             drag: None,
             ext_drag: None,

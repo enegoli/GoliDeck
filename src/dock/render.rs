@@ -6,7 +6,7 @@ pub(super) mod indicator;
 mod lens;
 
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;
@@ -21,6 +21,10 @@ use crate::config::{
     ShowEffect, ZoomEffect, parse_color, try_parse_color,
 };
 use lens::IconPose;
+
+/// How long the picture of an unchanged dock is kept. Short pauses of the mouse over the
+/// dock should not make it start over.
+const KEEP_PICTURE: Duration = Duration::from_secs(3);
 
 fn separator_width(image_width: f32, dpi_scale: f32, slot: &Slot) -> f32 {
     // Keep the moving slot center, but cap even wide skins at the unzoomed slot width.
@@ -405,8 +409,23 @@ impl Dock {
         (m, ramp)
     }
 
+    /// Frees the picture of the dock, which is as long as the screen edge, once nothing has
+    /// changed for a while. Windows keeps showing the last frame; `render` starts from a
+    /// transparent picture again, like the parts of the old one outside the drawn band.
+    pub(super) fn free_idle_picture(&mut self, now: Instant) {
+        if !self.wants_frame() && now.duration_since(self.last_render) >= KEEP_PICTURE {
+            self.gfx.surf.free();
+        }
+    }
+
     /// Draws the frame for the current state and shows it.
     pub(crate) fn render(&mut self) {
+        self.last_render = Instant::now();
+        if let Err(e) = self.gfx.ensure_size(self.geom.w, self.geom.h) {
+            crate::util::log(&format!("no memory for the picture: {e}"));
+            self.full_present = true;
+            return;
+        }
         self.layout = self.compute_layout();
         self.ensure_skin_bitmaps();
         self.ensure_effect_bitmaps();
@@ -1211,6 +1230,51 @@ mod tests {
     use crate::config::{Config, Item, tests::file_at};
     use crate::dock::state::Drag;
     use crate::util::ComGuard;
+
+    #[test]
+    #[ignore = "Offscreen Windows rendering with DirectWrite and WIC"]
+    fn an_idle_dock_frees_its_picture_and_draws_the_same_again() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        for edge in Edge::ALL {
+            let mut cfg = Config::default();
+            cfg.position.edge = edge;
+            cfg.items = (0..5)
+                .map(|i| Item {
+                    kind: ItemKind::Quit,
+                    title: format!("Exit {i}"),
+                    ..Default::default()
+                })
+                .collect();
+            let mut dock = Dock::new(HWND::default(), cfg, file_at(Path::new("")), true).unwrap();
+            dock.reveal = 1.0;
+            dock.mouse_along = dock.compute_layout().slots[1].center();
+            dock.hovering = true;
+            dock.zoom = 1.0;
+            dock.render();
+            let shown = dock.gfx.pixels().to_vec();
+            assert!(shown.iter().any(|&b| b != 0));
+
+            dock.free_idle_picture(dock.last_render + KEEP_PICTURE / 2);
+            assert_eq!(dock.gfx.pixels().len(), shown.len(), "{edge:?}: freed too early");
+            dock.free_idle_picture(dock.last_render + KEEP_PICTURE);
+            assert!(dock.gfx.pixels().is_empty(), "{edge:?}: still in memory");
+
+            // Only the band around the dock is drawn and sent to the window.
+            assert!(!dock.full_present);
+            dock.render();
+            assert!(dock.gfx.pixels() == shown, "{edge:?}: another picture");
+
+            // The first frame after the pause may be smaller than the last one before it.
+            dock.free_idle_picture(dock.last_render + KEEP_PICTURE);
+            dock.hovering = false;
+            dock.zoom = 0.0;
+            dock.render();
+            let rest = dock.gfx.pixels().to_vec();
+            dock.full_present = true;
+            dock.render();
+            assert!(dock.gfx.pixels() == rest, "{edge:?}: stale pixels");
+        }
+    }
 
     #[test]
     #[ignore = "Offscreen Windows rendering with DirectWrite and WIC"]

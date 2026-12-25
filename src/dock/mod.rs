@@ -651,6 +651,7 @@ impl Dock {
                         self.check_desktop();
                     },
                     TIMER_RECYCLE => {
+                        self.free_idle_picture(Instant::now());
                         self.check_recycle();
                         if self.config_file.blocked()
                             && let Ok(Some(c)) = self.config_file.load(false)

@@ -47,16 +47,16 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 - Optional running-app indicators and window actions (activate, minimize, list). Both start off so a click still launches the item. Inbox launchers such as Notepad still match the Store app they open
 - Hides automatically or moves to another monitor while a fullscreen or borderless-fullscreen window covers the dock's monitor, with a configurable exclusion list
 - Automatic one-time import of existing RocketDock settings on first launch (items, position, skins, fonts, auto-hide, etc.)
-- Lightweight CPU software rendering for the dock (no resident GPU context needed; ~5–8 MB Private Working Set while idle — see [Memory Usage](#memory-usage)), single standalone executable, no Visual C++ Redistributable required
+- Lightweight CPU software rendering for the dock (no resident GPU context needed; ~3–6 MB Private Working Set while idle — see [Memory Usage](#memory-usage)), single standalone executable, no Visual C++ Redistributable required
 
 ### Memory Usage
 
-The dock renders using a lightweight software renderer without keeping a GPU context resident:
+The dock renders using a lightweight software renderer without keeping a GPU context resident. A few seconds after the last movement it also frees the picture it draws into:
 
 - **Metric:** Private Working Set (the "Memory" column in Windows Task Manager's Processes tab)
-- **Measured example:** **~7.5 MB** Private Working Set (~9.1 MB committed private bytes) while idle with the settings window closed
+- **Measured example:** **~4.6 MB** Private Working Set (~7.7 MB committed private bytes) while idle with the settings window closed
 - **Measurement conditions:** Windows 11 (x64), 2560×1440 at 100% DPI, 22 items (19 icons + 3 separators), 50 px base icon size (98 px zoomed), reflections enabled, Lightweight Mode off
-- **Typical range:** ~5–7 MB with fewer items or Lightweight Mode enabled; actual usage varies with item count, icon/zoom size, reflections/blur, and monitor DPI
+- **Typical range:** ~3 MB with a single item, plus about 0.1 MB for each further icon at these sizes. While the dock moves, its picture adds about 1.5 MB on a 2560 px wide screen. Actual usage varies with item count, icon/zoom size, and monitor DPI
 - **Settings window:** Opens as a separate process (`GoliDeck.exe --settings`, rendered with `egui`/OpenGL), so its memory is allocated only while the settings window is open and released immediately on close
 
 ## Usage
