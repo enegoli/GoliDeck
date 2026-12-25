@@ -83,6 +83,10 @@ pub(super) fn kind_hint(kind: ItemKind) -> &'static str {
             "Runs a command just like the Windows Run dialog (Win+R).",
             "「ファイル名を指定して実行」（Win+R）と同じように入力したコマンドを実行します。",
         ),
+        ItemKind::Keys => tr(
+            "Presses keys together when clicked, like a PowerToys or app shortcut.",
+            "クリックすると、登録したキーを同時に押します。PowerToys やアプリのショートカットキーに使えます。",
+        ),
         ItemKind::Group => tr(
             "Groups multiple registered items under one icon and pops them up on click.",
             "登録したアイテムをまとめて、クリックで一覧を表示します。",
@@ -277,6 +281,10 @@ impl SettingsApp {
             draft = Some(new_item(ItemKind::Command));
             ui.close();
         }
+        if ui.button(tr("Keyboard Shortcut...", "ショートカットキー...")).clicked() {
+            draft = Some(new_item(ItemKind::Keys));
+            ui.close();
+        }
         ui.separator();
         let boundaries = self
             .cfg
@@ -285,7 +293,7 @@ impl SettingsApp {
             .filter(|it| it.kind == ItemKind::ScrollBoundary)
             .count();
         for &kind in kinds {
-            if matches!(kind, ItemKind::Web | ItemKind::Command) {
+            if matches!(kind, ItemKind::Web | ItemKind::Command | ItemKind::Keys) {
                 continue;
             }
             let label = match kind {

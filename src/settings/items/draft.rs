@@ -128,6 +128,7 @@ impl SettingsApp {
                 let what = match draft.item.kind {
                     ItemKind::Web => crate::i18n::tr("Add Web Page", "Web ページを追加"),
                     ItemKind::Command => crate::i18n::tr("Add Command", "コマンドを追加"),
+                    ItemKind::Keys => crate::i18n::tr("Add Keyboard Shortcut", "ショートカットキーを追加"),
                     _ => crate::i18n::tr("Add Item", "アイテムを追加"),
                 };
                 ui.label(RichText::new(what).size(18.0).strong());
@@ -147,6 +148,7 @@ impl SettingsApp {
                 ui.add_space(6.0);
                 let ready = match draft.item.kind {
                     ItemKind::Web => is_web_url(draft.item.target.trim()),
+                    ItemKind::Keys => crate::dock::send_keys::check(&draft.item.target).is_ok(),
                     ItemKind::Command | ItemKind::Shortcut => !draft.item.target.trim().is_empty(),
                     _ => true,
                 };

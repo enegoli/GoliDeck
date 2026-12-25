@@ -212,6 +212,7 @@ pub fn open_settings_new(kind: crate::config::ItemKind, pos: usize) {
     let name = match kind {
         crate::config::ItemKind::Web => "web",
         crate::config::ItemKind::Command => "command",
+        crate::config::ItemKind::Keys => "keys",
         crate::config::ItemKind::Group => "group",
         _ => "shortcut",
     };

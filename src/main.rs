@@ -2,7 +2,7 @@
 //!
 //! `GoliDeck.exe`                      starts the dock
 //! `GoliDeck.exe --settings [--item N]` opens the settings window
-//! `GoliDeck.exe --settings --new web|command|group|shortcut --at N`  opens it to add an item
+//! `GoliDeck.exe --settings --new web|command|keys|group|shortcut --at N`  opens it to add an item
 //! `GoliDeck.exe --settings --page dock`  opens it at a tab (items, icons, dock, general; older page names also work)
 //! `GoliDeck.exe --settings --ui-script steps.txt`  (debug builds) drives the window from a script and saves screenshots
 //! `GoliDeck.exe --import-rocketdock`  imports RocketDock's settings into config.toml

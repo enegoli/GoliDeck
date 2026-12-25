@@ -204,6 +204,11 @@ try {
             'dock::launch::tests::rejected_drops_warn_but_ordinary_clicks_do_not'
             'dock::launch::tests::extracts_apps_folder_aumid_for_activation'
             'config::style::tests::label_mode_preserves_old_settings_and_round_trips'
+            'hotkey::tests::chords_press_modifiers_first_and_hold_up_to_eight_keys'
+            'hotkey::tests::chords_reject_what_is_not_a_key'
+            'dock::send_keys::tests::every_pressed_key_is_released_again'
+            'dock::send_keys::tests::signs_follow_the_keyboard_layout'
+            'config::tests::key_items_survive_restart_and_stay_in_groups'
         )
     }
 
@@ -232,6 +237,7 @@ try {
                 'dock::launch::apartment_tests::failed_apartment_switch_does_not_release_the_callers_com'
                 'images::tests::checks_source_dimensions_before_downscaling'
                 'images::tests::an_icon_on_a_share_is_never_requested'
+                'images::tests::a_program_with_only_small_icons_fills_its_slot'
                 'ipc::tests::preview_requires_the_pending_bytes_and_another_process'
                 'net::winhttp_tests::accepts_pinned_endpoint_before_send'
                 'shortcuts::lnk::live::reads_offline_link_without_modifying_it'
@@ -282,6 +288,7 @@ try {
                 'dock::stack::offscreen_tests::only_visible_entries_hold_icons_and_long_names_keep_their_end'
                 'dock::window_list::render::offscreen_tests::the_shadow_does_not_count_as_entering_or_leaving_the_list'
                 'dock::render::tests::drag_off_clears_gliding_icons_and_labels'
+                'dock::render::tests::an_idle_dock_frees_its_picture_and_draws_the_same_again'
                 'dock::animation::tests::stationary_click_redraws_through_the_final_rest_frame'
                 'dock::animation::tests::wheel_burst_does_not_animate_time_before_input'
                 'dock::animation::tests::edge_motion_preserves_wheel_interpolation_during_hover_and_drag'

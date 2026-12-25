@@ -562,6 +562,19 @@ mod tests {
     }
 
     #[test]
+    fn key_items_survive_restart_and_stay_in_groups() {
+        let mut group = Item::group("Tools");
+        group.children.push(Item::keys("", "win + shift+c"));
+        let cfg = Config { items: vec![Item::keys("Mute", "VolumeMute"), group], ..Default::default() };
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert!(text.contains("kind = \"keys\"") && text.contains("target = \"VolumeMute\""));
+        let back = Config::from_toml(&text).unwrap();
+        assert_eq!(back.items, cfg.items);
+        assert_eq!(back.items[1].children[0].display_title(), "Win+Shift+C");
+        assert!(ItemKind::IN_GROUP.contains(&ItemKind::Keys));
+    }
+
+    #[test]
     fn moving_on_fullscreen_is_opt_in_and_survives_restart() {
         for (text, mode) in [
             ("", FullscreenMode::Hide),

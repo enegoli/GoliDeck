@@ -15,6 +15,7 @@ pub mod layout;
 mod menu;
 mod render;
 mod running;
+pub mod send_keys;
 pub mod shapes;
 pub mod skin;
 mod stack;
@@ -650,6 +651,7 @@ impl Dock {
                         self.check_desktop();
                     },
                     TIMER_RECYCLE => {
+                        self.free_idle_picture(Instant::now());
                         self.check_recycle();
                         if self.config_file.blocked()
                             && let Ok(Some(c)) = self.config_file.load(false)
@@ -708,6 +710,8 @@ impl Dock {
             WM_APP_FS_EVENT => {
                 self.running.system_event(wp.0 as u32, lp.0);
                 if wp.0 as u32 == EVENT_SYSTEM_FOREGROUND {
+                    // Windows of this process never cause the event.
+                    self.last_foreground = lp.0;
                     let fg = unsafe { GetForegroundWindow() };
                     let ours = [self.stack_hwnd, self.hwnd, self.windows_hwnd];
                     if !ours.contains(&fg) && !stack::is_field(fg) {

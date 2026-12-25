@@ -329,7 +329,7 @@ fn prepare_launch(item: &Item, extra_files: &[String]) -> Result<LaunchCommand, 
     })
 }
 
-/// Launches an item (optionally passing dropped files to it).
+/// Launches an item (optionally passing dropped files to it) or presses its keys.
 pub fn launch(item: &Item, extra_files: Vec<String>) {
     let item = item.clone();
     let show = match item.run {
@@ -339,6 +339,10 @@ pub fn launch(item: &Item, extra_files: Vec<String>) {
     };
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    if item.kind == ItemKind::Keys {
+        std::thread::spawn(move || super::send_keys::press(&item.target));
+        return;
     }
     std::thread::spawn(move || {
         let _com = shell_apartment();

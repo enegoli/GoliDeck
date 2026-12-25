@@ -1135,6 +1135,10 @@ impl Dock {
                 }
                 None
             }
+            ItemKind::Keys => {
+                self.press_keys(owner, &item);
+                None
+            }
             ItemKind::Separator | ItemKind::ScrollBoundary | ItemKind::Stack | ItemKind::Group => {
                 None
             }

@@ -31,14 +31,14 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 > - To run the downloaded installer or executable, click **"More info"** → **"Run anyway"**.
 > - You can verify file integrity against `SHA256SUMS.txt` attached to each release:
 >   ```powershell
->   Get-FileHash .\GoliDeck-Setup-0.1.10.exe -Algorithm SHA256
+>   Get-FileHash .\GoliDeck-Setup-0.1.11.exe -Algorithm SHA256
 >   ```
 > - If you prefer not to run prebuilt binaries, you can build from source yourself (see [Building & Verification](#building--verification)) and run `scripts\security-harness.ps1` to audit the compiled binary's Win32 PE import table against `security\allowed-imports.txt`.
 
 ## Features
 
 - Place the dock on any screen edge (top, bottom, left, right) on any monitor, with smooth bubble or plateau magnification on hover
-- Pin apps, files, folders, web pages (with automatic page title and favicon fetching), and Run-dialog style commands (`cmd`, `regedit`, `ms-settings:`, `shell:startup`, etc.)
+- Pin apps, files, folders, web pages (with automatic page title and favicon fetching), Run-dialog style commands (`cmd`, `regedit`, `ms-settings:`, `shell:startup`, etc.), and keyboard shortcuts such as those of PowerToys
 - Unlimited items with horizontal mouse-wheel scrolling when a maximum visible count is set, plus optional scroll boundaries to pin items to the ends
 - Built-in **Groups** (combine multiple items under a single icon) and **Stacks** (display a folder's contents in a fan, grid or list popup, equivalent to RocketDock's Stacks Docklet, with sorting, filtering, search and optional browsing of subfolders)
 - Translucent Liquid Glass-style default background, plus native support for RocketDock skins (`Background.png` / `Separator.png` and `.ini`)
@@ -47,16 +47,16 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 - Optional running-app indicators and window actions (activate, minimize, list). Both start off so a click still launches the item. Inbox launchers such as Notepad still match the Store app they open
 - Hides automatically or moves to another monitor while a fullscreen or borderless-fullscreen window covers the dock's monitor, with a configurable exclusion list
 - Automatic one-time import of existing RocketDock settings on first launch (items, position, skins, fonts, auto-hide, etc.)
-- Lightweight CPU software rendering for the dock (no resident GPU context needed; ~5–8 MB Private Working Set while idle — see [Memory Usage](#memory-usage)), single standalone executable, no Visual C++ Redistributable required
+- Lightweight CPU software rendering for the dock (no resident GPU context needed; ~3–6 MB Private Working Set while idle — see [Memory Usage](#memory-usage)), single standalone executable, no Visual C++ Redistributable required
 
 ### Memory Usage
 
-The dock renders using a lightweight software renderer without keeping a GPU context resident:
+The dock renders using a lightweight software renderer without keeping a GPU context resident. A few seconds after the last movement it also frees the picture it draws into:
 
 - **Metric:** Private Working Set (the "Memory" column in Windows Task Manager's Processes tab)
-- **Measured example:** **~7.5 MB** Private Working Set (~9.1 MB committed private bytes) while idle with the settings window closed
+- **Measured example:** **~4.6 MB** Private Working Set (~7.7 MB committed private bytes) while idle with the settings window closed
 - **Measurement conditions:** Windows 11 (x64), 2560×1440 at 100% DPI, 22 items (19 icons + 3 separators), 50 px base icon size (98 px zoomed), reflections enabled, Lightweight Mode off
-- **Typical range:** ~5–7 MB with fewer items or Lightweight Mode enabled; actual usage varies with item count, icon/zoom size, reflections/blur, and monitor DPI
+- **Typical range:** ~3 MB with a single item, plus about 0.1 MB for each further icon at these sizes. While the dock moves, its picture adds about 1.5 MB on a 2560 px wide screen. Actual usage varies with item count, icon/zoom size, and monitor DPI
 - **Settings window:** Opens as a separate process (`GoliDeck.exe --settings`, rendered with `egui`/OpenGL), so its memory is allocated only while the settings window is open and released immediately on close
 
 ## Usage
@@ -68,7 +68,7 @@ The dock renders using a lightweight software renderer without keeping a GPU con
 | Drop from Explorer | Add file, folder, or shortcut to the dock |
 | Drop browser address bar / link | Add as a web page item (automatically fetches title and favicon) |
 | Mouse wheel | Scroll horizontally when a maximum visible item count is configured (auto-scrolls near edges while reordering) |
-| Right-click | Item settings, add items (app/file, folder, web page, command, group, stack, etc.), edge, monitor, auto-hide, fullscreen behavior, settings window, quit |
+| Right-click | Item settings, add items (app/file, folder, web page, command, keyboard shortcut, group, stack, etc.), edge, monitor, auto-hide, fullscreen behavior, settings window, quit |
 | `Ctrl+Alt+R` (configurable) | Toggle dock visibility (temporarily shows the dock even while hidden by a fullscreen app) |
 
 Open the settings window from the dock's right-click menu ("Dock Settings") or by running `GoliDeck.exe --settings`. Changes apply live and are saved shortly after. While the settings window is open, the dock stays visible even if auto-hide is enabled.
@@ -79,6 +79,9 @@ Open the settings window from the dock's right-click menu ("Dock Settings") or b
 - Use the **Open Folder** button in a folder stack's popup to open the folder shown there in Explorer. It is also there when the folder is empty. See [Folder Stacks](#folder-stacks) for views, sorting, search and subfolders.
 - In **Icons → Item Labels**, choose **On hover** (default), **Always show**, or **Never show**. Existing settings are preserved. On horizontal docks, long always-visible names are shortened to fit the icon spacing.
 - To open dropped files or URLs with an app or to specify a custom browser, use an `.exe`, a `.com`, or a `.lnk` pointing directly to one. GoliDeck does not pass these arguments to command hosts such as PowerShell and `cmd.exe`, batch files, or unresolved shortcuts. Ordinary shortcut clicks are unaffected.
+- **Keyboard Shortcut** items press keys together when clicked. Join them with `+`, as in `Win+Shift+C`, up to eight keys including modifiers. Common Windows shortcuts and the PowerToys defaults can be picked from a list; if you changed a shortcut in PowerToys, enter the same keys here.
+  - Letters, digits, signs, `F1`–`F24` and names such as `Up`, `PageDown`, `PrintScreen` or `MediaPlayPause` work. Signs follow the current keyboard layout. For any other key, enter its hexadecimal virtual-key code, such as `0xC0`. Write `RCtrl` or `RAlt` for the right-hand key.
+  - The keys go to the app you were using. Windows does not deliver them while an app that runs as administrator has the focus, and never accepts `Ctrl+Alt+Delete` this way.
 - If a shortcut cannot accept a drop or a stack's folder is unavailable, GoliDeck displays the reason when you drop the file.
 - Missing page titles are retried after 24 hours, even when the favicon is already cached. Automatic retries leave custom titles alone.
 - Page and icon downloads use a WinHTTP feature available since Windows 10 version 21H1. If the destination IP cannot be pinned, GoliDeck skips the download. You can still open saved URLs.
@@ -269,7 +272,7 @@ Developer command-line arguments:
 | --- | --- |
 | `--settings [--item N]` | Open settings window (optionally selecting 0-based item `N`) |
 | `--settings --page <tab>` | Open settings at a specific tab (`items` / `icons` / `running` / `dock` / `general`) |
-| `--settings --new <web\|command\|group\|shortcut> --at N` | Open the new-item dialog at position `N` |
+| `--settings --new <web\|command\|keys\|group\|shortcut> --at N` | Open the new-item dialog at position `N` |
 | `--import-rocketdock` | Re-import RocketDock settings into `config.toml` |
 | `--render-test out.png [0..1] [top\|bottom\|left\|right]` | Render a dock frame to PNG |
 | `--stack-test out.png N [top\|bottom\|left\|right] [--path a\b] [--search text]` | Render stack item `N` open to PNG, optionally in a subfolder or while searching |

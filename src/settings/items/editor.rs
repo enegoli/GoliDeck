@@ -6,6 +6,8 @@ use std::path::{Component, Path, Prefix};
 use eframe::egui;
 use egui::{Color32, RichText, Sense, Vec2};
 
+use golideck_core::hotkey::{self, VK_ALT, VK_CTRL, VK_SHIFT, VK_WIN};
+
 use super::style_editor::{background_editor, image_editor};
 use super::{Place, RowDrag, image, kind_hint};
 use crate::config::{
@@ -97,6 +99,76 @@ fn folder_options(ui: &mut egui::Ui, options: &mut FolderOptions, salt: &str) {
     );
 }
 
+fn keys_fields(ui: &mut egui::Ui, item: &mut Item, salt: &str) {
+    let keys = &mut item.target;
+    row(
+        ui,
+        tr("Keys", "キー"),
+        tr(
+            "Keys to press together, joined with +. Up to 8. Example: Win+Shift+C",
+            "同時に押すキーを + でつなぎます。8 キーまで。例: Win+Shift+C",
+        ),
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.add(path_edit(keys).desired_width(ui::fit(ui, 320.0, 150.0)).hint_text("Win+Shift+C"));
+                egui::ComboBox::from_id_salt(("key-presets", salt))
+                    .selected_text(tr("Presets", "よく使うもの"))
+                    .width(130.0_f32.min(ui.available_width()))
+                    .show_ui(ui, |ui| {
+                        for (en, ja, preset) in KEY_PRESETS {
+                            let label = tr(en, ja);
+                            let shown = crate::dock::send_keys::check(preset).unwrap_or_default();
+                            if ui.selectable_label(keys == preset, format!("{label}  ({shown})")).clicked() {
+                                let was_preset = KEY_PRESETS.iter().any(|(e, j, _)| *e == item.title || *j == item.title);
+                                *keys = preset.to_string();
+                                if item.title.trim().is_empty() || was_preset {
+                                    item.title = label.to_string();
+                                }
+                            }
+                        }
+                    });
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (label, vk) in [("Win", VK_WIN), ("Ctrl", VK_CTRL), ("Alt", VK_ALT), ("Shift", VK_SHIFT)] {
+                    let mut on = hotkey::chord_has(keys, vk);
+                    if ui.checkbox(&mut on, label).changed() {
+                        *keys = hotkey::with_modifier(keys, vk, on);
+                    }
+                }
+                egui::ComboBox::from_id_salt(("special-keys", salt))
+                    .selected_text(tr("Add a key", "キーを追加"))
+                    .width(130.0)
+                    .show_ui(ui, |ui| {
+                        for name in hotkey::special_key_names() {
+                            if ui.selectable_label(false, &name).clicked() {
+                                *keys = hotkey::with_key(keys, &name);
+                            }
+                        }
+                    });
+            });
+            match crate::dock::send_keys::check(keys) {
+                Ok(_) if crate::dock::send_keys::is_reserved(keys) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, tr(
+                        "Windows accepts Ctrl+Alt+Delete only from the keyboard.",
+                        "Ctrl+Alt+Delete は Windows の制限で送れません。",
+                    ));
+                }
+                Ok(shown) => {
+                    ui.label(RichText::new(format!("✔ {shown}")).color(Color32::from_rgb(80, 180, 90)));
+                }
+                Err(_) if keys.trim().is_empty() => {}
+                Err(problem) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, problem);
+                }
+            }
+        },
+    );
+    hint(ui, tr(
+        "The keys go to the app you were using. They do not reach apps that run as administrator.",
+        "キーは直前に使っていたアプリに届きます。管理者として実行中のアプリには届きません。",
+    ));
+}
+
 /// Check only filesystem registrations. A bare program name, protocol or
 /// Shell object is not a missing file. Do not probe UNC or device paths.
 fn registered_path_exists(target: &str) -> Option<bool> {
@@ -176,6 +248,31 @@ const COMMAND_PRESETS: [(&str, &str, &str); 18] = [
     ("Windows Settings", "Windows の設定", "ms-settings:"),
     ("Startup Folder", "スタートアップ フォルダー", "shell:startup"),
     ("File Explorer", "エクスプローラー", "explorer"),
+];
+
+/// Key combinations that are often wanted: (en_label, ja_label, keys). Those of PowerToys
+/// are its defaults. 0xC0 is the key left of the 1 on a US keyboard, and @ on a Japanese one.
+const KEY_PRESETS: [(&str, &str, &str); 20] = [
+    ("PowerToys: Command Palette", "PowerToys: Command Palette", "Win+Alt+Space"),
+    ("PowerToys Run", "PowerToys Run", "Alt+Space"),
+    ("PowerToys: Color Picker", "PowerToys: Color Picker", "Win+Shift+C"),
+    ("PowerToys: Text Extractor", "PowerToys: Text Extractor", "Win+Shift+T"),
+    ("PowerToys: Advanced Paste", "PowerToys: Advanced Paste", "Win+Shift+V"),
+    ("PowerToys: Always On Top", "PowerToys: Always On Top", "Win+Ctrl+T"),
+    ("PowerToys: FancyZones Editor", "PowerToys: FancyZones Editor", "Win+Shift+0xC0"),
+    ("PowerToys: Screen Ruler", "PowerToys: Screen Ruler", "Win+Ctrl+Shift+M"),
+    ("PowerToys: Crop And Lock", "PowerToys: Crop And Lock", "Win+Ctrl+Shift+T"),
+    ("PowerToys: Workspaces", "PowerToys: Workspaces", "Win+Ctrl+0xC0"),
+    ("Take a Screenshot", "画面の切り取り", "Win+Shift+S"),
+    ("Clipboard History", "クリップボードの履歴", "Win+V"),
+    ("Emoji Panel", "絵文字パネル", "Win+Period"),
+    ("Show Desktop", "デスクトップの表示", "Win+D"),
+    ("Task View", "タスク ビュー", "Win+Tab"),
+    ("Quick Settings", "クイック設定", "Win+A"),
+    ("Previous Virtual Desktop", "前の仮想デスクトップ", "Win+Ctrl+Left"),
+    ("Next Virtual Desktop", "次の仮想デスクトップ", "Win+Ctrl+Right"),
+    ("Play / Pause", "再生・一時停止", "MediaPlayPause"),
+    ("Mute", "ミュート", "VolumeMute"),
 ];
 
 impl SettingsApp {
@@ -318,6 +415,7 @@ impl SettingsApp {
                 ItemKind::Shortcut => self.shortcut_fields(ui, item, place, &salt),
                 ItemKind::Web => self.web_fields(ui, ctx, item),
                 ItemKind::Command => self.command_fields(ui, item, &salt),
+                ItemKind::Keys => keys_fields(ui, item, &salt),
                 ItemKind::Stack => self.stack_fields(ui, item, &salt),
                 ItemKind::Group => self.group_fields(ui, item, &salt),
                 _ => {}
@@ -887,6 +985,7 @@ impl SettingsApp {
                     let auto = match item.kind {
                         ItemKind::Web => tr("Blank = site favicon", "空欄 = サイトのアイコン"),
                         ItemKind::Command => tr("Blank = command icon", "空欄 = コマンドのアイコン"),
+                        ItemKind::Keys => tr("Blank = keyboard icon", "空欄 = キーボードのアイコン"),
                         ItemKind::Group | ItemKind::Stack => {
                             tr("Blank = folder icon", "空欄 = フォルダのアイコン")
                         }

@@ -16,8 +16,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, KillTimer, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetTimer, SetWindowPos,
+    GetForegroundWindow, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, KillTimer, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowPos,
 };
 use windows::core::{HSTRING, w};
 
@@ -284,6 +284,8 @@ pub struct Dock {
     pub(crate) needs_redraw: bool,
     pub(crate) full_present: bool,
     pub(crate) last_dirty: Option<RECT>,
+    /// When the last frame was drawn.
+    pub(super) last_render: Instant,
     pub(crate) press: Option<Press>,
     pub(crate) drag: Option<Drag>,
     pub(crate) ext_drag: Option<ExtDrag>,
@@ -297,6 +299,8 @@ pub struct Dock {
     pub(super) desktop_marker: Option<super::desktop::Marker>,
     pub(crate) recycle_full: bool,
     pub(crate) hotkey_registered: bool,
+    /// The window of another program that last had the focus.
+    pub(super) last_foreground: isize,
     pub(crate) reload_msg: u32,
     pub(crate) settings_msg: u32,
     pub(crate) taskbar_msg: u32,
@@ -414,6 +418,7 @@ impl Dock {
             needs_redraw: true,
             full_present: true,
             last_dirty: None,
+            last_render: Instant::now(),
             press: None,
             drag: None,
             ext_drag: None,
@@ -426,6 +431,7 @@ impl Dock {
             desktop_marker: None,
             recycle_full: false,
             hotkey_registered: false,
+            last_foreground: unsafe { GetForegroundWindow() }.0 as isize,
             reload_msg: crate::ipc::reload_message(),
             settings_msg: crate::ipc::settings_message(),
             taskbar_msg: unsafe {

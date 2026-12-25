@@ -25,6 +25,7 @@ const CMD_ITEM_LOCATE: u32 = 3;
 const CMD_ITEM_OPEN_FOLDER: u32 = 4;
 const CMD_ITEM_UNDO: u32 = 5;
 const CMD_ITEM_REDO: u32 = 6;
+const CMD_ADD_KEYS: u32 = 7;
 const CMD_ADD_SCROLL_BOUNDARY: u32 = 9;
 const CMD_ADD_FILE: u32 = 10;
 const CMD_ADD_FOLDER: u32 = 11;
@@ -213,6 +214,13 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
                 sub,
                 CMD_ADD_COMMAND,
                 tr("Command...", "コマンド..."),
+                false,
+                true,
+            );
+            add(
+                sub,
+                CMD_ADD_KEYS,
+                tr("Keyboard Shortcut...", "ショートカットキー..."),
                 false,
                 true,
             );
@@ -483,6 +491,7 @@ impl Dock {
             CMD_ADD_STACK => Some(Action::PickStackFolder(pos)),
             CMD_ADD_WEB => Some(Action::NewItem(ItemKind::Web, pos)),
             CMD_ADD_COMMAND => Some(Action::NewItem(ItemKind::Command, pos)),
+            CMD_ADD_KEYS => Some(Action::NewItem(ItemKind::Keys, pos)),
             CMD_ADD_SCROLL_BOUNDARY => {
                 if self
                     .cfg
