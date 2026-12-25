@@ -1,5 +1,22 @@
 # GoliDeck
 
+## v0.2.0
+
+- **デッキ**: アイテムを用途ごとのデッキに分け、1 本のドックで切り替えられます。右クリック →「デッキ」、ドックの上で Shift+ホイール、ショートカットキー（初期状態は未割り当て）、ウィジェットで切り替えます。設定の「デッキ」で作成・複製・名前の変更・並べ替え・削除ができ、削除は元に戻せます。
+- **共通のアイテム**: 右クリック →「表示するデッキ」で、アイテムを全デッキの先頭か末尾に置けます。登録は 1 つなので、編集はすべてのデッキに反映されます。別のデッキへの移動とコピーもできます。
+- **切り替えモーション**: デッキのアイテムだけが動く「中央のみ」と、背景ごと動く「ドック全体」から選べます。それぞれ「なし」を含む 7 種類（計 12 種類の動き）で、時間も変えられます。設定画面で動きを試せます。軽量モードと、Windows の「アニメーション効果」がオフのときは、すぐに切り替わります。
+- **ウィジェット**: 音量、マイクのミュート、メディアの操作、直前に使っていたウィンドウの最小化・最大化・固定・左右スナップ、デスクトップの表示、画面の切り取りなど 23 種類の操作を、アイコンとして追加できます。
+- 更新前の設定は 1 つのデッキとして引き継ぎ、並び順も見た目も変わりません。デッキを増やすまで、ドックに新しい表示は加わりません。
+- v0.1.11 以前は、ウィジェットを含む設定を読めません。また、設定を保存するとデッキの情報が消え、すべてのデッキのアイテムが 1 列に並びます。前の版に戻すときは、更新前に「全般」→「保存済みの設定を退避」で退避した設定を使ってください。
+
+**Decks** split the items of one dock into sets for different purposes. Switch with right-click → Decks, Shift+wheel over the dock, hotkeys (not assigned by default) or widgets. The new Decks tab creates, duplicates, renames, reorders and deletes them, and deleting can be undone. Under Shown On in the right-click menu, an item can be shared at the start or end of all decks, or moved or copied to another one. A shared item is a single entry, so an edit applies everywhere.
+
+**Transitions** move either only the items of the deck or the entire dock, with seven choices each including None (twelve motions in total) and an adjustable duration. The settings window has a preview. Decks change at once in Lightweight Mode and when animation effects are off in Windows.
+
+**Widgets** are icons for 23 one-click actions: volume, microphone mute, media control, minimizing, maximizing, pinning and snapping the window you used last, showing the desktop, screen snipping and more.
+
+Existing settings become a single deck with the same order and look, and nothing new appears on the dock until you add a second deck. v0.1.11 and earlier cannot read settings that contain a widget. They also drop the deck information when they save, which puts the items of all decks in one row. Before updating, keep a copy with General → Back up saved settings if you may want to go back.
+
 ## v0.1.11
 
 - ショートカットキーをアイコンとして登録できます。クリックすると、`Win+Shift+C` のように登録したキーを同時に押します。修飾キーを含めて 8 キーまで同時に押せます。PowerToys や Windows のよく使うキーは一覧から選べます。グループにも入れられます。v0.1.10 以前はこのアイテムを含む設定を読めないので、前の版に戻すときは先に削除してください。
