@@ -73,7 +73,8 @@ impl Dock {
             .map(|d| (d, true, crate::watch::WatchKind::Skins))
             .collect();
         let mut folders: Vec<PathBuf> = Vec::new();
-        for item in self.cfg.items.iter().filter(|i| i.is_folder_stack()) {
+        let shown = self.view.items.iter().map(|&i| &self.cfg.items[i]);
+        for item in shown.filter(|i| i.is_folder_stack()) {
             let p = super::stack::folder_of(item);
             if !folders.contains(&p) && folders.len() < MAX_FOLDER_WATCHES {
                 folders.push(p);
@@ -276,13 +277,7 @@ impl Dock {
     }
 
     pub(crate) fn check_recycle(&mut self) {
-        if !self.window_visible
-            || !self
-                .cfg
-                .items
-                .iter()
-                .any(|i| i.kind == ItemKind::RecycleBin)
-        {
+        if !self.window_visible || !self.shows_kind(ItemKind::RecycleBin) {
             return;
         }
         let full = query_recycle_full();

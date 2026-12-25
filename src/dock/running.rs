@@ -14,6 +14,8 @@ use super::Dock;
 use crate::config::{Item, ItemKind, MinimizedView, RunningConfig, WindowClick, WindowSort};
 use crate::{resolve, shortcuts, util};
 
+pub(super) use native::{Arrange, Refused};
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Window {
     pub hwnd: isize,

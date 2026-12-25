@@ -4,8 +4,10 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
+use super::deck::{SharedPlace, lenient};
 use super::stack::FolderOptions;
 use super::style::IconStyle;
+use super::widget::Widget;
 use crate::i18n::tr;
 use crate::security::cmd::file_name_of;
 
@@ -31,14 +33,17 @@ pub enum ItemKind {
     Command,
     /// Presses a key combination (`target`, such as `Win+Shift+C`).
     Keys,
+    /// Does one of the built-in things (`widget`).
+    Widget,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 11] = [
+    pub const ALL: [ItemKind; 12] = [
         ItemKind::Shortcut,
         ItemKind::Web,
         ItemKind::Command,
         ItemKind::Keys,
+        ItemKind::Widget,
         ItemKind::Group,
         ItemKind::Stack,
         ItemKind::Separator,
@@ -48,11 +53,12 @@ impl ItemKind {
         ItemKind::Quit,
     ];
     /// Kinds that can be put into a group.
-    pub const IN_GROUP: [ItemKind; 7] = [
+    pub const IN_GROUP: [ItemKind; 8] = [
         ItemKind::Shortcut,
         ItemKind::Web,
         ItemKind::Command,
         ItemKind::Keys,
+        ItemKind::Widget,
         ItemKind::RecycleBin,
         ItemKind::Settings,
         ItemKind::Quit,
@@ -70,6 +76,7 @@ impl ItemKind {
             ItemKind::Web => tr("Web Page", "Web ページ"),
             ItemKind::Command => tr("Command", "コマンド"),
             ItemKind::Keys => tr("Keyboard Shortcut", "ショートカットキー"),
+            ItemKind::Widget => tr("Widget", "ウィジェット"),
         }
     }
     /// Stack or group: pops up a list of items.
@@ -218,6 +225,15 @@ pub struct Item {
     pub style: Option<IconStyle>,
     #[serde(skip_serializing_if = "is_default")]
     pub style_scope: StyleScope,
+    /// The deck it belongs to. Empty = [`MAIN_DECK`](super::MAIN_DECK).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub deck: String,
+    /// Shown by every deck. `deck` has no meaning then.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "is_default")]
+    pub shared: SharedPlace,
+    /// Widget only: what it does.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "is_default")]
+    pub widget: Widget,
     /// Group only: the items in the group.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Item>,
@@ -283,6 +299,13 @@ impl Item {
             ..Default::default()
         }
     }
+    pub fn widget(widget: Widget) -> Self {
+        Item {
+            kind: ItemKind::Widget,
+            widget,
+            ..Default::default()
+        }
+    }
     pub fn display_title(&self) -> String {
         match self.kind {
             ItemKind::Separator => "――――".into(),
@@ -297,6 +320,7 @@ impl Item {
             }
             ItemKind::Shortcut | ItemKind::Web | ItemKind::Command => self.target.clone(),
             ItemKind::Keys => crate::hotkey::tidy_chord(&self.target),
+            ItemKind::Widget => self.widget.label().into(),
         }
     }
     /// Stack whose contents come from a folder.

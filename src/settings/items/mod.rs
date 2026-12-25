@@ -7,6 +7,7 @@ mod editor;
 mod strip;
 mod style_editor;
 mod target;
+mod widget;
 
 use eframe::egui;
 use egui::{TextureHandle, Vec2};
@@ -14,7 +15,8 @@ use egui::{TextureHandle, Vec2};
 pub use self::draft::WebFetcher;
 pub use self::style_editor::style_editor;
 pub(super) use self::target::TargetEdit;
-use crate::config::{Item, ItemKind};
+pub(super) use self::widget::WidgetSearch;
+use crate::config::{Item, ItemKind, SharedPlace};
 use crate::i18n::tr;
 use crate::settings::iconpick::IconTarget;
 use crate::settings::{Draft, SettingsApp};
@@ -87,6 +89,10 @@ pub(super) fn kind_hint(kind: ItemKind) -> &'static str {
             "Presses keys together when clicked, like a PowerToys or app shortcut.",
             "クリックすると、登録したキーを同時に押します。PowerToys やアプリのショートカットキーに使えます。",
         ),
+        ItemKind::Widget => tr(
+            "Changes decks, volume, media, windows and more with one click.",
+            "デッキの切り替え、音量、メディア、ウィンドウの操作などをワンクリックで行います。",
+        ),
         ItemKind::Group => tr(
             "Groups multiple registered items under one icon and pops them up on click.",
             "登録したアイテムをまとめて、クリックで一覧を表示します。",
@@ -155,19 +161,24 @@ pub(super) fn image(ui: &mut egui::Ui, tex: &TextureHandle, size: f32) {
 }
 
 impl SettingsApp {
-    /// Moves a dragged row to position `to` of the list `dest` (None = dock).
+    /// The text for an item in a list.
+    pub(super) fn label_of(&self, item: &Item) -> String {
+        match item.kind {
+            ItemKind::Widget => self.cfg.item_title(item).into_owned(),
+            _ => list_label(item),
+        }
+    }
+
+    /// Moves a dragged row to position `to` of the list `dest` (None = the edited deck,
+    /// where positions are places in its view and `from.index` is an index into the items).
     pub(super) fn move_row(&mut self, from: RowDrag, dest: Option<usize>, to: usize) {
+        let view = self.view();
         let items = &mut self.cfg.items;
         match (from.group, dest) {
             (None, None) => {
-                if from.index >= items.len() {
-                    return;
+                if let Some(place) = view.place_of(from.index) {
+                    self.move_place(place, to);
                 }
-                let it = items.remove(from.index);
-                let to = if to > from.index { to - 1 } else { to }.min(items.len());
-                items.insert(to, it);
-                self.selected = Some(to);
-                self.selected_child = None;
             }
             (Some(g), Some(g2)) if g == g2 => {
                 let Some(group) = items.get_mut(g) else {
@@ -189,9 +200,7 @@ impl SettingsApp {
                     return;
                 }
                 let it = group.children.remove(from.index);
-                let to = to.min(items.len());
-                items.insert(to, it);
-                self.selected = Some(to);
+                self.selected = Some(self.cfg.insert_into_deck(&self.deck, to, vec![it]));
                 self.selected_child = None;
             }
             (None, Some(g)) => {
@@ -205,7 +214,10 @@ impl SettingsApp {
                     ));
                     return;
                 }
-                let it = items.remove(from.index);
+                let mut it = items.remove(from.index);
+                // It is where the group is from now on.
+                it.deck.clear();
+                it.shared = SharedPlace::No;
                 let g = if from.index < g { g - 1 } else { g };
                 let children = &mut items[g].children;
                 let to = to.min(children.len());
@@ -225,9 +237,7 @@ impl SettingsApp {
         let note = items.iter().find(|it| !it.shortcut_note.is_empty()).map(|it| it.shortcut_note.clone());
         match group {
             None => {
-                let pos = pos.min(self.cfg.items.len());
-                self.cfg.items.splice(pos..pos, items);
-                self.selected = Some(pos);
+                self.selected = Some(self.cfg.insert_into_deck(&self.deck, pos, items));
                 self.selected_child = None;
             }
             Some(g) => {
@@ -252,6 +262,12 @@ impl SettingsApp {
             Some(note) => format!("{msg} {note}"),
             None => msg,
         });
+    }
+
+    /// Number of scroll boundaries in the edited deck.
+    pub(super) fn boundaries(&self) -> usize {
+        let items = self.view().items;
+        items.iter().filter(|&&i| self.cfg.items[i].kind == ItemKind::ScrollBoundary).count()
     }
 
     /// The "add" menu of a list (the dock's, or a group's).
@@ -285,15 +301,14 @@ impl SettingsApp {
             draft = Some(new_item(ItemKind::Keys));
             ui.close();
         }
+        if ui.button(tr("Widget...", "ウィジェット...")).clicked() {
+            draft = Some(new_item(ItemKind::Widget));
+            ui.close();
+        }
         ui.separator();
-        let boundaries = self
-            .cfg
-            .items
-            .iter()
-            .filter(|it| it.kind == ItemKind::ScrollBoundary)
-            .count();
+        let boundaries = self.boundaries();
         for &kind in kinds {
-            if matches!(kind, ItemKind::Web | ItemKind::Command | ItemKind::Keys) {
+            if matches!(kind, ItemKind::Web | ItemKind::Command | ItemKind::Keys | ItemKind::Widget) {
                 continue;
             }
             let label = match kind {
@@ -328,7 +343,7 @@ impl SettingsApp {
             self.add_items(items, group, pos);
         }
         if let Some(item) = draft {
-            self.draft = Some(Draft { item, pos, group });
+            self.draft = Some(Draft::new(item, pos, group));
         }
     }
 }

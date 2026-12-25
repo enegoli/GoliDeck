@@ -4,10 +4,10 @@
 use eframe::egui;
 use egui::{Color32, RichText, Sense, Vec2};
 
-use super::{RowDrag, list_label, short_tile_label};
-use crate::config::{Item, ItemKind, scroll_bounds};
+use super::{RowDrag, short_tile_label};
+use crate::config::{Item, ItemKind, SharedPlace, scroll_bounds};
 use crate::i18n::tr;
-use crate::settings::ui::{self, glyph, icon_button};
+use crate::settings::ui::{self, glyph, glyph_button, icon_button};
 use crate::settings::{Page, SettingsApp};
 
 impl SettingsApp {
@@ -68,7 +68,7 @@ impl SettingsApp {
         } else {
             v.text_color()
         };
-        let text = list_label(item);
+        let text = self.label_of(item);
         let galley = ui
             .painter()
             .layout(text, egui::FontId::proportional(14.0), color, w - 46.0);
@@ -201,7 +201,16 @@ impl SettingsApp {
                         Color32::WHITE,
                     );
                 }
-                let title = short_tile_label(&item.display_title(), 9);
+                if !self.cfg.widget_ready(item) {
+                    // It has to be looked at: what it goes to is gone.
+                    let at = egui::pos2(icon_rect.right() - 2.0, icon_rect.top() + 4.0);
+                    let color = Color32::from_rgb(214, 108, 20);
+                    ui.painter().circle_filled(at, 8.0, color);
+                    let font = egui::FontId::proportional(12.0);
+                    let center = egui::Align2::CENTER_CENTER;
+                    ui.painter().text(at, center, "!", font, Color32::WHITE);
+                }
+                let title = short_tile_label(&self.cfg.item_title(item), 9);
                 let color = v.text_color();
                 let galley =
                     ui.painter()
@@ -228,7 +237,10 @@ impl SettingsApp {
             )
             .to_string(),
             _ => {
-                let base = list_label(item);
+                let mut base = self.label_of(item);
+                if item.shared != SharedPlace::No {
+                    base = format!("{base} - {}", item.shared.label());
+                }
                 if show_zone {
                     if in_scroll_zone {
                         if crate::i18n::is_ja() {
@@ -298,7 +310,7 @@ impl SettingsApp {
             egui::Order::Tooltip,
             egui::Id::unique("golideck-drag-ghost"),
         ));
-        let text = list_label(item);
+        let text = self.label_of(item);
         let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), Color32::WHITE);
         let r = egui::Rect::from_min_size(
             pos + Vec2::new(14.0, 6.0),
@@ -312,16 +324,54 @@ impl SettingsApp {
     /// reorder, and the buttons that work on them.
     pub(crate) fn item_strip(&mut self, ui: &mut egui::Ui) {
         self.poll_web();
-        let items = self.cfg.items.clone();
-        let boundaries = items
-            .iter()
-            .filter(|it| it.kind == ItemKind::ScrollBoundary)
-            .count();
-        let (mid_start, mid_end) = scroll_bounds(&items, |it| it.kind == ItemKind::ScrollBoundary);
+        let mut chosen = None;
+        let boundaries = self.boundaries();
         let scrolling = self.cfg.icons.max_visible > 0;
 
         ui::surface(ui, 18.0, egui::Margin::symmetric(10, 8), false, |ui| {
             ui.set_width(ui.available_width());
+            if self.cfg.deck_count() > 1 {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Editing deck", "編集中のデッキ")).small().weak());
+                    egui::ComboBox::from_id_salt("edited-deck")
+                        .width(180.0)
+                        .selected_text(RichText::new(self.deck_name()).strong())
+                        .show_ui(ui, |ui| {
+                            for i in 0..self.cfg.deck_count() {
+                                let id = self.cfg.deck_id(i);
+                                let title = self.cfg.deck_title(i);
+                                if ui.selectable_label(id == self.deck, title).clicked() {
+                                    chosen = Some(id.to_string());
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(tr(
+                            "Only what is edited here changes. The dock keeps showing its deck.",
+                            "この画面で編集するデッキだけが変わります。ドックの表示は変わりません。",
+                        ));
+                    for (icon, name, forward) in [
+                        (glyph::LEFT, tr("Previous deck", "前のデッキ"), false),
+                        (glyph::RIGHT, tr("Next deck", "次のデッキ"), true),
+                    ] {
+                        if glyph_button(ui, icon, name).clicked() {
+                            chosen = Some(self.cfg.deck_beside(&self.deck, forward).to_string());
+                        }
+                    }
+                    if ui
+                        .button(tr("Show on dock", "ドックに表示"))
+                        .on_hover_text(tr("Shows this deck in the dock", "このデッキをドックに表示します"))
+                        .clicked()
+                        && !self.isolated
+                    {
+                        crate::ipc::show_deck(&self.deck);
+                    }
+                });
+                ui.add_space(2.0);
+            }
+            let view = self.view();
+            let items: Vec<Item> = view.items.iter().map(|&i| self.cfg.items[i].clone()).collect();
+            let (mid_start, mid_end) = scroll_bounds(&items, |it| it.kind == ItemKind::ScrollBoundary);
             egui::ScrollArea::horizontal()
                 .id_salt("items-h-strip")
                 .auto_shrink([false, true])
@@ -344,20 +394,21 @@ impl SettingsApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for (i, item) in items.iter().enumerate() {
+                            if (i == view.head && i > 0) || (i == view.tail && i > view.head) {
+                                shared_edge(ui);
+                            }
                             let in_scroll = i >= mid_start && i < mid_end;
+                            let index = view.items[i];
                             let resp = self.horizontal_tile(
                                 ui,
                                 item,
-                                self.selected == Some(i),
-                                RowDrag {
-                                    group: None,
-                                    index: i,
-                                },
+                                self.selected == Some(index),
+                                RowDrag { group: None, index },
                                 in_scroll,
                                 scrolling,
                             );
                             if resp.clicked() {
-                                self.selected = Some(i);
+                                self.selected = Some(index);
                                 self.selected_child = None;
                                 self.page = Page::Items;
                                 self.search.clear();
@@ -381,25 +432,25 @@ impl SettingsApp {
             ui::divider(ui);
             ui.horizontal_wrapped(|ui| {
                 let n = self.cfg.items.len();
-                let pos = self.selected.map(|i| i + 1).unwrap_or(n);
+                let place = self.selected_place();
+                let pos = place.map_or(usize::MAX, |p| p + 1);
                 ui.menu_button(tr("+ Add", "＋ 追加"), |ui| self.add_menu(ui, None, pos));
-                if let Some(i) = self.selected.filter(|&i| i < n) {
+                if let Some((i, place)) = self.selected.filter(|&i| i < n).zip(place) {
                     if icon_button(ui, glyph::LEFT, "")
                         .on_hover_text(tr("Move left", "左へ移動"))
                         .clicked()
-                        && i > 0
+                        && place > 0
                     {
-                        self.cfg.items.swap(i, i - 1);
-                        self.selected = Some(i - 1);
+                        self.move_place(place, place - 1);
                     }
                     if icon_button(ui, glyph::RIGHT, "")
                         .on_hover_text(tr("Move right", "右へ移動"))
                         .clicked()
-                        && i + 1 < n
                     {
-                        self.cfg.items.swap(i, i + 1);
-                        self.selected = Some(i + 1);
+                        self.move_place(place, place + 2);
                     }
+                    // A click on one of these two has moved the item already.
+                    let i = self.selected.unwrap_or(i);
                     let can_copy =
                         self.cfg.items[i].kind != ItemKind::ScrollBoundary || boundaries < 2;
                     if ui
@@ -418,11 +469,8 @@ impl SettingsApp {
                         .clicked()
                     {
                         self.cfg.items.remove(i);
-                        self.selected = if self.cfg.items.is_empty() {
-                            None
-                        } else {
-                            Some(i.min(self.cfg.items.len() - 1))
-                        };
+                        let shown = self.view().items;
+                        self.selected = shown.get(place).or(shown.last()).copied();
                         self.selected_child = None;
                     }
                 }
@@ -447,5 +495,21 @@ impl SettingsApp {
                 });
             });
         });
+        if let Some(id) = chosen {
+            self.edit_deck(&id);
+        }
     }
+}
+
+/// The line between a deck's own items and those that all decks share.
+fn shared_edge(ui: &mut egui::Ui) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(13.0, 78.0), Sense::hover());
+    let line = egui::Stroke::new(1.0, ui.visuals().weak_text_color().gamma_multiply(0.6));
+    let from = egui::pos2(rect.center().x, rect.top() + 8.0);
+    let to = egui::pos2(rect.center().x, rect.bottom() - 8.0);
+    ui.painter().extend(egui::Shape::dashed_line(&[from, to], line, 4.0, 4.0));
+    resp.on_hover_text(tr(
+        "Items beyond this line are shared by all decks",
+        "この線の外側は、全デッキ共通のアイテムです",
+    ));
 }

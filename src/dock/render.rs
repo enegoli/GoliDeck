@@ -15,6 +15,7 @@ use windows_numerics::Matrix3x2;
 use super::gfx::{Bitmap, Canvas, Mask, Ramp, RectF, rectf};
 use super::glass::{BlurRegion, BlurShape};
 use super::layout::Slot;
+use super::motion::Pane;
 use super::{Bmp, Dock, DropAt, FrameLayout, ScrollDir, SlotRef, ease, shapes};
 use crate::config::{
     BlurMode, ClickEffect, DockBackground, Edge, IconShape, IconStyle, ItemKind, LabelMode,
@@ -74,6 +75,13 @@ struct Hover {
     amount: f32,
     /// The slot whose label is shown because of the pointer.
     label: Option<usize>,
+}
+
+/// The text of a notice, and the plate behind it.
+struct NoticeText {
+    mask: Rc<Mask>,
+    plate: RectF,
+    pad: f32,
 }
 
 /// The slots are drawn in two passes: the fixed ones first, then those that scroll
@@ -300,9 +308,7 @@ impl Dock {
         if let Some(l) = self.label_cache.get(&idx) {
             return Some(l.clone());
         }
-        let title = self.cfg.items.get(idx)?.display_title();
-        let fmt = self.text_format.as_ref()?;
-        let text: Vec<u16> = title.replace(['\r', '\n'], " ").encode_utf16().collect();
+        let title = self.cfg.item_title(self.cfg.items.get(idx)?);
         // Trim at the resting slot width, so zooming never invalidates the cached mask.
         let g = self.geom;
         let max_w = if self.cfg.style.label_mode == LabelMode::Always && g.edge.is_horizontal() {
@@ -310,6 +316,15 @@ impl Dock {
         } else {
             g.label_max_w
         };
+        let entry = self.text_mask(&title, max_w)?;
+        self.label_cache.insert(idx, entry.clone());
+        Some(entry)
+    }
+
+    /// One line of text in the font of the labels: (mask, width, height).
+    fn text_mask(&self, text: &str, max_w: f32) -> Option<(Rc<Mask>, f32, f32)> {
+        let fmt = self.text_format.as_ref()?;
+        let text: Vec<u16> = text.replace(['\r', '\n'], " ").encode_utf16().collect();
         unsafe {
             let layout = self
                 .gfx
@@ -319,9 +334,7 @@ impl Dock {
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m).ok()?;
             let mask = Rc::new(self.gfx.rasterize(&layout)?);
-            let entry = (mask, m.width.min(max_w), m.height);
-            self.label_cache.insert(idx, entry.clone());
-            Some(entry)
+            Some((mask, m.width.min(max_w), m.height))
         }
     }
 
@@ -424,14 +437,19 @@ impl Dock {
         if let Err(e) = self.gfx.ensure_size(self.geom.w, self.geom.h) {
             crate::util::log(&format!("no memory for the picture: {e}"));
             self.full_present = true;
+            self.finish_transition();
             return;
         }
-        self.layout = self.compute_layout();
+        let now = Instant::now();
+        let mut transition = self.transition.take();
+        self.layout = match &transition {
+            Some(t) => t.layout(now),
+            None => self.compute_layout(),
+        };
         self.ensure_skin_bitmaps();
         self.ensure_effect_bitmaps();
         self.ensure_minimized_icon();
         let lay = self.layout.clone();
-        let now = Instant::now();
         // "Zoom" transition: icons grow out of the screen edge.
         let show_scale = if self.cfg.effects.show_effect == ShowEffect::Zoom {
             0.5 + 0.5 * ease(self.reveal)
@@ -439,9 +457,13 @@ impl Dock {
             1.0
         };
         let hover = self.frame_hover(&lay);
+        // It would cover the dock where that turns around, and comes up right after.
+        let turning = transition.as_ref().is_some_and(|t| t.whole());
+        let notice = if turning { None } else { self.notice_text(&lay) };
         let alpha = self.window_alpha();
         let full = self.full_present || alpha != self.last_alpha;
-        let dirty = self.dirty_band(&lay, hover.label, full);
+        let moving = transition.as_ref().map(|t| t.extent());
+        let dirty = self.dirty_band(&lay, hover.label, notice.as_ref(), moving, full);
 
         let mut surf = std::mem::replace(&mut self.gfx.surf, super::gfx::Surface::detached());
         let mut cv = surf.canvas();
@@ -451,6 +473,10 @@ impl Dock {
             // Invisible (alpha 1/255) fill so the whole dock area receives the mouse.
             let hit = self.local_rectf(lay.bg_a0, lay.bg_a1, 0.0, lay.hover_top);
             cv.fill_rect(&hit, [0, 0, 0], 1.0 / 255.0);
+        }
+        if let Some(t) = transition.as_ref().filter(|t| t.whole()) {
+            t.draw_dock(&mut cv, now);
+        } else if self.reveal > 0.0 {
             self.draw_live_glass(&mut cv, &lay, now);
             self.draw_background(&mut cv, &lay, hover.amount);
             // Only the scrollable section is clipped, not the fixed items around it.
@@ -463,10 +489,18 @@ impl Dock {
             self.draw_scroll_hints(&mut cv, &lay);
             self.draw_dragged_item(&mut cv, &lay);
             self.draw_labels(&mut cv, &lay, hover.label, show_scale);
+            if let Some(t) = &mut transition {
+                t.draw_middle(&mut cv, &g, now);
+            }
         } else if !self.offscreen {
             self.live_glass.stop(self.hwnd);
         }
+        if let Some(notice) = &notice {
+            self.draw_notice(&mut cv, notice);
+        }
         self.gfx.surf = surf;
+        let panes = transition.as_ref().filter(|t| t.whole()).map(|t| t.panes(now));
+        self.transition = transition;
 
         if !self.offscreen {
             let pos = POINT { x: self.geom.x, y: self.geom.y };
@@ -478,14 +512,39 @@ impl Dock {
                     // Retry once without the sampled layer; don't spin on a lost window.
                     self.live_glass.fail(self.hwnd);
                     self.needs_redraw = true;
-                    self.update_backdrop(&lay);
+                    self.update_backdrop(&lay, panes);
                 }
                 return;
             }
-            self.update_backdrop(&lay);
+            self.update_backdrop(&lay, panes);
         }
         self.last_alpha = alpha;
         self.full_present = false;
+    }
+
+    /// Draws the dock at rest as it is without the pointer: the picture of a deck for a
+    /// transition. Without `bar` only the items of the layout.
+    pub(super) fn paint(&mut self, cv: &mut Canvas, lay: &FrameLayout, bar: bool, now: Instant) {
+        self.ensure_skin_bitmaps();
+        self.ensure_effect_bitmaps();
+        self.ensure_minimized_icon();
+        let hover = Hover { slot: None, amount: 0.0, label: None };
+        let hovering = std::mem::replace(&mut self.hovering, false);
+        if bar {
+            self.draw_background(cv, lay, 0.0);
+        }
+        let g = self.geom;
+        let clip = lay.clip.map(|(c0, c1)| self.local_rectf(c0, c1, -g.thick, g.thick * 2.0));
+        self.draw_dividers(cv, lay, clip.as_ref());
+        self.draw_icons(cv, lay, &hover, clip.as_ref(), 1.0, now);
+        self.draw_scroll_hints(cv, lay);
+        self.draw_labels(cv, lay, None, 1.0);
+        self.hovering = hovering;
+    }
+
+    /// The labels are always there, on the side of the icons away from the screen edge.
+    pub(super) fn shows_all_labels(&self) -> bool {
+        self.cfg.style.label_mode == LabelMode::Always && self.geom.edge.is_horizontal()
     }
 
     fn frame_hover(&self, lay: &FrameLayout) -> Hover {
@@ -495,6 +554,7 @@ impl Dock {
         let amount = if grows { self.zoom } else { self.hovering as u8 as f32 };
         let label = slot.filter(|&si| {
             self.cfg.style.label_mode == LabelMode::Hover
+                && self.notice.is_none()
                 && self.drag.is_none()
                 && self.reveal > 0.99
                 && self.ext_drag.as_ref().is_none_or(|e| matches!(e.at, DropAt::Onto(_)))
@@ -504,7 +564,14 @@ impl Dock {
     }
 
     /// The part of the window that this frame or the one before it draws on.
-    fn dirty_band(&mut self, lay: &FrameLayout, hover_label: Option<usize>, full: bool) -> RECT {
+    fn dirty_band(
+        &mut self,
+        lay: &FrameLayout,
+        hover_label: Option<usize>,
+        notice: Option<&NoticeText>,
+        moving: Option<(f32, f32)>,
+        full: bool,
+    ) -> RECT {
         let g = self.geom;
         // Closing a drag gap shrinks the background before the icons finish
         // gliding. Include their actual slots (also the persistent label clips)
@@ -535,6 +602,19 @@ impl Dock {
             };
             a0 = a0.min(c - half);
             a1 = a1.max(c + half);
+        }
+        if let Some(n) = notice {
+            let (lo, hi) = if g.edge.is_horizontal() {
+                (n.plate.left, n.plate.right)
+            } else {
+                (n.plate.top, n.plate.bottom)
+            };
+            a0 = a0.min(lo - 1.0);
+            a1 = a1.max(hi + 1.0);
+        }
+        if let Some((lo, hi)) = moving {
+            a0 = a0.min(lo);
+            a1 = a1.max(hi);
         }
         if self.drag.is_some() {
             a0 = a0.min(self.mouse_along - g.zoom_size);
@@ -572,6 +652,15 @@ impl Dock {
         let opacity = self.background_opacity();
         if let Some(image) = self.live_glass.prepare(self.hwnd, capture) {
             cv.draw_bitmap(image, &dst, opacity, None);
+        }
+    }
+
+    /// The desktop as it was refracted last. A moving picture of the dock takes it along.
+    pub(super) fn draw_last_live_glass(&self, cv: &mut Canvas, lay: &FrameLayout) {
+        if let Some(image) = self.live_glass.last_image() {
+            let c1 = (lay.c0 + self.geom.bg_thick).round();
+            let dst = self.local_rectf(lay.bg_a0.round(), lay.bg_a1.round(), lay.c0.round(), c1);
+            cv.draw_bitmap(image, &dst, self.background_opacity(), None);
         }
     }
 
@@ -930,8 +1019,49 @@ impl Dock {
         }
     }
 
+    /// Where the notice goes: over its item or the middle of the dock, clear of the labels.
+    fn notice_text(&self, lay: &FrameLayout) -> Option<NoticeText> {
+        let notice = self.notice.as_ref().filter(|_| self.reveal > 0.0)?;
+        let g = self.geom;
+        let (mask, tw, th) = self.text_mask(&notice.text, g.label_max_w)?;
+        let slot = lay
+            .order
+            .iter()
+            .position(|r| matches!(r, SlotRef::Item(i) if Some(*i) == notice.item))
+            .and_then(|si| lay.slots.get(si));
+        let c = slot.map_or((lay.bg_a0 + lay.bg_a1) * 0.5, Slot::center);
+        let pad = 7.0 * g.scale;
+        let (w, h) = (tw + pad * 2.0, th + pad);
+        let (along, cross) = if g.edge.is_horizontal() { (w, h) } else { (h, w) };
+        let mut top = lay.hover_top.max(lay.base + g.size) + 4.0 * g.scale;
+        if self.shows_all_labels() {
+            top += g.label_h;
+        }
+        let top = top.min(g.thick - cross - 1.0).max(0.0);
+        let start = (c - along * 0.5).clamp(1.0, (g.along_len - along - 1.0).max(1.0));
+        let plate = self.local_rectf(start, start + along, top, top + cross);
+        let plate = rectf(
+            plate.left.round(),
+            plate.top.round(),
+            plate.left.round() + w.round(),
+            plate.top.round() + h.round(),
+        );
+        Some(NoticeText { mask, plate, pad })
+    }
+
+    fn draw_notice(&self, cv: &mut Canvas, notice: &NoticeText) {
+        let NoticeText { mask, plate, pad } = notice;
+        let r = (plate.height() * 0.5).min(9.0 * self.geom.scale);
+        // Readable on any wallpaper, also without the shadow of the labels.
+        cv.fill_round_rect(plate, r, [22, 25, 32], 0.88);
+        cv.stroke_round_rect(plate, r, [255, 255, 255], 0.2);
+        let (x, y) = ((plate.left + pad).round(), (plate.top + pad * 0.5).round());
+        cv.draw_mask(mask, x, y, [255, 255, 255], 1.0);
+    }
+
     /// Keeps the blur window under the glass (only while the dock is fully shown).
-    fn update_backdrop(&mut self, lay: &FrameLayout) {
+    /// `panes`: where the glass of a moving dock is seen.
+    fn update_backdrop(&mut self, lay: &FrameLayout, panes: Option<Vec<Pane>>) {
         let dock_mode = self.cfg.glass.blur;
         // The sampled dock replaces only its own blur. Zoomed glass icons can
         // extend beyond it and still need the separate Windows blur underneath.
@@ -950,7 +1080,18 @@ impl Dock {
         let (ox, oy) = (g.x as f32, g.y as f32);
         let mut regions = Vec::with_capacity(1 + self.icon_blur.len());
         let bar = self.local_rectf(lay.bg_a0, lay.bg_a1, lay.c0, lay.c0 + g.bg_thick);
-        if want_dock_blur {
+        if let Some(panes) = panes.filter(|_| want_dock_blur) {
+            regions.extend(panes.iter().map(|p| {
+                let inset = if p.corner > 0.0 { 1.0 } else { 0.0 };
+                BlurRegion {
+                    left: ox + p.area.left + inset,
+                    top: oy + p.area.top + inset,
+                    right: ox + p.area.right - inset,
+                    bottom: oy + p.area.bottom - inset,
+                    shape: BlurShape::Rounded((self.glass_radius() * p.corner - inset).max(0.0)),
+                }
+            }));
+        } else if want_dock_blur {
             let inset = 1.0;
             regions.push(BlurRegion {
                 left: ox + bar.left + inset,

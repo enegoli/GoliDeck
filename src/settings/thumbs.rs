@@ -73,12 +73,13 @@ impl Thumbs {
         let children = if mini {
             item.children.iter().take(9).map(|c| {
                 let color = &c.custom_image().unwrap_or(common).color;
-                format!("{}|{}|{:?}|{}", c.icon, c.target, c.kind, color)
+                format!("{}|{}|{:?}|{}|{color}", c.icon, c.target, c.kind, c.widget.action)
             }).collect::<Vec<_>>().join(";")
         } else {
             String::new()
         };
-        let key = format!("item|{:?}|{}|{}|{:?}|{:?}|{}|{}", item.kind, item.icon, item.target, item.preview, style, children, px);
+        let what = if item.kind == ItemKind::Widget { &item.widget.action } else { &item.target };
+        let key = format!("item|{:?}|{}|{}|{:?}|{:?}|{}|{}", item.kind, item.icon, what, item.preview, style, children, px);
         self.cached(
             key,
             |me| {

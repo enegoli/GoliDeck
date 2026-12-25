@@ -26,14 +26,15 @@ use super::frame_layout::{FrameLayout, ScrollDir, ScrollHold, matching_ids};
 use super::gfx::{Bitmap, Bmp, Gfx, Mask, Surface};
 use super::skin::Skin;
 use super::undo::{ItemChange, ItemHistory};
+use super::decks::{DeckState, LastDeck};
 use super::watch_web::query_recycle_full;
 use super::{
     HOTKEY_TOGGLE, TIMER_FULLSCREEN, TIMER_POLL, TIMER_RECYCLE, TIMER_WEB_RETRY, dragdrop, glass,
     hotkey, shapes, stack,
 };
 use crate::config::{
-    Config, ConfigFile, Edge, IconStyle, Item, ItemKind, Layering, SaveError, StackPreview,
-    ZoomEffect,
+    Config, ConfigFile, DeckView, Edge, IconStyle, Item, ItemKind, Layering, SaveError,
+    SharedPlace, StackPreview, ZoomEffect,
 };
 use crate::images::ImageLoader;
 use crate::monitors::{self, Monitor};
@@ -193,18 +194,29 @@ pub(crate) struct Press {
 }
 
 pub(crate) struct Drag {
+    /// Index in `Config::items`.
     pub(crate) item: usize,
+    /// Place among the other shown items.
     pub(crate) insert: usize,
     pub(crate) off: bool,
     /// Stack the item would be put into when released.
     pub(crate) onto: Option<usize>,
 }
 
+/// `Onto` has an index of `Config::items`, `Insert` a place among the shown items.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum DropAt {
     None,
     Onto(usize),
     Insert(usize),
+}
+
+/// Where new items go: `at` is a place among all items of the deck. It holds although
+/// another deck may be shown by the time a file dialog closes.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Spot {
+    pub(crate) deck: String,
+    pub(crate) at: usize,
 }
 
 pub(crate) struct ExtDrag {
@@ -227,12 +239,16 @@ impl ExtDrag {
 
 pub(crate) enum Action {
     OpenSettings(Option<usize>),
-    /// Opens the settings window with a new item of this kind, inserted at the position.
-    NewItem(ItemKind, usize),
-    PickFiles(usize),
-    PickFolder(usize),
+    /// Opens the page of the settings window about decks.
+    ManageDecks,
+    /// Opens a list of the decks at this point of the screen.
+    DeckMenu((i32, i32)),
+    /// Opens the settings window with a new item of this kind, inserted at the spot.
+    NewItem(ItemKind, Spot),
+    PickFiles(Spot),
+    PickFolder(Spot),
     /// Picks the folder of a new folder stack.
-    PickStackFolder(usize),
+    PickStackFolder(Spot),
     Quit,
 }
 
@@ -240,7 +256,9 @@ pub(crate) struct MenuReq {
     pub(crate) revision: u64,
     pub(super) edits: super::menu::MenuEdits,
     pub(crate) item: Option<usize>,
-    pub(crate) insert_at: usize,
+    pub(crate) spot: Spot,
+    /// The ids of the decks in the order of the menu.
+    pub(crate) decks: Vec<String>,
     pub(crate) x: i32,
     pub(crate) y: i32,
     pub(crate) monitors: Vec<Monitor>,
@@ -249,6 +267,22 @@ pub(crate) struct MenuReq {
 pub struct Dock {
     pub(crate) hwnd: HWND,
     pub(crate) cfg: Config,
+    /// The id of the shown deck, and of the one that is on its way in.
+    pub(crate) deck: String,
+    /// The items of that deck. Everything that is drawn or clicked comes from here.
+    pub(crate) view: DeckView,
+    pub(super) deck_state: DeckState,
+    pub(super) last_deck_change: Option<Instant>,
+    /// One deck gives way to another one.
+    pub(super) transition: Option<super::transition::Transition>,
+    pub(super) notice: Option<super::notice::Notice>,
+    /// The window that a pressed widget is meant for (None inside: there is none).
+    pub(super) window_before: Option<Option<super::running::Window>>,
+    /// The latest widget whose result was seen.
+    pub(super) widget_shown: u64,
+    /// What an offscreen dock would have asked of Windows.
+    #[cfg(test)]
+    pub(super) jobs: Vec<super::widgets::Job>,
     pub(crate) config_file: ConfigFile,
     pub(crate) item_revision: u64,
     pub(super) registration: Option<super::input::PendingRegistration>,
@@ -303,6 +337,8 @@ pub struct Dock {
     pub(super) last_foreground: isize,
     pub(crate) reload_msg: u32,
     pub(crate) settings_msg: u32,
+    pub(crate) deck_msg: u32,
+    pub(crate) hotkey_msg: u32,
     pub(crate) taskbar_msg: u32,
     /// The settings window is open: the dock stays shown (and on top) while it is edited.
     pub(crate) settings_open: bool,
@@ -386,9 +422,22 @@ impl Dock {
         let gfx = Gfx::new()?;
         let loader = ImageLoader::with_factory(gfx.wic.clone());
         let skin = Skin::load_for(&loader, &cfg.style);
+        let last = LastDeck::load(&config_file);
+        let deck = last.choose(&cfg);
+        let view = cfg.deck_view(&deck, cfg.decks.shows_shared());
         let mut d = Dock {
             hwnd,
             cfg,
+            deck,
+            view,
+            deck_state: DeckState::new(last),
+            last_deck_change: None,
+            transition: None,
+            notice: None,
+            window_before: None,
+            widget_shown: 0,
+            #[cfg(test)]
+            jobs: Vec::new(),
             config_file,
             item_revision: 0,
             registration: None,
@@ -434,6 +483,8 @@ impl Dock {
             last_foreground: unsafe { GetForegroundWindow() }.0 as isize,
             reload_msg: crate::ipc::reload_message(),
             settings_msg: crate::ipc::settings_message(),
+            deck_msg: crate::ipc::deck_message(),
+            hotkey_msg: crate::ipc::hotkey_message(),
             taskbar_msg: unsafe {
                 windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(w!(
                     "TaskbarCreated"
@@ -491,6 +542,7 @@ impl Dock {
 
     pub(crate) fn start(&mut self) {
         self.apply_runtime_settings();
+        self.register_deck_hotkeys();
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_RECYCLE, 2000, None);
             SetTimer(Some(self.hwnd), TIMER_WEB_RETRY, 3_600_000, None);
@@ -582,6 +634,7 @@ impl Dock {
 
     /// Recomputes window geometry from the config and the monitor.
     pub(crate) fn relayout(&mut self) {
+        self.finish_transition();
         let mons = monitors::enumerate();
         let refuge = self.refuge.as_deref();
         let mon = refuge
@@ -737,6 +790,8 @@ impl Dock {
                 self.dark,
                 self.cfg.icon_style.color
             )
+        } else if item.kind == ItemKind::Widget {
+            item.widget.action.clone()
         } else {
             String::new()
         };
@@ -896,14 +951,25 @@ impl Dock {
 
     /// (Re)loads item images, reusing ones whose source did not change.
     pub(crate) fn reload_icons(&mut self) {
-        let mut old: HashMap<String, IconRes> = HashMap::new();
+        // What the spare ones show may be what has just changed.
+        self.deck_state.spare.clear();
+        self.load_icons(HashMap::new());
+        crate::util::compact_heap();
+    }
+
+    /// Loads the images of the shown items, only. Returns those that are not needed.
+    pub(super) fn load_icons(&mut self, mut old: HashMap<String, IconRes>) -> HashMap<String, IconRes> {
         for r in std::mem::take(&mut self.icons).into_iter().flatten() {
             old.insert(r.key.clone(), r);
         }
         let items = self.cfg.items.clone();
+        let mut shown = vec![false; items.len()];
+        for &i in &self.view.items {
+            shown[i] = true;
+        }
         let mut icons = Vec::with_capacity(items.len());
-        for item in &items {
-            if item.kind.is_divider() {
+        for (item, shown) in items.iter().zip(shown) {
+            if item.kind.is_divider() || !shown {
                 icons.push(None);
                 continue;
             }
@@ -932,8 +998,8 @@ impl Dock {
         }
         self.icons = icons;
         self.request_previews(&[]);
-        crate::util::compact_heap();
         self.needs_redraw = true;
+        old
     }
 
     /// A miniature preview includes the theme in its cache key. Other icon
@@ -967,17 +1033,44 @@ impl Dock {
         if cfg == self.cfg {
             return;
         }
+        // Its pictures show the former items and look.
+        self.finish_transition();
         self.close_stack();
-        let list_changed = self
+        // The shown deck may have been removed.
+        let deck = match cfg.deck_index(&self.deck) {
+            Some(_) => self.deck.clone(),
+            None => cfg.deck_after_loss(&self.cfg, &self.deck),
+        };
+        let view = self.view_of(&cfg, &deck);
+        let same_decks = (0..cfg.deck_count().max(self.cfg.deck_count()))
+            .all(|i| self.cfg.deck_index(cfg.deck_id(i)).is_some() && cfg.deck_index(self.cfg.deck_id(i)).is_some());
+        let items_differ = self
             .item_history
             .observe(&self.cfg.items, &cfg.items, change);
+        if !same_decks {
+            self.item_history.clear();
+        }
+        // Also when only the choice of what is shown has changed.
+        let list_changed = items_differ || view != self.view || deck != self.deck;
         if list_changed {
             self.item_revision = self.item_revision.wrapping_add(1);
             self.cancel_layout_input();
             self.layout.invalidate_item_hits();
-            self.track_item_changes(&cfg.items);
+            // Another deck is not an edit of this one.
+            self.instant_change |= deck != self.deck || cfg.decks.scope != self.cfg.decks.scope;
+            self.track_item_changes(&cfg.items, &view);
         }
         let old = std::mem::replace(&mut self.cfg, cfg);
+        if deck != self.deck {
+            self.deck = deck;
+            self.scroll = 0.0;
+            self.scroll_target = 0.0;
+            self.deck_changed();
+        }
+        self.view = view;
+        if old.decks != self.cfg.decks {
+            self.register_deck_hotkeys();
+        }
         let new = &self.cfg;
         let skin_changed =
             old.style.skin != new.style.skin || old.style.background != new.style.background;
@@ -1035,6 +1128,9 @@ impl Dock {
         }
         if behavior_changed {
             self.apply_runtime_settings();
+            if old.behavior.toggle_hotkey != self.cfg.behavior.toggle_hotkey {
+                self.register_deck_hotkeys();
+            }
         }
         if fullscreen_changed {
             self.check_fullscreen();
@@ -1057,33 +1153,42 @@ impl Dock {
 
     /// Follows the items from the current list to `new`: they keep their identity (so
     /// moved items glide to their new place), new ones grow in, removed ones shrink away.
-    fn track_item_changes(&mut self, new: &[Item]) {
+    /// `view` tells which ones will be shown: moving to another deck looks like leaving.
+    fn track_item_changes(&mut self, new: &[Item], view: &DeckView) {
         let old = &self.cfg.items;
         let ids = matching_ids(old, new);
         let animate =
             self.cfg.effects.add_remove_on() && self.window_visible && !self.instant_change;
+        let flags = |view: &DeckView, n: usize| {
+            let mut shown = vec![false; n];
+            for &i in &view.items {
+                shown[i] = true;
+            }
+            shown
+        };
+        let (shown_before, shown_now) = (flags(&self.view, old.len()), flags(view, new.len()));
         let mut new_ids = Vec::with_capacity(new.len());
         let mut kept = vec![false; old.len()];
-        for m in &ids {
-            match *m {
+        for (i, m) in ids.iter().enumerate() {
+            let id = match *m {
                 Some(j) => {
-                    kept[j] = true;
-                    new_ids.push(self.ids.get(j).copied().unwrap_or(0));
+                    kept[j] = shown_now[i];
+                    self.ids.get(j).copied().unwrap_or(0)
                 }
                 None => {
-                    let id = self.next_id;
                     self.next_id += 1;
-                    if animate {
-                        self.appear.insert(id, Instant::now());
-                    }
-                    new_ids.push(id);
+                    self.next_id - 1
                 }
+            };
+            if animate && shown_now[i] && !m.is_some_and(|j| shown_before[j]) {
+                self.appear.insert(id, Instant::now());
             }
+            new_ids.push(id);
         }
         // Removed items: a ghost at the place where they were.
         let mut survivors_before = 0;
-        for (j, was_kept) in kept.iter().enumerate() {
-            if *was_kept {
+        for &j in &self.view.items {
+            if kept[j] {
                 survivors_before += 1;
                 continue;
             }
@@ -1119,7 +1224,22 @@ impl Dock {
         };
         let mut edit = self.cfg.clone();
         step.apply(&mut edit.items);
-        self.commit_config(edit, change);
+        let at = step.start();
+        // The deck that the step changes, if that is not the one on screen.
+        let deck_at = |cfg: &Config| {
+            let item = cfg.items.get(at)?;
+            (item.shared == SharedPlace::No).then(|| item.deck_id().to_string())
+        };
+        let deck = if edit.items.len() < self.cfg.items.len() {
+            deck_at(&self.cfg)
+        } else {
+            deck_at(&edit)
+        };
+        if self.commit_config(edit, change)
+            && let Some(deck) = deck
+        {
+            self.go_to_deck(&deck);
+        }
     }
 
     /// Only a successful, user-initiated list change creates an Undo or Redo.

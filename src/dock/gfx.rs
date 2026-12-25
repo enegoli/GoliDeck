@@ -227,6 +227,11 @@ impl Bitmap {
     pub fn pixels_mut(&mut self) -> &mut [u32] {
         &mut self.px
     }
+
+    /// A transparent bitmap.
+    pub fn empty(width: u32, height: u32) -> Bitmap {
+        Bitmap { width, height, px: vec![0; width as usize * height as usize] }
+    }
 }
 
 /// Source-over blending of premultiplied pixels (for code that builds bitmaps).
@@ -238,6 +243,34 @@ pub fn blend_px(d: u32, s: u32) -> u32 {
 pub fn fade_px(c: u32, k: f32) -> u32 {
     let a = (k.clamp(0.0, 1.0) * 255.0).round() as u32;
     scale_px(c, a)
+}
+
+/// Adds two premultiplied pixels, channel by channel.
+#[inline(always)]
+fn add_px(a: u32, b: u32) -> u32 {
+    let clamp = |p: u32| {
+        let over = p & 0x0100_0100;
+        (p | (over - (over >> 8))) & 0x00FF_00FF
+    };
+    let rb = clamp((a & 0x00FF_00FF) + (b & 0x00FF_00FF));
+    let ag = clamp(((a >> 8) & 0x00FF_00FF) + ((b >> 8) & 0x00FF_00FF));
+    rb | (ag << 8)
+}
+
+/// One row or column of a picture that is seen in perspective.
+#[derive(Clone, Copy, Debug)]
+pub struct WarpLine {
+    /// Which row or column of the bitmap it shows (in bitmap pixels, like a device pixel
+    /// center), and how many of them fall on this one.
+    pub src: f32,
+    pub step: f32,
+    /// Its length compared to that of the bitmap.
+    pub scale: f32,
+    /// 1 = as it is, less = darker.
+    pub shade: f32,
+    /// Strength of a white highlight.
+    pub light: f32,
+    pub opacity: f32,
 }
 
 /// Opacity that changes linearly across the canvas, e.g. a reflection fading out.
@@ -741,6 +774,161 @@ impl<'a> Canvas<'a> {
                 *px = blend(*px, s);
             }
         }
+    }
+
+    /// Adds (part of) a bitmap, stretched to a device-space rectangle and scaled by
+    /// `weight`. Two pictures whose weights add up to one are mixed, so that what is the
+    /// same in both does not get more transparent in between.
+    pub fn add_bitmap(&mut self, b: &Bitmap, dst: &RectF, weight: f32, src: &RectF) {
+        let k = cover_256(weight.clamp(0.0, 1.0));
+        if k == 0 || dst.width() <= 0.0 || dst.height() <= 0.0 || src.width() <= 0.0 || src.height() <= 0.0 {
+            return;
+        }
+        let Some((x0, y0, x1, y1)) = self.pixel_range(dst) else { return };
+        let axis = |from: f32, to: f32, len: u32| {
+            let lo = (from.floor() as i32).clamp(0, len as i32 - 1);
+            (lo, (to.ceil() as i32 - 1).clamp(lo, len as i32 - 1))
+        };
+        let (tx, ty) = (axis(src.left, src.right, b.width), axis(src.top, src.bottom, b.height));
+        let (kx, ky) = (src.width() / dst.width(), src.height() / dst.height());
+        let cols: Vec<(Taps, u32)> = (x0..x1)
+            .map(|x| {
+                let s = src.left + (x as f32 + 0.5 - dst.left) * kx;
+                (axis_taps(s, kx, tx), cover_256(span_cover(x, dst.left, dst.right)))
+            })
+            .collect();
+        let w = b.width as usize;
+        for y in y0..y1 {
+            let rt = axis_taps(src.top + (y as f32 + 0.5 - dst.top) * ky, ky, ty);
+            let k_row = k * cover_256(span_cover(y, dst.top, dst.bottom));
+            let row = &mut self.row(y)[x0 as usize..x1 as usize];
+            for (px, (ct, cx)) in row.iter_mut().zip(&cols) {
+                let s = sample(b, w, ct, &rt);
+                if s != 0 {
+                    *px = add_px(*px, lerp_px(0, s, (k_row * cx) >> 16));
+                }
+            }
+        }
+    }
+
+    /// Draws a bitmap line by line, each with its own length, place and brightness: rows
+    /// if `rows`, else columns. `line` tells what the device line with this center shows.
+    /// The point `mid_src` of every line is drawn at the device position `mid_dst`.
+    /// The bitmap needs a transparent border.
+    pub fn draw_warped(
+        &mut self,
+        b: &Bitmap,
+        rows: bool,
+        mid_dst: f32,
+        mid_src: f32,
+        line: impl Fn(f32) -> Option<WarpLine>,
+    ) {
+        struct Ready {
+            taps: Taps,
+            /// Bitmap pixels per device pixel.
+            step: f32,
+            shade: u32,
+            light: u32,
+            opacity: u32,
+        }
+        let [x0, y0, x1, y1] = self.clip;
+        let (len, depth) = if rows { (b.width as f32, b.height) } else { (b.height as f32, b.width) };
+        let (from, to) = if rows { (y0, y1) } else { (x0, x1) };
+        // How far from `mid_dst` the longest line goes to both sides.
+        let mut reach = (0.0f32, 0.0f32);
+        let lines: Vec<Option<Ready>> = (from..to)
+            .map(|i| {
+                let l = line(i as f32 + 0.5)?;
+                if l.scale <= 0.01 || l.opacity <= 0.0 || l.src < 0.0 || l.src > depth as f32 {
+                    return None;
+                }
+                reach = (reach.0.max(mid_src * l.scale), reach.1.max((len - mid_src) * l.scale));
+                Some(Ready {
+                    taps: axis_taps(l.src, l.step, (0, depth as i32 - 1)),
+                    step: 1.0 / l.scale,
+                    shade: cover_256(l.shade.clamp(0.0, 1.0)),
+                    light: cover_256(l.light.clamp(0.0, 1.0)),
+                    opacity: cover_256(l.opacity.min(1.0)),
+                })
+            })
+            .collect();
+        let (lo, hi) = ((mid_dst - reach.0).floor() as i32, (mid_dst + reach.1).ceil() as i32);
+        let (x0, x1, y0, y1) = if rows {
+            (x0.max(lo), x1.min(hi), y0, y1)
+        } else {
+            (x0, x1, y0.max(lo), y1.min(hi))
+        };
+        if x0 >= x1 {
+            return;
+        }
+        let w = b.width as usize;
+        let along = (0, len as i32 - 1);
+        let pixel = |px: &mut u32, l: &Ready, p: i32| {
+            let s = mid_src + (p as f32 + 0.5 - mid_dst) * l.step;
+            if s < 0.0 || s > len {
+                return;
+            }
+            let t = axis_taps(s, l.step, along);
+            let mut c = if rows { sample(b, w, &t, &l.taps) } else { sample(b, w, &l.taps, &t) };
+            if c == 0 {
+                return;
+            }
+            if l.shade < 256 {
+                c = (c & 0xFF00_0000) | (lerp_px(0, c, l.shade) & 0x00FF_FFFF);
+            }
+            if l.light > 0 {
+                c = lerp_px(c, (c >> 24) * 0x0101_0101, l.light);
+            }
+            if l.opacity < 256 {
+                c = lerp_px(0, c, l.opacity);
+            }
+            *px = blend(*px, c);
+        };
+        for y in y0..y1 {
+            let row = &mut self.row(y)[x0 as usize..x1 as usize];
+            if rows {
+                if let Some(l) = &lines[(y - from) as usize] {
+                    for (px, x) in row.iter_mut().zip(x0..) {
+                        pixel(px, l, x);
+                    }
+                }
+            } else {
+                for ((px, l), _) in row.iter_mut().zip(&lines).zip(x0..) {
+                    if let Some(l) = l {
+                        pixel(px, l, y);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Copies what is drawn inside a device-space rectangle, trimmed to what is visible,
+    /// with a transparent border of one pixel. Returns its place on the canvas, too.
+    /// An empty part is a border around nothing.
+    pub fn cut(&self, r: RECT) -> (Bitmap, (i32, i32)) {
+        let (x0, x1) = (r.left.clamp(0, self.w), r.right.clamp(0, self.w));
+        let (y0, y1) = (r.top.clamp(0, self.h), r.bottom.clamp(0, self.h));
+        let line = |y: i32| &self.px[(y * self.w + x0) as usize..(y * self.w + x1.max(x0)) as usize];
+        let shown = |y: &i32| line(*y).iter().any(|&p| p != 0);
+        let (Some(top), Some(bottom)) = ((y0..y1).find(shown), (y0..y1).rfind(shown)) else {
+            return (Bitmap::empty(2, 2), (x0 - 1, y0 - 1));
+        };
+        let (mut left, mut right) = (x1 - x0, 0);
+        for y in top..=bottom {
+            let row = line(y);
+            if let Some(a) = row.iter().position(|&p| p != 0) {
+                left = left.min(a as i32);
+            }
+            if let Some(b) = row.iter().rposition(|&p| p != 0) {
+                right = right.max(b as i32 + 1);
+            }
+        }
+        let mut b = Bitmap::empty((right - left + 2) as u32, (bottom - top + 3) as u32);
+        let w = b.width as usize;
+        for (y, to) in (top..=bottom).zip(b.px.chunks_exact_mut(w).skip(1)) {
+            to[1..w - 1].copy_from_slice(&line(y)[left as usize..right as usize]);
+        }
+        (b, (x0 + left - 1, top - 1))
     }
 
     /// Blurs what is already drawn under a device-space rectangle (three box blurs,

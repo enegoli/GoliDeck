@@ -119,6 +119,10 @@ impl SettingsApp {
         let Some(mut draft) = self.draft.take() else {
             return;
         };
+        if draft.item.kind == ItemKind::Widget {
+            self.widget_dialog(ctx, draft);
+            return;
+        }
         let mut add = false;
         let mut cancel = false;
         let resp = egui::Modal::new(egui::Id::unique("golideck-new-item"))
@@ -194,7 +198,7 @@ impl SettingsApp {
             if draft.item.kind == ItemKind::Command && draft.item.title.trim().is_empty() {
                 draft.item.title = draft.item.target.trim().to_string();
             }
-            let Draft { item, pos, group } = draft;
+            let Draft { item, pos, group, .. } = draft;
             self.add_items(vec![item], group, pos);
             return;
         }

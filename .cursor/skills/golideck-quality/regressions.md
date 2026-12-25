@@ -38,6 +38,22 @@
 - 明示指定（デスクトップにキーを送るので `-Deep` には含めない）：`another_program_gets_six_keys_at_once_and_none_stays_down`。
 - 実機：メモ帳などを手前にして、ドックとグループの両方から登録したキーを押す。どちらも元のウィンドウに届くこと。Shift や Ctrl を押したままクリックしたときは、離すまで待ってから送ること。PowerToys の Color Picker（`Win+Shift+C`）が開き、スタートメニューが開かないこと。
 
+## デッキ
+
+- 自動：`older_files_are_one_deck_and_stay_as_they_are`、`sharing_an_item_and_taking_it_back_keeps_one_of_it`、`copies_are_independent_and_shared_items_are_not_copied`、`a_removed_deck_takes_its_items_but_not_the_widgets_that_go_there`、`after_the_shown_deck_is_gone_comes_the_next_or_else_the_previous_one`、`broken_references_lose_no_item`。旧設定は1つのデッキとして同じ並びで表示し、開いただけで書き換えないこと。参照先のないデッキ ID のアイテムを失わないこと。
+- 自動：`decks_of_two_windows_stay_complete`、`a_removed_deck_comes_back_as_it_was`、`a_removed_deck_comes_back_after_other_edits_too`、`files_are_dropped_into_the_edited_deck`。ドックと設定画面が別のデッキを同時に編集しても両方残り、消えたデッキへアイテムを入れる保存は競合にすること。削除の取り消しで、行き先を失ったウィジェットも元の行き先に戻ること。
+- 自動（`-RenderSmoke`）：`decks_take_turns_without_touching_the_configuration`、`dragging_stays_within_the_part_of_the_item`、`each_deck_remembers_where_it_was_scrolled_to`、`a_change_lets_go_of_the_pressed_button_and_open_stack`。切り替えで設定と編集履歴を変えず、表示していないデッキのアイコンを保持しないこと。
+- 自動（`-RenderSmoke`）：`every_motion_joins_both_resting_docks_without_a_trace`、`motions_join_docks_that_scroll`、`motions_join_decks_of_different_lengths`、`motions_join_magnified_icons_labels_and_bare_docks`、`quick_changes_go_to_the_latest_deck`、`nothing_moves_where_it_is_not_wanted_or_seen`、`moving_items_take_no_input`。4辺と全モーションで、最初と最後のコマが静止時の絵と一致し、画素が残らないこと。1024×768 の画面でも通ること。
+- 実機：隔離した設定で2デッキを作り、Shift+ホイール、右クリック、ショートカットキー、ウィジェットで切り替える。連打すると最後の行き先で止まること。自動で隠す設定、別のモニター、背景なし、スキン、軽量モード、Windows の「アニメーション効果」のオン・オフでも確認する。割り当て済みのキーを設定すると、設定画面に理由が出て、元の機能が動き続けること。
+- 実機：100回以上切り替え、ハンドル・GDI・USER オブジェクト数が増え続けず、止まった後の CPU 使用が 0% に戻ること。
+
+## ウィジェット
+
+- 自動：`power_is_not_on_the_list`（電源・ロック・サインアウトの操作を持たないこと）、`every_action_has_its_own_name_and_survives_restart`、`unknown_or_broken_widgets_do_nothing_and_cost_nothing_else`、`every_widget_has_one_fixed_operation`、`no_window_means_no_operation`、`the_volume_stays_between_0_and_100`、`a_device_that_is_unplugged_is_replaced_or_reported`。
+- 自動（`-RenderSmoke`）：`a_click_runs_a_widget_once_and_nothing_else_does`、`a_deck_change_never_hands_a_click_on`、`a_widget_that_cannot_work_says_why`、`late_results_find_their_item_or_nobody`。OS の操作は差し替え、実際の音量やウィンドウは変えないこと。
+- 明示指定（読み取りだけ。`-Deep` には含めない）：`the_default_devices_answer`、`the_media_manager_answers`。
+- 実機：メモ帳などを手前にして、最小化・最大化・固定・左右スナップを押す。ドックではなくそのウィンドウが動き、別のモニターではそのモニターの中で動くこと。音量は変更前の値に戻してから終える。
+
 ## ラベルとアイコン
 
 - 自動：`label_mode_preserves_old_settings_and_round_trips` と `-RenderSmoke`。上下左右で静止時の「ホバー時のみ」と「常に非表示」が同じ、「常に表示」は異なること。ホバー中の「ホバー時のみ」と「常に非表示」は異なること。

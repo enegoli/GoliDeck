@@ -341,7 +341,9 @@ pub fn launch(item: &Item, extra_files: Vec<String>) {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
     if item.kind == ItemKind::Keys {
-        std::thread::spawn(move || super::send_keys::press(&item.target));
+        std::thread::spawn(move || {
+            let _ = super::send_keys::press(&item.target);
+        });
         return;
     }
     std::thread::spawn(move || {
@@ -371,6 +373,18 @@ pub fn launch(item: &Item, extra_files: Vec<String>) {
             }
         }
     });
+}
+
+/// Opens a tool of Windows for a widget. Blocks: worker threads only.
+pub(super) fn open_tool(target: &str) -> Result<(), String> {
+    if !target.starts_with("ms-settings:") && !Path::new(target).is_file() {
+        return Err(tr("Not available on this version of Windows.", "この Windows では使用できません。").into());
+    }
+    let _com = shell_apartment();
+    shell_execute(target, "", "", SW_SHOWNORMAL.0).map_err(|e| {
+        crate::util::log(&format!("tool not opened: HRESULT {:#x}", e.code().0));
+        tr("Windows could not open it.", "開けませんでした。").into()
+    })
 }
 
 /// Opens a path with its default handler (only existing filesystem paths or folders).

@@ -31,7 +31,7 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 > - To run the downloaded installer or executable, click **"More info"** → **"Run anyway"**.
 > - You can verify file integrity against `SHA256SUMS.txt` attached to each release:
 >   ```powershell
->   Get-FileHash .\GoliDeck-Setup-0.1.11.exe -Algorithm SHA256
+>   Get-FileHash .\GoliDeck-Setup-0.2.0.exe -Algorithm SHA256
 >   ```
 > - If you prefer not to run prebuilt binaries, you can build from source yourself (see [Building & Verification](#building--verification)) and run `scripts\security-harness.ps1` to audit the compiled binary's Win32 PE import table against `security\allowed-imports.txt`.
 
@@ -39,6 +39,8 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 
 - Place the dock on any screen edge (top, bottom, left, right) on any monitor, with smooth bubble or plateau magnification on hover
 - Pin apps, files, folders, web pages (with automatic page title and favicon fetching), Run-dialog style commands (`cmd`, `regedit`, `ms-settings:`, `shell:startup`, etc.), and keyboard shortcuts such as those of PowerToys
+- [Decks](#decks): separate sets of items for one dock. Switch with a right-click, Shift+wheel or hotkeys, keep shared items at the start or end of every deck, and choose from twelve transitions
+- [Widgets](#widgets): icons that change the volume, control media, arrange windows and more with one click
 - Unlimited items with horizontal mouse-wheel scrolling when a maximum visible count is set, plus optional scroll boundaries to pin items to the ends
 - Built-in **Groups** (combine multiple items under a single icon) and **Stacks** (display a folder's contents in a fan, grid or list popup, equivalent to RocketDock's Stacks Docklet, with sorting, filtering, search and optional browsing of subfolders)
 - Translucent Liquid Glass-style default background, plus native support for RocketDock skins (`Background.png` / `Separator.png` and `.ini`)
@@ -68,7 +70,8 @@ The dock renders using a lightweight software renderer without keeping a GPU con
 | Drop from Explorer | Add file, folder, or shortcut to the dock |
 | Drop browser address bar / link | Add as a web page item (automatically fetches title and favicon) |
 | Mouse wheel | Scroll horizontally when a maximum visible item count is configured (auto-scrolls near edges while reordering) |
-| Right-click | Item settings, add items (app/file, folder, web page, command, keyboard shortcut, group, stack, etc.), edge, monitor, auto-hide, fullscreen behavior, settings window, quit |
+| `Shift` + mouse wheel | Up: previous deck, down: next deck (with two or more decks; the key and direction can be changed, or the function turned off) |
+| Right-click | Item settings, add items (app/file, folder, web page, command, keyboard shortcut, widget, group, stack, etc.), decks, edge, monitor, auto-hide, fullscreen behavior, settings window, quit |
 | `Ctrl+Alt+R` (configurable) | Toggle dock visibility (temporarily shows the dock even while hidden by a fullscreen app) |
 
 Open the settings window from the dock's right-click menu ("Dock Settings") or by running `GoliDeck.exe --settings`. Changes apply live and are saved shortly after. While the settings window is open, the dock stays visible even if auto-hide is enabled.
@@ -85,6 +88,46 @@ Open the settings window from the dock's right-click menu ("Dock Settings") or b
 - If a shortcut cannot accept a drop or a stack's folder is unavailable, GoliDeck displays the reason when you drop the file.
 - Missing page titles are retried after 24 hours, even when the favicon is already cached. Automatic retries leave custom titles alone.
 - Page and icon downloads use a WinHTTP feature available since Windows 10 version 21H1. If the destination IP cannot be pinned, GoliDeck skips the download. You can still open saved URLs.
+
+### Decks
+
+A deck is a set of items on the dock. With separate decks for, say, work and development, one dock serves both. Settings from older versions appear as a single deck, and nothing looks or behaves differently until you add a second one.
+
+- **Create and manage** decks in **Settings → Decks** (right-click → **Decks → Manage Decks**): create, duplicate, rename, reorder and delete. The last deck cannot be deleted. Deleting a deck also removes the items that only it has. The confirmation shows how many, and how many widgets lose their destination. Files and programs are never deleted. **Undo** in the settings window restores the deck until that window is closed.
+- **Switch** with right-click → **Decks**, `Shift`+wheel over the dock, a deck widget, or hotkeys for the previous, next or a specific deck (not assigned by default). The settings window tells you when a hotkey is already used by something else or refused by Windows.
+- **Shared items**: right-click an item and choose **Shown On → Start of all decks** or **End of all decks** to show it in the same place on every deck. It is one item, so an edit applies to all decks. **This deck only** moves it back into the deck on screen. This is separate from scroll boundaries, which pin items while the dock scrolls.
+- **Move and copy** items to another deck with **Shown On** in the right-click menu or on the **Items** tab. A copy, including the contents of a group, can be edited independently.
+- Position, background and behavior of the dock are the same for all decks. The dock starts with the deck that was shown last, and remembers the scroll position of each deck until it quits.
+- Switching never rewrites `config.toml` and uses no undo steps.
+
+Choose the transition in **Decks → Transition**. Each scope remembers its own motion and duration (100–600 ms). The preview uses sample icons and does not switch the real dock.
+
+| Transition scope | What moves | Motions (default in bold) |
+| --- | --- | --- |
+| Deck items only (default) | Only the items of the deck. Shared items and the background stay still | **Slide** (220 ms), Crossfade, Zoom, Wave, Flip, Card Stack, None |
+| Entire dock | Everything including the background. Turn off **Include shared items** to leave them out while it moves | **Revolver** (320 ms), Slide, Crossfade, Zoom, Lift, Carousel, None |
+
+Decks change at once with **None**, in Lightweight Mode, while the dock is hidden, and when animation effects are turned off in Windows.
+
+### Widgets
+
+A widget is an icon that does one fixed thing when clicked. Open the list with right-click → **Add Item → Widget** or **Settings → Items → Add → Widget**, read what it does and whether it is available, and add it. Widgets can be in a deck, among the shared items or in a group, and the same one can be added several times with different options.
+
+| Category | Widgets |
+| --- | --- |
+| Decks | Previous Deck, Next Deck, Go to Deck, Deck List |
+| Volume | Volume Up, Volume Down (1–20% per click, 5% by default), Mute Sound |
+| Microphone | Mute Microphone |
+| Media | Play / Pause, Previous Track, Next Track, Stop Playback |
+| Window | Minimize Window, Maximize / Restore, Always on Top, Snap Left, Snap Right |
+| Desktop | Show Desktop, Task View |
+| System Tools | Screen Snip (Windows 10 version 1809 or later), Task Manager, Volume Mixer, Display Settings |
+
+- A widget runs once per click. Adding, editing, searching, reordering, switching decks or starting GoliDeck never runs it. It does not accept dropped files.
+- Window widgets act on the window you used right before the dock. Windows does not allow this for windows of apps that run as administrator. If a widget could not do its work, the dock briefly says why.
+- Volume and microphone widgets control the default devices of Windows. The mute button of a meeting app is separate.
+- **Go to Deck** keeps its destination when that deck is renamed or moved. If the deck is deleted, the widget stops working until you choose another one with **Edit Widget**.
+- **Volume Mixer** opens the classic mixer (`sndvol.exe`) on both Windows 10 and 11. Apart from the version noted in the table, all widgets work the same on both.
 
 ### Folder Stacks
 
@@ -130,11 +173,12 @@ Standalone icon images are saved under `icons\` when possible. EXE/DLL resource 
 
 ### Settings Window
 
-The settings window is organized into five tabs (switching to a two-column layout when widened), with a search bar at the top to jump directly to any setting:
+The settings window is organized into six tabs (switching to a two-column layout when widened), with a search bar at the top to jump directly to any setting:
 
 | Tab | Contents |
 | --- | --- |
 | Items | Item list (drag to reorder or drag into a group), add/duplicate/remove, lock items on dock, edit item properties and per-item appearance |
+| Decks | Create, duplicate, rename, reorder and delete decks, wheel and hotkeys for switching, deck name display, transition scope, motion and duration with a preview |
 | Icons | Size, spacing, opacity, hover zoom and glow, labels, shared icon styling, click and stack/group animations, add/remove/reorder animations |
 | Running | Running-app indicators, window actions, minimized-window display, and the window list. Both features start off |
 | Dock | Monitor and screen edge, visible item count and scrolling, background (glass / skin / none), theme and reflection, z-order / auto-hide / hotkey, fullscreen behavior |
@@ -150,7 +194,7 @@ Both options require Windows 10 version 2004 or later and pause in Lightweight m
 
 ### Configuration & Portable Mode
 
-- **Standard mode:** Stored in `%APPDATA%\GoliDeck` (`config.toml`, `icons\`, `shortcuts\`, `skins\`, `golideck.log`, `iconlib.toml`, and `cache\`)
+- **Standard mode:** Stored in `%APPDATA%\GoliDeck` (`config.toml`, `icons\`, `shortcuts\`, `skins\`, `golideck.log`, `state.toml` with the deck shown last, `iconlib.toml`, and `cache\`)
 - **Portable mode:** Place an empty file named `portable` next to `GoliDeck.exe` (pre-included in the Portable ZIP release) to store all configuration and caches in the executable's directory
 - Relative paths in item targets and icon paths resolve relative to this data directory
 - **General → Migration & Config Files → Back up saved settings** writes a numbered `.bak` or reuses the most recent identical backup. **Restore previous settings** offers a full configuration from automatic history. Existing bytes are backed up to `.bak` first. A change during confirmation cancels the restore.
@@ -271,8 +315,9 @@ Developer command-line arguments:
 | Argument | Description |
 | --- | --- |
 | `--settings [--item N]` | Open settings window (optionally selecting 0-based item `N`) |
-| `--settings --page <tab>` | Open settings at a specific tab (`items` / `icons` / `running` / `dock` / `general`) |
-| `--settings --new <web\|command\|keys\|group\|shortcut> --at N` | Open the new-item dialog at position `N` |
+| `--settings --page <tab>` | Open settings at a specific tab (`items` / `decks` / `icons` / `running` / `dock` / `general`) |
+| `--settings --new <web\|command\|keys\|widget\|group\|shortcut> --at N` | Open the new-item dialog at position `N` |
+| `--settings --deck <id>` | Open settings with that deck selected for editing (the ID is in `[[decks.list]]` of `config.toml`) |
 | `--import-rocketdock` | Re-import RocketDock settings into `config.toml` |
 | `--render-test out.png [0..1] [top\|bottom\|left\|right]` | Render a dock frame to PNG |
 | `--stack-test out.png N [top\|bottom\|left\|right] [--path a\b] [--search text]` | Render stack item `N` open to PNG, optionally in a subfolder or while searching |

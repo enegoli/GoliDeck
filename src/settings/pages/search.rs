@@ -10,7 +10,19 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         Page::Items,
         "Items",
         "アイテム",
-        "add remove reorder app shortcut check path web url command keyboard hotkey keys powertoys group stack separator recycle bin scroll boundary 追加 削除 並べ替え アプリ ショートカット リンク先 パスを確認 コマンド ショートカットキー キーボード グループ スタック 区切り線 ごみ箱 スクロール境界",
+        "add remove reorder app shortcut check path web url command keyboard hotkey keys powertoys widget group stack separator recycle bin scroll boundary 追加 削除 並べ替え アプリ ショートカット リンク先 パスを確認 コマンド ショートカットキー キーボード ウィジェット グループ スタック 区切り線 ごみ箱 スクロール境界",
+    ),
+    (
+        Page::Items,
+        "Widget",
+        "ウィジェット",
+        "widgets add volume sound mute microphone media play pause track window minimize maximize always on top snap desktop task view screenshot snip task manager mixer display deck ウィジェットを追加 音量 ミュート マイク メディア 再生 一時停止 曲 ウィンドウ 最小化 最大化 最前面 スナップ デスクトップ タスクビュー 画面の切り取り スクリーンショット タスクマネージャー ミキサー ディスプレイ デッキ",
+    ),
+    (
+        Page::Items,
+        "Shown On",
+        "表示するデッキ",
+        "deck shared all decks this deck only start end move copy 共通 全デッキ このデッキのみ 先頭 末尾 移動 コピー",
     ),
     (
         Page::Items,
@@ -633,6 +645,61 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         "反射",
         "mirror reflection effect リフレクション 鏡 視覚効果",
     ),
+    // Decks
+    (
+        Page::Decks,
+        "Decks",
+        "デッキ",
+        "create new duplicate rename reorder order delete remove undo redo switch 作成 新規 複製 名前 改名 並べ替え 順番 削除 元に戻す やり直す 切り替え",
+    ),
+    (
+        Page::Decks,
+        "Transition scope",
+        "切り替え範囲",
+        "deck items only entire dock motion animation 中央のみ ドック全体 モーション アニメーション デッキ",
+    ),
+    (
+        Page::Decks,
+        "Motion",
+        "モーション",
+        "transition animation effect slide crossfade zoom wave flip card stack revolver lift carousel none 切り替え アニメーション 効果 スライド クロスフェード ズーム ウェーブ フリップ カード リボルバー リフト カルーセル なし",
+    ),
+    (
+        Page::Decks,
+        "Transition time",
+        "切り替えの時間",
+        "duration speed milliseconds motion 速さ 長さ ミリ秒 モーション",
+    ),
+    (
+        Page::Decks,
+        "Include shared items",
+        "共通アイコンも表示",
+        "entire dock shared icons ドック全体 共通アイテム",
+    ),
+    (
+        Page::Decks,
+        "Preview",
+        "プレビュー",
+        "motion transition sample test モーション 切り替え 見本 試す",
+    ),
+    (
+        Page::Decks,
+        "Wheel over the dock",
+        "ドック上のホイール",
+        "mouse wheel shift ctrl alt modifier reverse switch change マウス ホイール 修飾キー 逆 切り替え",
+    ),
+    (
+        Page::Decks,
+        "Show the deck name",
+        "デッキ名を表示",
+        "label notice switch 名前 切り替え",
+    ),
+    (
+        Page::Decks,
+        "Deck hotkeys",
+        "デッキのショートカットキー",
+        "hotkey keyboard shortcut previous next switch キーボード ホットキー 前 次 切り替え",
+    ),
     // General
     (
         Page::General,
@@ -736,6 +803,27 @@ mod tests {
                 search(query).iter().any(|(page, _)| *page == tab),
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    fn decks_motions_and_widgets_are_discoverable_in_both_languages() {
+        for (query, tab) in [
+            ("デッキ", Page::Decks),
+            ("deck", Page::Decks),
+            ("モーション", Page::Decks),
+            ("motion", Page::Decks),
+            ("リボルバー", Page::Decks),
+            ("carousel", Page::Decks),
+            ("切り替え範囲", Page::Decks),
+            ("transition scope", Page::Decks),
+            ("ウィジェット", Page::Items),
+            ("widget", Page::Items),
+            ("widgets", Page::Items),
+            ("全デッキ", Page::Items),
+            ("shared", Page::Items),
+        ] {
+            assert!(search(query).iter().any(|(page, _)| *page == tab), "{query}");
         }
     }
 

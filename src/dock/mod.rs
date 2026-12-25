@@ -1,6 +1,9 @@
 //! The dock: a single layered window drawn by a small software renderer (see `gfx`).
 
 mod animation;
+mod decks;
+mod notice;
+mod widgets;
 mod desktop;
 mod diagnostics;
 pub mod dragdrop;
@@ -13,6 +16,7 @@ mod input;
 pub mod launch;
 pub mod layout;
 mod menu;
+pub mod motion;
 mod render;
 mod running;
 pub mod send_keys;
@@ -22,6 +26,7 @@ mod stack;
 mod state;
 mod text;
 pub mod ticker;
+mod transition;
 mod undo;
 mod watch_web;
 pub(crate) mod window_list;
@@ -53,13 +58,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 pub(crate) use self::animation::ease;
+pub(crate) use self::decks::{KeyUse, deck_keys, last_deck};
+pub(crate) use self::transition::system_animations;
 pub use self::diagnostics::{fs_check, render_test, stack_test};
 pub(crate) use self::frame_layout::{FrameLayout, ScrollDir};
 pub(crate) use self::gfx::Bmp;
 pub use self::input::{item_from_dropped, item_from_path};
 pub(crate) use self::state::{Action, Dock, DropAt, IconRes, SlotRef};
 
-use crate::config::{Config, ConfigFile, Item, Layering, SaveError};
+use crate::config::{Config, ConfigFile, Item, Layering, MAX_DECKS, SaveError};
 
 pub(crate) const TIMER_POLL: usize = 1;
 /// Polls for fullscreen windows and the shown desktop, in case an event was missed.
@@ -72,12 +79,23 @@ pub(crate) const TIMER_SETTINGS: usize = 6;
 /// Debounces folder change notifications (skins, folder stacks).
 pub(crate) const TIMER_WATCH: usize = 7;
 pub(crate) const TIMER_WEB_RETRY: usize = 8;
+/// Once after the last change of decks: writes down the shown one.
+pub(crate) const TIMER_DECK: usize = 9;
+/// Once: takes a notice away.
+pub(crate) const TIMER_NOTICE: usize = 10;
 pub(crate) const HOTKEY_TOGGLE: i32 = 1;
+pub(crate) const HOTKEY_DECK_PREVIOUS: i32 = 2;
+pub(crate) const HOTKEY_DECK_NEXT: i32 = 3;
+/// The first deck of the list; the others follow.
+pub(crate) const HOTKEY_DECKS: i32 = 10;
+const HOTKEY_DECKS_END: i32 = HOTKEY_DECKS + MAX_DECKS as i32;
 pub(crate) const WM_APP_FS_EVENT: u32 = WM_APP + 1;
 /// A page title / site icon was fetched and queued in `WEB_DONE_QUEUE`.
 pub(crate) const WM_APP_WEB_DONE: u32 = WM_APP + 5;
 /// Window-list popup asked the dock to close it.
 pub(crate) const WM_APP_WINDOWS_CLOSE: u32 = WM_APP + 6;
+/// A widget is done; see `widgets`.
+pub(crate) const WM_APP_WIDGET_DONE: u32 = WM_APP + 8;
 /// At most this many folder stacks are watched for changes.
 pub(crate) const MAX_FOLDER_WATCHES: usize = 48;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -270,7 +288,7 @@ pub fn run() {
         let _mutex = CreateMutexW(None, true, w!("GoliDeck.Dock.Instance"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // Already running: show the settings instead.
-            crate::ipc::open_settings(None);
+            crate::ipc::open_settings(None, None);
             return;
         }
     }
@@ -328,6 +346,7 @@ pub fn run() {
     with_dock(|d| {
         d.close_window_list();
         d.close_stack();
+        d.save_last_deck();
     });
 
     unsafe {
@@ -514,22 +533,34 @@ pub(crate) fn modal<R>(hwnd: HWND, f: impl FnOnce() -> R) -> R {
 pub(crate) fn run_action(hwnd: HWND, action: Option<Action>) {
     let Some(action) = action else { return };
     match action {
-        Action::OpenSettings(i) => crate::ipc::open_settings(i),
-        Action::NewItem(kind, pos) => crate::ipc::open_settings_new(kind, pos),
+        Action::OpenSettings(i) => {
+            let deck = with_dock(|d| d.deck.clone()).unwrap_or_default();
+            crate::ipc::open_settings(i, Some(&deck));
+        }
+        Action::ManageDecks => {
+            let deck = with_dock(|d| d.deck.clone()).unwrap_or_default();
+            crate::ipc::open_settings_page("decks", &deck);
+        }
+        Action::DeckMenu((x, y)) => {
+            if let Some(id) = menu::show_deck_menu(hwnd, x, y) {
+                with_dock(|d| d.go_to_deck(&id));
+            }
+        }
+        Action::NewItem(kind, spot) => crate::ipc::open_settings_new(kind, spot.at, &spot.deck),
         Action::Quit => unsafe {
             let _ = DestroyWindow(hwnd);
         },
-        Action::PickFiles(pos) => {
+        Action::PickFiles(spot) => {
             let files = modal(hwnd, || crate::shortcuts::pick_files(true));
             if !files.is_empty() {
                 let paths: Vec<String> = files
                     .iter()
                     .map(|p| p.to_string_lossy().to_string())
                     .collect();
-                with_dock(|d| d.add_paths(&paths, pos));
+                with_dock(|d| d.add_paths(&paths, spot));
             }
         }
-        Action::PickFolder(pos) => {
+        Action::PickFolder(spot) => {
             let folder = modal(hwnd, || {
                 rfd::FileDialog::new()
                     .set_title(crate::i18n::tr(
@@ -539,10 +570,10 @@ pub(crate) fn run_action(hwnd: HWND, action: Option<Action>) {
                     .pick_folder()
             });
             if let Some(f) = folder {
-                with_dock(|d| d.add_paths(&[f.to_string_lossy().to_string()], pos));
+                with_dock(|d| d.add_paths(&[f.to_string_lossy().to_string()], spot));
             }
         }
-        Action::PickStackFolder(pos) => {
+        Action::PickStackFolder(spot) => {
             let folder = modal(hwnd, || {
                 rfd::FileDialog::new()
                     .set_title(crate::i18n::tr(
@@ -555,8 +586,7 @@ pub(crate) fn run_action(hwnd: HWND, action: Option<Action>) {
                 let path = f.to_string_lossy().to_string();
                 with_dock(|d| {
                     d.modify_config(|c| {
-                        let pos = pos.min(c.items.len());
-                        c.items.insert(pos, Item::stack("", path));
+                        c.insert_into_deck(&spot.deck, spot.at, vec![Item::stack("", path)]);
                     })
                 });
             }
@@ -590,6 +620,7 @@ impl Dock {
     fn schedule_relayout(&mut self) {
         // Mouse-up can arrive before the debounce timer fires.
         self.cancel_layout_input();
+        self.finish_transition();
         self.layout_pending = true;
         self.needs_redraw |= self.live_glass.active();
         self.live_glass.stop(self.hwnd);
@@ -652,6 +683,7 @@ impl Dock {
                     },
                     TIMER_RECYCLE => {
                         self.free_idle_picture(Instant::now());
+                        self.free_spare_icons();
                         self.check_recycle();
                         if self.config_file.blocked()
                             && let Ok(Some(c)) = self.config_file.load(false)
@@ -662,6 +694,8 @@ impl Dock {
                         }
                     }
                     TIMER_WEB_RETRY => self.fetch_web_info(),
+                    TIMER_DECK => self.on_deck_timer(),
+                    TIMER_NOTICE => self.on_notice_timer(),
                     TIMER_RELAYOUT => unsafe {
                         let _ = KillTimer(Some(self.hwnd), TIMER_RELAYOUT);
                         self.close_stack();
@@ -740,6 +774,10 @@ impl Dock {
                 self.close_window_list();
                 return Some(LRESULT(0));
             }
+            WM_APP_WIDGET_DONE => {
+                self.on_widgets_done();
+                return Some(LRESULT(0));
+            }
             WM_COPYDATA => {
                 if lp.0 == 0 || wp.0 == 0 {
                     return Some(LRESULT(0));
@@ -779,10 +817,14 @@ impl Dock {
                     }
                     return Some(LRESULT(0));
                 }
-                if !self.cfg.icons.scroll_wheel {
+                let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+                if msg == WM_MOUSEWHEEL && self.wheel_changes_deck() {
+                    self.deck_wheel(delta);
                     return Some(LRESULT(0));
                 }
-                let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+                if !self.cfg.icons.scroll_wheel || self.transition.is_some() {
+                    return Some(LRESULT(0));
+                }
                 self.wheel_accum += if msg == WM_MOUSEWHEEL { -delta } else { delta };
                 let notches = self.wheel_accum / 120;
                 self.wheel_accum %= 120;
@@ -810,6 +852,9 @@ impl Dock {
                     }
                     self.needs_redraw = true;
                     self.frame();
+                }
+                if (HOTKEY_DECK_PREVIOUS..HOTKEY_DECKS_END).contains(&(wp.0 as i32)) {
+                    self.on_deck_hotkey(wp.0 as i32);
                 }
                 return Some(LRESULT(0));
             }
@@ -865,6 +910,15 @@ impl Dock {
         if msg == self.settings_msg && msg != 0 {
             self.set_settings_open(wp.0 != 0);
             return Some(LRESULT(0));
+        }
+        if msg == self.deck_msg && msg != 0 {
+            self.show_deck_by_hash(wp.0);
+            return Some(LRESULT(0));
+        }
+        if msg == self.hotkey_msg && msg != 0 {
+            let works = self.has_deck_hotkey(wp.0 as i32);
+            let answer = if works { crate::ipc::HOTKEY_WORKS } else { crate::ipc::HOTKEY_REFUSED };
+            return Some(LRESULT(answer));
         }
         None
     }
