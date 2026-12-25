@@ -15,10 +15,11 @@ use super::state::{Action, Dock};
 use super::{DOCK_HWND, WM_APP_WIDGET_DONE, launch, send_keys};
 use crate::config::{Item, Widget, WidgetAction};
 use crate::i18n::tr;
+use crate::live::{radio, theme};
 use crate::widget_os::{self, Outcome, Sound, Tool, Track};
 
 /// How long a failure can be read.
-const REASON_FOR: Duration = Duration::from_millis(2600);
+pub(super) const REASON_FOR: Duration = Duration::from_millis(2600);
 
 /// One of the few things a widget can ask of Windows. There is no way from here to a command
 /// or a key combination of the configuration.
@@ -31,6 +32,12 @@ pub(super) enum Job {
     /// A shortcut of Windows itself.
     Keys(&'static str),
     Open(Tool),
+    /// Changes to the other one of light and dark.
+    Dark,
+    /// Turns a radio on or off, whatever it is not.
+    Radio(radio::Kind),
+    /// The website that the weather comes from, as its license asks for.
+    WeatherSource,
 }
 
 /// Finished jobs: which one, for which item, and what came of it.
@@ -54,7 +61,7 @@ fn refusal(reason: Refused) -> String {
 }
 
 impl Job {
-    /// None if the action is one of the decks.
+    /// None if the dock does it by itself: decks, panels, and keeping the screen on.
     fn plan(widget: &Widget, action: WidgetAction, window: impl FnOnce() -> Option<Window>) -> Option<Result<Job, String>> {
         use WidgetAction as A;
         let arrange = |how| {
@@ -64,7 +71,7 @@ impl Job {
         };
         let step = widget.volume_step() as i32;
         Some(match action {
-            A::DeckPrevious | A::DeckNext | A::DeckGo | A::DeckList => return None,
+            A::DeckPrevious | A::DeckNext | A::DeckGo | A::DeckList | A::KeepAwake => return None,
             A::VolumeUp => Ok(Job::Volume(step)),
             A::VolumeDown => Ok(Job::Volume(-step)),
             A::VolumeMute => Ok(Job::Mute(Sound::Playback)),
@@ -82,8 +89,18 @@ impl Job {
             A::TaskView => Ok(Job::Keys("Win+Tab")),
             A::Snip => Ok(Job::Keys("Win+Shift+S")),
             A::TaskManager => Ok(Job::Open(Tool::TaskManager)),
-            A::VolumeMixer => Ok(Job::Open(Tool::VolumeMixer)),
-            A::DisplaySettings => Ok(Job::Open(Tool::DisplaySettings)),
+            A::Clipboard => Ok(Job::Keys("Win+V")),
+            A::Emoji => Ok(Job::Keys("Win+Period")),
+            A::Search => Ok(Job::Keys("Win+S")),
+            A::Notifications => Ok(Job::Keys("Win+N")),
+            A::DarkMode => Ok(Job::Dark),
+            A::Wifi => Ok(Job::Radio(radio::Kind::Wifi)),
+            A::Bluetooth => Ok(Job::Radio(radio::Kind::Bluetooth)),
+            // All others open a panel.
+            _ => {
+                debug_assert!(action.panel().is_some(), "{action:?} does nothing");
+                return None;
+            }
         })
     }
 
@@ -101,6 +118,9 @@ impl Job {
             },
             Job::Keys(chord) => send_keys::press(chord).map(|_| None),
             Job::Open(tool) => launch::open_tool(&widget_os::tool_target(tool)).map(|_| None),
+            Job::Dark => theme::flip(),
+            Job::Radio(kind) => radio::flip(kind),
+            Job::WeatherSource => launch::open_tool(launch::WEATHER_SITE).map(|_| None),
         }
     }
 }
@@ -127,15 +147,29 @@ impl Dock {
             self.widget_failed(idx, tr("This widget is not available.", "このウィジェットは使用できません。"));
             return None;
         };
+        if let Some(panel) = action.panel() {
+            self.toggle_panel(idx, &item.widget, panel);
+            return None;
+        }
+        self.close_panel();
         self.start_effect(idx);
         let last = self.last_foreground;
         let job = Job::plan(&item.widget, action, || window.unwrap_or_else(|| window_before(last)));
         match (job, action) {
-            (Some(Ok(job)), _) => self.start_job(idx, job),
+            (Some(Ok(Job::Media(track))), _) if self.tiles.hub.live.media.is_some() => self.control_media(track),
+            (Some(Ok(job)), _) => self.start_widget_job(idx, job),
             (Some(Err(reason)), _) => self.widget_failed(idx, &reason),
             (None, WidgetAction::DeckPrevious) => self.step_deck(false),
             (None, WidgetAction::DeckNext) => self.step_deck(true),
             (None, WidgetAction::DeckList) => return Some(Action::DeckMenu(self.menu_anchor(idx))),
+            (None, WidgetAction::KeepAwake) => {
+                let text = if self.toggle_awake() {
+                    tr("The screen stays on", "画面をつけたままにします")
+                } else {
+                    tr("The screen turns off as usual", "画面は通常どおり消えます")
+                };
+                self.show_notice(text.into(), Some(idx), super::decks::NAME_FOR);
+            }
             (None, _) => {
                 if self.cfg.deck_index(&item.widget.deck).is_some() {
                     self.go_to_deck(&item.widget.deck);
@@ -147,7 +181,7 @@ impl Dock {
         None
     }
 
-    fn start_job(&mut self, idx: usize, job: Job) {
+    pub(super) fn start_widget_job(&mut self, idx: usize, job: Job) {
         // A dock without a window only draws, or is being tested: it never touches Windows.
         if self.offscreen {
             #[cfg(test)]
@@ -196,7 +230,12 @@ impl Dock {
         match outcome {
             Ok(None) => return,
             Ok(Some(text)) => self.show_notice(text, idx, super::decks::NAME_FOR),
-            Err(reason) => self.show_notice(reason, idx, REASON_FOR),
+            Err(reason) => {
+                // The panel has shown the wished mode already.
+                self.tiles.system_dark = super::glass::system_dark();
+                self.refresh_panel();
+                self.show_notice(reason, idx, REASON_FOR);
+            }
         }
         self.frame();
     }
@@ -230,13 +269,21 @@ mod tests {
                     assert!(!jobs.contains(&job), "{job:?} twice");
                     jobs.push(job);
                 }
-                None => assert_eq!(action.category(), crate::config::WidgetCategory::Deck),
+                None => assert!(
+                    action.category() == crate::config::WidgetCategory::Deck
+                        || action.panel().is_some()
+                        || action == WidgetAction::KeepAwake,
+                    "{action:?} does nothing"
+                ),
             }
         }
-        assert_eq!(jobs.len(), WidgetAction::ALL.len() - 4);
+        let on_the_dock = |a: &WidgetAction| a.panel().is_some() || *a == WidgetAction::KeepAwake;
+        assert_eq!(jobs.len(), WidgetAction::ALL.iter().filter(|a| !on_the_dock(a)).count() - 4);
+        // Volume and brightness are changed on the dock, never by sending the user away.
+        assert_eq!(jobs.iter().filter(|j| matches!(j, Job::Open(_))).count(), 1);
         // The only keys that are ever pressed belong to Windows and do nothing else.
         let keys: Vec<&str> = jobs.iter().filter_map(|j| if let Job::Keys(k) = j { Some(*k) } else { None }).collect();
-        assert_eq!(keys, ["Win+D", "Win+Tab", "Win+Shift+S"]);
+        assert_eq!(keys, ["Win+D", "Win+Tab", "Win+Shift+S", "Win+V", "Win+Period", "Win+S", "Win+N"]);
         assert!(keys.iter().all(|k| send_keys::check(k).is_ok() && !send_keys::is_reserved(k)));
     }
 
@@ -310,7 +357,7 @@ mod offscreen_tests {
         let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
         let actions = [
             WidgetAction::VolumeUp, WidgetAction::MicMute, WidgetAction::MediaNext, WidgetAction::Snip,
-            WidgetAction::TaskManager, WidgetAction::DisplaySettings,
+            WidgetAction::TaskManager, WidgetAction::Notifications,
         ];
         let mut dock = dock(actions.map(widget).to_vec());
         // Loading, drawing, hovering and the menu.

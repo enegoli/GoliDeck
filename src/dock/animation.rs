@@ -239,12 +239,14 @@ impl Dock {
             || self.press.is_some()
             || self.scroll_hold.is_some()
             || self.stack.is_some()
+            || self.panel.is_some()
     }
 
-    /// Magnification only while hovering and no stack is open.
+    /// Magnification only while hovering and no stack or panel is open.
     fn zoom_target(&self) -> f32 {
         if self.hovering
             && self.stack.is_none()
+            && self.panel.is_none()
             && self.transition.is_none()
             && self.cfg.icons.zoom_effect != ZoomEffect::None
         {
@@ -301,7 +303,7 @@ impl Dock {
             if (self.mouse_along - along).abs() > 0.01 {
                 self.needs_redraw = true;
             }
-            self.mouse_along = along;
+            (self.mouse_along, self.mouse_cross) = (along, cross);
         }
         if was_hovering != self.hovering {
             self.needs_redraw = true;
@@ -453,8 +455,10 @@ impl Dock {
                 self.needs_redraw = true;
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 self.apply_layering();
+                self.refresh_tiles(|_| true);
             } else {
                 self.close_stack();
+                self.close_panel();
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
                 self.live_glass.stop(self.hwnd);
                 self.hovering = false;
@@ -462,10 +466,12 @@ impl Dock {
                 self.tracking_leave = false;
             }
         }
+        self.sync_tiles();
     }
 
     pub(crate) fn frame(&mut self) {
         self.update();
+        self.update_tile_touch();
         if self.needs_redraw && (self.window_visible || self.offscreen) {
             self.needs_redraw = false;
             self.render();

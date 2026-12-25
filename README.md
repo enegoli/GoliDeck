@@ -40,7 +40,7 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 - Place the dock on any screen edge (top, bottom, left, right) on any monitor, with smooth bubble or plateau magnification on hover
 - Pin apps, files, folders, web pages (with automatic page title and favicon fetching), Run-dialog style commands (`cmd`, `regedit`, `ms-settings:`, `shell:startup`, etc.), and keyboard shortcuts such as those of PowerToys
 - [Decks](#decks): separate sets of items for one dock. Switch with a right-click, Shift+wheel or hotkeys, keep shared items at the start or end of every deck, and choose from twelve transitions
-- [Widgets](#widgets): icons that change the volume, control media, arrange windows and more with one click
+- [Widgets](#widgets): live tiles for the time, weather, PC load, playing track and more. A click opens a panel on the dock to change the volume, brightness, timers or notes without opening Windows Settings
 - Unlimited items with horizontal mouse-wheel scrolling when a maximum visible count is set, plus optional scroll boundaries to pin items to the ends
 - Built-in **Groups** (combine multiple items under a single icon) and **Stacks** (display a folder's contents in a fan, grid or list popup, equivalent to RocketDock's Stacks Docklet, with sorting, filtering, search and optional browsing of subfolders)
 - Translucent Liquid Glass-style default background, plus native support for RocketDock skins (`Background.png` / `Separator.png` and `.ini`)
@@ -59,6 +59,7 @@ The dock renders using a lightweight software renderer without keeping a GPU con
 - **Measured example:** **~4.6 MB** Private Working Set (~7.7 MB committed private bytes) while idle with the settings window closed
 - **Measurement conditions:** Windows 11 (x64), 2560×1440 at 100% DPI, 22 items (19 icons + 3 separators), 50 px base icon size (98 px zoomed), reflections enabled, Lightweight Mode off
 - **Typical range:** ~3 MB with a single item, plus about 0.1 MB for each further icon at these sizes. While the dock moves, its picture adds about 1.5 MB on a 2560 px wide screen. Actual usage varies with item count, icon/zoom size, and monitor DPI
+- **Live widgets:** Widgets that show values read them only while they are on the visible dock. A dock with 17 different ones used about 15 MB and 0.7% of one CPU core while idle on the same PC. Without them the dock stays at the values above
 - **Settings window:** Opens as a separate process (`GoliDeck.exe --settings`, rendered with `egui`/OpenGL), so its memory is allocated only while the settings window is open and released immediately on close
 
 ## Usage
@@ -111,23 +112,34 @@ Decks change at once with **None**, in Lightweight Mode, while the dock is hidde
 
 ### Widgets
 
-A widget is an icon that does one fixed thing when clicked. Open the list with right-click → **Add Item → Widget** or **Settings → Items → Add → Widget**, read what it does and whether it is available, and add it. Widgets can be in a deck, among the shared items or in a group, and the same one can be added several times with different options.
+Widgets are live tiles on the dock. Add them under **Settings → Widgets**, which shows every widget with a preview, or with right-click → **Add Item → Widget**. They can be in a deck, among the shared items or in a group, and the same one can be added several times with different options.
 
-| Category | Widgets |
-| --- | --- |
-| Decks | Previous Deck, Next Deck, Go to Deck, Deck List |
-| Volume | Volume Up, Volume Down (1–20% per click, 5% by default), Mute Sound |
-| Microphone | Mute Microphone |
-| Media | Play / Pause, Previous Track, Next Track, Stop Playback |
-| Window | Minimize Window, Maximize / Restore, Always on Top, Snap Left, Snap Right |
-| Desktop | Show Desktop, Task View |
-| System Tools | Screen Snip (Windows 10 version 1809 or later), Task Manager, Volume Mixer, Display Settings |
+| Category | With a panel or live values | One click |
+| --- | --- | --- |
+| Clock & Calendar | Clock, Analog Clock, Date, Calendar, This Week, World Clock, Day / Month / Year Progress | |
+| Volume & Microphone | Volume, Volume Mixer, Microphone | Volume Up, Volume Down (1–20% per click, 5% by default), Mute Sound, Mute Microphone |
+| Media | Now Playing | Play / Pause, Previous Track, Next Track, Stop Playback |
+| PC Status | PC Overview, CPU, Memory, GPU, Network Speed, Storage, Battery | Task Manager |
+| Display & Network | Quick Settings, Brightness, Display Controls | Dark Mode, Wi-Fi, Bluetooth, Keep Screen On |
+| Tools | Weather, Timer, Stopwatch, Pomodoro, To-Do List, Memo | Clipboard History, Emoji & Symbols, Windows Search |
+| Decks | | Previous Deck, Next Deck, Go to Deck, Deck List |
+| Window | | Minimize Window, Maximize / Restore, Always on Top, Snap Left, Snap Right |
+| Desktop | | Show Desktop, Task View, Screen Snip (Windows 10 version 1809 or later), Notifications |
 
-- A widget runs once per click. Adding, editing, searching, reordering, switching decks or starting GoliDeck never runs it. It does not accept dropped files.
+- **Panels**: click a tile to open its panel beside the dock. The sound panel has the volume of the PC and of each app, mute, and the playback device. Click the tile again, click elsewhere or press **Esc** to close it. The gear opens the matching page of Windows Settings if you need more.
+- **Mouse wheel**: over a Volume, Microphone or Brightness tile, the wheel changes the value directly. Over other items it works as before.
+- **Look**: tiles are clear liquid glass by default. **Settings → Widgets → Look of All Widgets** changes them to colored tiles or none, and sets the glass color (automatic, white, black or any other), opacity, corners, the color of text and signs, and the opacity of the panels. Panels take the glass color, too.
+- **Look of a single widget**: click it in the list at the top of the Widgets tab and turn on **Own look for this widget**. Shape, color, opacity, border and shadow then belong to it alone. Its size and content stay the same.
+- **Blur**: when Windows cannot blur the background (transparency effects off, or Lightweight Mode), the automatic opacity is higher so that tiles stay readable. **Bend the Desktop** blurs and refracts what is behind the tiles even with transparency effects off. It is off by default, uses more CPU, and reads the dock area into memory only. While it is on, supported screenshots and screen sharing omit the dock.
+- **Small tiles**: wide tiles can be made square, and on a dock at the left or right edge they always are.
+- A widget acts only when you click it or turn the wheel over it. Adding, editing, searching, reordering, switching decks or starting GoliDeck never runs it. It does not accept dropped files.
 - Window widgets act on the window you used right before the dock. Windows does not allow this for windows of apps that run as administrator. If a widget could not do its work, the dock briefly says why.
 - Volume and microphone widgets control the default devices of Windows. The mute button of a meeting app is separate.
+- **Brightness** works on laptop screens and on external monitors that support DDC/CI. **Wi-Fi** and **Bluetooth** need such an adapter in the PC. A control that this PC does not have is shown as unavailable.
+- **Dark Mode** switches apps and the taskbar together. A second click restores what was there before, also a mix of light and dark.
+- **Weather** asks [Open-Meteo](https://open-meteo.com/) every 30 minutes while the widget is on the dock. Only the rounded coordinates of the city you chose from the list are sent; your location is not read. No account is needed. Without this widget there is no such request.
+- **Memo** and **To-Do List** are saved as plain text in `notes.toml` in the data folder. A running timer, stopwatch or Pomodoro ends with GoliDeck.
 - **Go to Deck** keeps its destination when that deck is renamed or moved. If the deck is deleted, the widget stops working until you choose another one with **Edit Widget**.
-- **Volume Mixer** opens the classic mixer (`sndvol.exe`) on both Windows 10 and 11. Apart from the version noted in the table, all widgets work the same on both.
 
 ### Folder Stacks
 
@@ -173,12 +185,13 @@ Standalone icon images are saved under `icons\` when possible. EXE/DLL resource 
 
 ### Settings Window
 
-The settings window is organized into six tabs (switching to a two-column layout when widened), with a search bar at the top to jump directly to any setting:
+The settings window is organized into seven tabs (switching to a two-column layout when widened), with a search bar at the top to jump directly to any setting:
 
 | Tab | Contents |
 | --- | --- |
 | Items | Item list (drag to reorder or drag into a group), add/duplicate/remove, lock items on dock, edit item properties and per-item appearance |
 | Decks | Create, duplicate, rename, reorder and delete decks, wheel and hotkeys for switching, deck name display, transition scope, motion and duration with a preview |
+| Widgets | A gallery of all widgets with previews, categories and search; the look of all widgets (glass color, opacity, corners, text color, panels); and the options and own look of the selected widget |
 | Icons | Size, spacing, opacity, hover zoom and glow, labels, shared icon styling, click and stack/group animations, add/remove/reorder animations |
 | Running | Running-app indicators, window actions, minimized-window display, and the window list. Both features start off |
 | Dock | Monitor and screen edge, visible item count and scrolling, background (glass / skin / none), theme and reflection, z-order / auto-hide / hotkey, fullscreen behavior |
@@ -194,7 +207,7 @@ Both options require Windows 10 version 2004 or later and pause in Lightweight m
 
 ### Configuration & Portable Mode
 
-- **Standard mode:** Stored in `%APPDATA%\GoliDeck` (`config.toml`, `icons\`, `shortcuts\`, `skins\`, `golideck.log`, `state.toml` with the deck shown last, `iconlib.toml`, and `cache\`)
+- **Standard mode:** Stored in `%APPDATA%\GoliDeck` (`config.toml`, `icons\`, `shortcuts\`, `skins\`, `golideck.log`, `state.toml` with the deck shown last, `notes.toml` with the memo and to-do list, `iconlib.toml`, and `cache\`)
 - **Portable mode:** Place an empty file named `portable` next to `GoliDeck.exe` (pre-included in the Portable ZIP release) to store all configuration and caches in the executable's directory
 - Relative paths in item targets and icon paths resolve relative to this data directory
 - **General → Migration & Config Files → Back up saved settings** writes a numbered `.bak` or reuses the most recent identical backup. **Restore previous settings** offers a full configuration from automatic history. Existing bytes are backed up to `.bak` first. A change during confirmation cancels the restore.
@@ -203,7 +216,7 @@ Both options require Windows 10 version 2004 or later and pause in Lightweight m
 - **General → Licenses → Preview diagnostics** shows a local snapshot of display and settings state. Review it before copying. Nothing is sent automatically.
 - If `config.toml` is missing, empty or malformed at startup, GoliDeck offers a readable automatic backup when available. Only restore trusted settings: they may contain commands and URLs. Without a restore, missing files follow first-run setup. For unreadable files, GoliDeck attempts a `.bad` copy and pauses automatic saving until repaired or moved. Unsaved edits can be discarded on reload or used to overwrite after a backup.
 - Ordinary saves that change an existing configuration keep its previous TOML in `config.toml.previous` and the first pre-change copy per UTC day in one of three rotating `config.toml.daily.0`–`.2` slots (day number modulo three). A staged `.pending` copy is also checked after interruptions. Snapshots start with a management comment. Create an empty `config.toml.no-history` to stop rotation. Files that would change on reserialization (including comments, unknown keys and legacy formats) are separately preserved in `.bak`. Numbered `.bak` and `.bad` files are not automatically deleted.
-- If saving fails, check free space, permissions and conflicting history filenames. Before a manual restore, update or migration, close both processes and back up both source and destination. Copy a trusted `.bak` to `config.toml` to restore manually. For migration also copy `icons\`, `skins\`, `iconlib.toml`, any needed library icon cache, skins by the executable and external assets. These are **not** in TOML history. Review configuration, backups, logs and `--fs-check` output for private information before sharing.
+- If saving fails, check free space, permissions and conflicting history filenames. Before a manual restore, update or migration, close both processes and back up both source and destination. Copy a trusted `.bak` to `config.toml` to restore manually. For migration also copy `icons\`, `skins\`, `iconlib.toml`, `notes.toml`, any needed library icon cache, skins by the executable and external assets. These are **not** in TOML history. Review configuration, backups, logs and `--fs-check` output for private information before sharing.
 - Concurrent dock and Settings edits to separate sections (such as item order and icon size) are merged automatically. If edits to the same section conflict, Settings offers the same choice; the dock cancels the operation and displays a warning.
 - Importing RocketDock settings backs up an existing `config.toml` as `config.toml.bak` (or `.bak.1`, etc.) before replacing it. With automatic history enabled, **Restore previous settings** can immediately undo an import or confirmed conflict overwrite that changed a readable configuration.
 - Place RocketDock-compatible skins in `%APPDATA%\GoliDeck\skins\<skin-name>\` (or `skins\<skin-name>\` next to `GoliDeck.exe`)
@@ -218,7 +231,7 @@ Close the dock and Settings. Use only stable, private, trusted local directories
 .\scripts\transfer-profile.ps1 Restore D:\DeckBackup C:\RestoredDeck
 ```
 
-The script copies `config.toml`, optional `iconlib.toml`, managed copies in `shortcuts`, and supported images and INI files in `icons` and `skins`. Use `-ConfigOnly` for just `config.toml`. Back up external assets, referenced originals and any required cache separately. Check the preview for omissions. A SHA-256 manifest checks integrity, not authorship, TOML semantics or image validity. No registration is launched or rewritten. Reparse/offline entries are rejected; limits are 8 levels, 4,096 visited entries, 64 MiB per file and 256 MiB total. Verify the new directory before switching profiles. Keep the original separately for rollback. For a portable setup, add the trusted application and `portable` marker separately.
+The script copies `config.toml`, optional `iconlib.toml` and `notes.toml`, managed copies in `shortcuts`, and supported images and INI files in `icons` and `skins`. Use `-ConfigOnly` for just `config.toml`. Back up external assets, referenced originals and any required cache separately. Check the preview for omissions. A SHA-256 manifest checks integrity, not authorship, TOML semantics or image validity. No registration is launched or rewritten. Reparse/offline entries are rejected; limits are 8 levels, 4,096 visited entries, 64 MiB per file and 256 MiB total. Verify the new directory before switching profiles. Keep the original separately for rollback. For a portable setup, add the trusted application and `portable` marker separately.
 
 ### Show Desktop
 
@@ -338,4 +351,5 @@ GoliDeck is licensed under the [MIT License](LICENSE) (Copyright (c) 2026 enegol
 
 - **Third-party crates:** License notices for Rust crates linked into `GoliDeck.exe` are collected by `installer\third-party-licenses.ps1` and shipped as `THIRD-PARTY-LICENSES.txt`.
 - **Icon library:** Icons chosen in the built-in icon picker are downloaded on demand from the Iconify API (`api.iconify.design`) and remain subject to each icon set's license (Lucide: ISC, Material Symbols: Apache 2.0, Tabler Icons: MIT, Fluent UI System Icons: MIT, Simple Icons: CC0 1.0). Brand logos in Simple Icons are trademarks of their respective owners.
+- **Weather data:** The Weather widget uses data by [Open-Meteo.com](https://open-meteo.com/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - **Trademarks:** GoliDeck is an independent open-source project and is not affiliated with RocketDock or Punk Labs. All product names and trademarks belong to their respective owners.

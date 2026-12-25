@@ -233,7 +233,8 @@ fn get_inner(
                 windows::core::Error::from_thread()
             ));
         }
-        let decompress: u32 = WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE;
+        // Not deflate: WinHTTP fails to read what some servers send as that (Open-Meteo does).
+        let decompress: u32 = WINHTTP_DECOMPRESSION_FLAG_GZIP;
         let _ = WinHttpSetOption(
             Some(session.0),
             WINHTTP_OPTION_DECOMPRESSION,
@@ -423,6 +424,17 @@ unsafe fn query_string(req: *mut c_void, what: u32) -> Option<String> {
 #[cfg(all(test, feature = "live-os-tests"))]
 mod winhttp_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "asks Open-Meteo for the weather of one city"]
+    fn the_weather_service_answers() {
+        use golideck_core::{places, weather};
+        let url = weather::url(places::find("tokyo").unwrap());
+        let answer = get_on_host(&url, weather::HOST, true, "application/json", 256 << 10, 10_000).unwrap();
+        assert_eq!(answer.status, 200);
+        let report = weather::parse(&String::from_utf8_lossy(&answer.body)).unwrap();
+        assert!(report.hours.len() >= 6 && report.days.len() >= 5, "{report:?}");
+    }
 
     #[test]
     #[ignore = "uses WinHTTP request handles without sending a request"]

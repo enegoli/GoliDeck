@@ -3,6 +3,8 @@
 mod animation;
 mod decks;
 mod notice;
+mod panel;
+mod tiles;
 mod widgets;
 mod desktop;
 mod diagnostics;
@@ -59,6 +61,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 pub(crate) use self::animation::ease;
 pub(crate) use self::decks::{KeyUse, deck_keys, last_deck};
+pub(crate) use self::tiles::{common_tile, tile_theme, tile_widget, tiles_blurred};
 pub(crate) use self::transition::system_animations;
 pub use self::diagnostics::{fs_check, render_test, stack_test};
 pub(crate) use self::frame_layout::{FrameLayout, ScrollDir};
@@ -83,6 +86,8 @@ pub(crate) const TIMER_WEB_RETRY: usize = 8;
 pub(crate) const TIMER_DECK: usize = 9;
 /// Once: takes a notice away.
 pub(crate) const TIMER_NOTICE: usize = 10;
+/// The next moment at which a widget shows something else.
+pub(crate) const TIMER_TILES: usize = 11;
 pub(crate) const HOTKEY_TOGGLE: i32 = 1;
 pub(crate) const HOTKEY_DECK_PREVIOUS: i32 = 2;
 pub(crate) const HOTKEY_DECK_NEXT: i32 = 3;
@@ -96,6 +101,9 @@ pub(crate) const WM_APP_WEB_DONE: u32 = WM_APP + 5;
 pub(crate) const WM_APP_WINDOWS_CLOSE: u32 = WM_APP + 6;
 /// A widget is done; see `widgets`.
 pub(crate) const WM_APP_WIDGET_DONE: u32 = WM_APP + 8;
+// WM_APP + 9 is `live::WM_APP_LIVE`.
+/// The panel of a widget asks to be closed.
+pub(crate) const WM_APP_PANEL_CLOSE: u32 = WM_APP + 10;
 /// At most this many folder stacks are watched for changes.
 pub(crate) const MAX_FOLDER_WATCHES: usize = 48;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -344,6 +352,7 @@ pub fn run() {
 
     message_loop();
     with_dock(|d| {
+        d.close_panel();
         d.close_window_list();
         d.close_stack();
         d.save_last_deck();
@@ -537,9 +546,9 @@ pub(crate) fn run_action(hwnd: HWND, action: Option<Action>) {
             let deck = with_dock(|d| d.deck.clone()).unwrap_or_default();
             crate::ipc::open_settings(i, Some(&deck));
         }
-        Action::ManageDecks => {
+        Action::OpenPage(page) => {
             let deck = with_dock(|d| d.deck.clone()).unwrap_or_default();
-            crate::ipc::open_settings_page("decks", &deck);
+            crate::ipc::open_settings_page(page, &deck);
         }
         Action::DeckMenu((x, y)) => {
             if let Some(id) = menu::show_deck_menu(hwnd, x, y) {
@@ -696,12 +705,19 @@ impl Dock {
                     TIMER_WEB_RETRY => self.fetch_web_info(),
                     TIMER_DECK => self.on_deck_timer(),
                     TIMER_NOTICE => self.on_notice_timer(),
+                    TIMER_TILES => self.on_tiles_timer(),
                     TIMER_RELAYOUT => unsafe {
                         let _ = KillTimer(Some(self.hwnd), TIMER_RELAYOUT);
                         self.close_stack();
                         self.frame_interval = animation::display_frame_interval();
+                        let before = self.geom;
                         self.sync_theme();
                         self.relayout();
+                        // Only the colors have changed if the dock is where it was, for
+                        // example by the switch for the dark mode on the panel itself.
+                        if self.geom != before {
+                            self.close_panel();
+                        }
                         if let Some(marker) = &self.desktop_marker {
                             marker.sink();
                         }
@@ -747,9 +763,11 @@ impl Dock {
                     // Windows of this process never cause the event.
                     self.last_foreground = lp.0;
                     let fg = unsafe { GetForegroundWindow() };
-                    let ours = [self.stack_hwnd, self.hwnd, self.windows_hwnd];
-                    if !ours.contains(&fg) && !stack::is_field(fg) {
+                    let panel = self.panel.as_ref().map_or(HWND::default(), |p| p.hwnd());
+                    let ours = [self.stack_hwnd, self.hwnd, self.windows_hwnd, panel];
+                    if !ours.contains(&fg) && !stack::is_field(fg) && !panel::is_field(fg) {
                         self.close_stack();
+                        self.close_panel();
                         if self.window_list.as_ref().is_some_and(|p| !p.hover) {
                             self.close_window_list();
                         }
@@ -776,6 +794,15 @@ impl Dock {
             }
             WM_APP_WIDGET_DONE => {
                 self.on_widgets_done();
+                return Some(LRESULT(0));
+            }
+            WM_APP_PANEL_CLOSE => {
+                self.close_panel();
+                self.frame();
+                return Some(LRESULT(0));
+            }
+            crate::live::WM_APP_LIVE => {
+                self.on_live();
                 return Some(LRESULT(0));
             }
             WM_COPYDATA => {
@@ -818,6 +845,17 @@ impl Dock {
                     return Some(LRESULT(0));
                 }
                 let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+                if self.over_panel(x, y) {
+                    if msg == WM_MOUSEWHEEL {
+                        self.panel_wheel_at(x, y, delta);
+                    }
+                    return Some(LRESULT(0));
+                }
+                // The volume under the pointer comes before scrolling and changing decks.
+                if msg == WM_MOUSEWHEEL && self.turn_widget(self.to_axes(x, y).0, delta) {
+                    self.frame();
+                    return Some(LRESULT(0));
+                }
                 if msg == WM_MOUSEWHEEL && self.wheel_changes_deck() {
                     self.deck_wheel(delta);
                     return Some(LRESULT(0));
@@ -858,7 +896,12 @@ impl Dock {
                 }
                 return Some(LRESULT(0));
             }
+            WM_TIMECHANGE => {
+                self.on_region_change();
+                return Some(LRESULT(0));
+            }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                self.tiles.hub.look();
                 self.schedule_relayout();
                 return Some(LRESULT(0));
             }
@@ -876,6 +919,8 @@ impl Dock {
                 {
                     self.schedule_relayout();
                 }
+                // Also the format of the time, the first day of the week, and the dark mode.
+                self.on_region_change();
                 return None;
             }
             WM_WINDOWPOSCHANGING => {

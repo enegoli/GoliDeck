@@ -66,7 +66,7 @@ $null = New-Item -ItemType Directory -Path $root
 try {
     $image = "icons\group [x]\$([char]0x732B).PNG"
     $link = 'shortcuts\import-123456789abcdef0-0.lnk'
-    $files = @('config.toml', 'iconlib.toml', $image, 'icons\test.ico', 'icons\art.svg',
+    $files = @('config.toml', 'iconlib.toml', 'notes.toml', $image, 'icons\test.ico', 'icons\art.svg',
                $link, 'shortcuts\import-abcdef1234567890-63.url',
                'skins\Blue\background.ini', 'skins\Blue\tile.bmp')
     foreach ($file in $files) { Write-Fixture "$src\$file" }

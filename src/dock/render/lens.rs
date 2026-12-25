@@ -11,7 +11,7 @@ use crate::dock::glass::BlurRegion;
 use crate::dock::glass::refraction::{self, Capture, Pane};
 use crate::dock::{Dock, FrameLayout, SlotRef, shapes};
 
-pub(super) struct IconPose {
+pub(in crate::dock) struct IconPose {
     pub dst: RectF,
     pub px: f32,
     pub opacity: f32,
@@ -24,19 +24,19 @@ impl Dock {
         &self,
         cv: &mut Canvas,
         style: &IconStyle,
+        plate: shapes::Plate,
         pose: &IconPose,
         fade: Option<Ramp>,
         hover: f32,
     ) -> Option<BlurRegion> {
         let dst = pose.dst;
-        let size = dst.width();
-        let radius = (size * 0.08).round().clamp(2.0, 14.0) as usize;
+        let radius = (dst.height() * 0.08).round().clamp(2.0, 14.0) as usize;
         if style.wants_refraction() && !self.offscreen && self.live_glass.icons_active() {
             let g = self.geom;
             // The dock's highlight slider is hidden with no dock background.
             let light = hover * 0.92;
             let glint = (light > 0.0).then_some((g.edge.is_horizontal(), self.mouse_along, light));
-            let lens = shapes::plate_lens(style, dst.left, dst.top, size, true, glint);
+            let lens = shapes::plate_lens(style, plate, true, glint);
             let scene = self.live_glass.icon_scene(g.x, g.y);
             cv.blur_plate(&dst, radius, scene, |x, y| {
                 let mut sample = lens(x, y);
@@ -49,15 +49,17 @@ impl Dock {
         if pose.opacity <= 0.5 {
             return None;
         }
-        cv.blur_under(
-            &dst,
-            radius,
-            shapes::plate_filter(style, dst.left, dst.top, size),
-        );
-        plate_blur_region(style, dst.left, dst.top, size)
+        let filter = shapes::plate_filter(style, plate);
+        cv.blur_under(&dst, radius, |x, y| {
+            // What fades out at the end of a scrolling section bends nothing there either.
+            let mut sample = filter(x, y);
+            sample.coverage *= fade.map_or(1.0, |r| r.opacity(x, y));
+            sample
+        });
+        plate_blur_region(style, plate)
     }
 
-    pub(super) fn icon_pose(
+    pub(in crate::dock) fn icon_pose(
         &self,
         lay: &FrameLayout,
         si: usize,
@@ -77,7 +79,8 @@ impl Dock {
         let px = g.size * slot.scale * presence * show_scale * scale;
         let c = slot.center();
         let base = lay.base + lift;
-        let dst = self.local_rectf(c - px * 0.5, c + px * 0.5, base, base + px);
+        let half = px * self.slot_aspect(lay.order[si]) * 0.5;
+        let dst = self.local_rectf(c - half, c + half, base, base + px);
         let mut opacity = self.cfg.icons.opacity as f32 / 100.0;
         let peak = g.zoom_size / g.size.max(1.0) - 1.0;
         if self.cfg.icons.zoom_opaque && peak > 0.0 {
@@ -96,6 +99,18 @@ impl Dock {
             flash,
             pulse,
         }
+    }
+
+    /// The button of a widget at a place of the dock: the item, and which one.
+    pub(in crate::dock) fn tile_spot(&self, along: f32, cross: f32) -> Option<(usize, usize)> {
+        let si = self.layout.hit(along)?;
+        let SlotRef::Item(item) = self.layout.order[si] else { return None };
+        let tile = self.icons.get(item)?.as_ref()?.tile.as_ref().filter(|t| !t.scene.spots.is_empty())?;
+        let dst = self.icon_pose(&self.layout, si, Instant::now(), 1.0).dst;
+        let at = self.local_rectf(along, along, cross, cross);
+        let unit = tile.scene.h / dst.height().max(1.0);
+        let spot = tile.scene.hit((at.left - dst.left) * unit, (at.top - dst.top) * unit)?;
+        Some((item, spot))
     }
 
     pub(super) fn live_capture(
@@ -138,8 +153,8 @@ impl Dock {
         let mut icons = None;
         for (si, &slot) in lay.order.iter().enumerate() {
             let SlotRef::Item(i) = slot else { continue };
-            let background = self.icon_look(i);
-            if self.cfg.items[i].kind.is_divider() || !background.wants_refraction() {
+            let refracts = self.plate_of(i, &RectF::default()).0.wants_refraction();
+            if self.cfg.items[i].kind.is_divider() || !refracts {
                 continue;
             }
             // Fully revealed, so the transition scale is exactly one.

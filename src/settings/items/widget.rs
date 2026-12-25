@@ -7,6 +7,7 @@ use egui::{Color32, RichText, Sense, Vec2};
 use super::{Place, image};
 use crate::config::{IconStyle, Item, ItemKind, Widget, WidgetAction, WidgetCategory};
 use crate::i18n::tr;
+use golideck_core::places::PLACES;
 use crate::settings::ui::{self, combo, dialog_frame, glyph, hint, icon_button, row};
 use crate::settings::{Draft, SettingsApp};
 use crate::widget_os;
@@ -14,12 +15,12 @@ use crate::widget_os;
 /// What the list is narrowed down to.
 #[derive(Default)]
 pub struct WidgetSearch {
-    text: String,
-    category: Option<WidgetCategory>,
+    pub(in crate::settings) text: String,
+    pub(in crate::settings) category: Option<WidgetCategory>,
 }
 
 impl WidgetSearch {
-    fn shows(&self, action: WidgetAction) -> bool {
+    pub(in crate::settings) fn shows(&self, action: WidgetAction) -> bool {
         self.category.is_none_or(|c| c == action.category()) && action.matches(&self.text)
     }
 }
@@ -46,11 +47,14 @@ impl SettingsApp {
                 )
             });
         }
+        if action.has_place() && widget.place().is_none() {
+            return Some(tr("Choose a city.", "都市を選んでください。"));
+        }
         widget_os::unavailable(action)
     }
 
     /// Whether it works here, as one line.
-    fn availability(&self, ui: &mut egui::Ui, widget: &Widget) {
+    pub(in crate::settings) fn availability(&self, ui: &mut egui::Ui, widget: &Widget) {
         if let Some(problem) = self.widget_problem(widget) {
             ui.colored_label(ui.visuals().warn_fg_color, problem);
             return;
@@ -74,7 +78,7 @@ impl SettingsApp {
     }
 
     /// Only what the chosen action needs.
-    fn widget_parameters(&self, ui: &mut egui::Ui, widget: &mut Widget, salt: &str) {
+    pub(in crate::settings) fn widget_parameters(&self, ui: &mut egui::Ui, widget: &mut Widget, salt: &str) {
         let Some(action) = widget.action() else { return };
         if action == WidgetAction::DeckGo {
             row(ui, tr("Deck", "移動先のデッキ"), "", |ui| {
@@ -92,6 +96,41 @@ impl SettingsApp {
                         }
                     });
             });
+        }
+        if action.has_place() {
+            row(ui, tr("City", "都市"), "", |ui| {
+                egui::ComboBox::from_id_salt(("widget-place", salt))
+                    .width(ui::fit(ui, 220.0, 0.0))
+                    .selected_text(widget.place().map_or(tr("Choose...", "選択してください"), |p| p.label()))
+                    .show_ui(ui, |ui| {
+                        for place in &PLACES {
+                            let chosen = widget.place().is_some_and(|p| p.key == place.key);
+                            if ui.selectable_label(chosen, place.label()).clicked() {
+                                widget.place = place.key.into();
+                            }
+                        }
+                    });
+                if action == WidgetAction::Weather {
+                    hint(ui, tr(
+                        "The forecast comes from Open-Meteo.com. Only the position of the chosen city is sent there.",
+                        "予報は Open-Meteo.com から取得します。送信するのは選んだ都市の位置だけです。",
+                    ));
+                }
+            });
+        }
+        if action.has_minutes() {
+            row(ui, tr("Time", "時間"), "", |ui| {
+                ui.spacing_mut().slider_width = ui::fit(ui, 200.0, 80.0);
+                let mut minutes = widget.timer_minutes();
+                let unit = tr(" min", " 分");
+                if ui.add(egui::Slider::new(&mut minutes, Widget::MINUTES).logarithmic(true).suffix(unit)).changed() {
+                    widget.minutes = if minutes == Widget::DEFAULT_MINUTES { 0 } else { minutes };
+                }
+            });
+        }
+        if action.is_wide() {
+            let explain = tr("As large as an icon.", "アイコンと同じ大きさ");
+            ui::toggle_row(ui, tr("Small Tile", "小さいタイル"), explain, &mut widget.compact);
         }
         if action.has_step() {
             row(ui, tr("Step", "1 回の変化量"), "", |ui| {
@@ -239,7 +278,11 @@ impl SettingsApp {
         };
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            if let Some(t) = self.thumbs.item(&ctx, &draft.item, &self.cfg.icon_style, 48) {
+            if let Some((_, size)) = self.widget_previews.tile(&ctx, &self.cfg, &draft.item, 40.0) {
+                let width = (size.x + 8.0).min(ui.available_width() * 0.6);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
+                self.paint_tile(ui, &draft.item, rect, 13.0);
+            } else if let Some(t) = self.thumbs.item(&ctx, &draft.item, &self.cfg.icon_style, 48) {
                 image(ui, &t, 48.0);
             }
             ui.vertical(|ui| {
@@ -305,6 +348,12 @@ impl SettingsApp {
             }
             if !draft.item.widget.action().is_some_and(WidgetAction::has_step) {
                 draft.item.widget.step = 0;
+            }
+            if !draft.item.widget.action().is_some_and(WidgetAction::has_place) {
+                draft.item.widget.place.clear();
+            }
+            if !draft.item.widget.action().is_some_and(WidgetAction::has_minutes) {
+                draft.item.widget.minutes = 0;
             }
             match draft.edit {
                 Some(place) => self.store_place(place, &draft.item),
@@ -401,8 +450,9 @@ mod tests {
         let count = |s: &WidgetSearch| WidgetAction::ALL.into_iter().filter(|a| s.shows(*a)).count();
         let mut search = WidgetSearch::default();
         assert_eq!(count(&search), WidgetAction::ALL.len());
-        search.category = Some(WidgetCategory::Volume);
-        assert_eq!(count(&search), 3);
+        search.category = Some(WidgetCategory::Sound);
+        let sound = WidgetAction::ALL.into_iter().filter(|a| a.category() == WidgetCategory::Sound).count();
+        assert!(sound >= 3 && count(&search) == sound);
         search.text = "mute".into();
         assert!(count(&search) >= 1);
         search.category = None;

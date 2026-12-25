@@ -5,7 +5,11 @@
 - **デッキ**: アイテムを用途ごとのデッキに分け、1 本のドックで切り替えられます。右クリック →「デッキ」、ドックの上で Shift+ホイール、ショートカットキー（初期状態は未割り当て）、ウィジェットで切り替えます。設定の「デッキ」で作成・複製・名前の変更・並べ替え・削除ができ、削除は元に戻せます。
 - **共通のアイテム**: 右クリック →「表示するデッキ」で、アイテムを全デッキの先頭か末尾に置けます。登録は 1 つなので、編集はすべてのデッキに反映されます。別のデッキへの移動とコピーもできます。
 - **切り替えモーション**: デッキのアイテムだけが動く「中央のみ」と、背景ごと動く「ドック全体」から選べます。それぞれ「なし」を含む 7 種類（計 12 種類の動き）で、時間も変えられます。設定画面で動きを試せます。軽量モードと、Windows の「アニメーション効果」がオフのときは、すぐに切り替わります。
-- **ウィジェット**: 音量、マイクのミュート、メディアの操作、直前に使っていたウィンドウの最小化・最大化・固定・左右スナップ、デスクトップの表示、画面の切り取りなど 23 種類の操作を、アイコンとして追加できます。
+- **ウィジェット**: 時刻・天気・音量・再生中の曲・CPU の使用率などを、ドックの上に表示します。時計とカレンダー、PC の状態、バッテリー、Wi-Fi、Bluetooth、タイマー、やることリスト、メモ、クリップボードの履歴、直前に使っていたウィンドウの操作など、58 種類から選べます。
+- **操作パネル**: 音量・マイク・明るさ・再生中の曲などを、Windows の設定を開かずにドックの横のパネルで直接操作できます。音のパネルでは、アプリごとの音量と再生デバイスも変えられます。音量・マイク・明るさは、タイルの上でホイールを回すだけでも変わります。
+- **ウィジェットの見た目**: 初期状態はリキッドグラスです。ガラスの色（自動・ホワイト・ブラック・好きな色）、不透明度、角の丸み、文字とアイコンの色を全体でまとめて変えられ、ウィジェットごとに個別の見た目にもできます。自分でアイコンを選んだウィジェットは、そのアイコンで表示します。
+- **設定の「ウィジェット」タブ**: 見本・分類・検索から選んで追加できます。全体の見た目と、選択中のウィジェットの設定・見た目もここで変えられます。
+- 天気は、ウィジェットを置いている間だけ Open-Meteo から取得します。送るのは選んだ都市のおおよその座標だけです。
 - 更新前の設定は 1 つのデッキとして引き継ぎ、並び順も見た目も変わりません。デッキを増やすまで、ドックに新しい表示は加わりません。
 - v0.1.11 以前は、ウィジェットを含む設定を読めません。また、設定を保存するとデッキの情報が消え、すべてのデッキのアイテムが 1 列に並びます。前の版に戻すときは、更新前に「全般」→「保存済みの設定を退避」で退避した設定を使ってください。
 
@@ -13,7 +17,13 @@
 
 **Transitions** move either only the items of the deck or the entire dock, with seven choices each including None (twelve motions in total) and an adjustable duration. The settings window has a preview. Decks change at once in Lightweight Mode and when animation effects are off in Windows.
 
-**Widgets** are icons for 23 one-click actions: volume, microphone mute, media control, minimizing, maximizing, pinning and snapping the window you used last, showing the desktop, screen snipping and more.
+**Widgets** show the time, weather, volume, playing track, CPU load and more on the dock. There are 58, among them clocks and calendars, PC status, battery, Wi-Fi, Bluetooth, timers, a to-do list, a memo, clipboard history, and actions for the window you used last.
+
+**Panels** open beside the dock to change the volume, microphone, brightness or playback without opening Windows Settings. The sound panel also has the volume of each app and the playback device. Over a Volume, Microphone or Brightness tile, the mouse wheel changes the value directly.
+
+**Widget look**: tiles are liquid glass by default. The glass color (automatic, white, black or any other), opacity, corners and the color of text and signs can be set for all widgets together, or a widget can have a look of its own. A widget with an icon of your own shows that icon. The new Widgets tab in the settings has a gallery with previews, categories and search, and all of these options.
+
+The weather comes from Open-Meteo, only while that widget is on the dock, and only the rounded coordinates of the chosen city are sent.
 
 Existing settings become a single deck with the same order and look, and nothing new appears on the dock until you add a second deck. v0.1.11 and earlier cannot read settings that contain a widget. They also drop the deck information when they save, which puts the items of all decks in one row. Before updating, keep a copy with General → Back up saved settings if you may want to go back.
 

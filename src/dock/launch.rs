@@ -375,9 +375,13 @@ pub fn launch(item: &Item, extra_files: Vec<String>) {
     });
 }
 
+/// Where the weather comes from. The only website that a widget opens.
+pub(super) const WEATHER_SITE: &str = "https://open-meteo.com/";
+
 /// Opens a tool of Windows for a widget. Blocks: worker threads only.
 pub(super) fn open_tool(target: &str) -> Result<(), String> {
-    if !target.starts_with("ms-settings:") && !Path::new(target).is_file() {
+    let known = target.starts_with("ms-settings:") || target == WEATHER_SITE;
+    if !known && !Path::new(target).is_file() {
         return Err(tr("Not available on this version of Windows.", "この Windows では使用できません。").into());
     }
     let _com = shell_apartment();

@@ -408,3 +408,33 @@ ws2_32.dll!WSAGetLastError
 ws2_32.dll!WSAStartup
 ws2_32.dll!freeaddrinfo
 ws2_32.dll!getaddrinfo
+# Brightness of external monitors (DDC/CI), changed with the slider of a panel.
+dxva2.dll!DestroyPhysicalMonitors
+dxva2.dll!GetMonitorBrightness
+dxva2.dll!GetNumberOfPhysicalMonitorsFromHMONITOR
+dxva2.dll!GetPhysicalMonitorsFromHMONITOR
+dxva2.dll!SetMonitorBrightness
+# System monitor widgets: read-only counters of this PC (network, CPU, GPU, memory, disks, battery, uptime).
+iphlpapi.dll!FreeMibTable
+iphlpapi.dll!GetIfTable2
+kernel32.dll!GetDiskFreeSpaceExW
+kernel32.dll!GetSystemPowerStatus
+kernel32.dll!GetSystemTimes
+kernel32.dll!GetTickCount64
+kernel32.dll!GlobalMemoryStatusEx
+pdh.dll!PdhAddEnglishCounterW
+pdh.dll!PdhCloseQuery
+pdh.dll!PdhCollectQueryData
+pdh.dll!PdhGetFormattedCounterArrayW
+pdh.dll!PdhOpenQueryW
+# Clocks, the calendar and timers; a timer that has ended makes a sound.
+kernel32.dll!GetLocalTime
+kernel32.dll!GetSystemTime
+user32.dll!MessageBeep
+# "Keep the screen on": ends with the dock, changes no power plan.
+kernel32.dll!SetThreadExecutionState
+# Names of the audio devices in the sound panel.
+ole32.dll!PropVariantClear
+propsys.dll!PropVariantToBSTR
+# Text field of the memo and to-do panels.
+user32.dll!InvalidateRect

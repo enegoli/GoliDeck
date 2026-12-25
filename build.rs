@@ -13,6 +13,9 @@ fn main() {
         // with SetDefaultDllDirectories.
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:opengl32.dll");
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:uiautomationcore.dll");
+        // Only the widgets for the load of the PC and for the brightness use these.
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:pdh.dll");
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:dxva2.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
         // The test build has no OpenGL imports to delay.
         println!("cargo:rustc-link-arg-bins=/IGNORE:4199");

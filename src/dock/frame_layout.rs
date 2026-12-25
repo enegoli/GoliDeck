@@ -295,7 +295,17 @@ impl Dock {
         } else if self.is_separator(r) {
             (g.size * 0.5).round()
         } else {
-            g.size + g.spacing
+            g.size * self.slot_aspect(r) + g.spacing
+        }
+    }
+
+    /// Width of a slot's picture in icon sizes: widgets can be wider than icons.
+    pub(crate) fn slot_aspect(&self, r: SlotRef) -> f32 {
+        match r {
+            SlotRef::Item(i) => self.item_aspect(i),
+            SlotRef::Gap => self.drag.as_ref().map_or(1.0, |d| self.item_aspect(d.item)),
+            SlotRef::Ghost(k) => self.ghosts.get(k).map_or(1.0, |g| g.aspect),
+            SlotRef::Minimized => 1.0,
         }
     }
 
@@ -422,7 +432,14 @@ impl Dock {
         let anchor = (self.cfg.position.centering as f32 + 100.0) / 200.0;
         let window = (rest_start, rest_start + view_len);
         let axis = AxisMap::new(window, &params, Some(self.mouse_along), zoom, anchor);
-        let slots: Vec<Slot> = sec.rest.iter().map(|&(s, l)| axis.map_slot(s, l)).collect();
+        let mut slots: Vec<Slot> = sec.rest.iter().map(|&(s, l)| axis.map_slot(s, l)).collect();
+        // A wide widget grows only as far as its place does. An icon is as large as the
+        // magnification in its middle, which is more than that of both ends of a wide one.
+        for ((slot, &(_, len)), &r) in slots.iter_mut().zip(&sec.rest).zip(&order) {
+            if len > 0.0 && self.slot_aspect(r) > 1.0 {
+                slot.scale = slot.scale.min(slot.len / len).max(1.0);
+            }
+        }
         let (a0, a1) = axis.map_span(window.0, window.1);
 
         let mid_r0 = rest_start + sec.prefix_len + sec.btn_w;

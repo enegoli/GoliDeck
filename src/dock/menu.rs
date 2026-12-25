@@ -50,6 +50,7 @@ const CMD_FULLSCREEN_BASE: u32 = 62;
 const CMD_SETTINGS: u32 = 70;
 const CMD_QUIT: u32 = 71;
 const CMD_MANAGE_DECKS: u32 = 90;
+const CMD_MANAGE_WIDGETS: u32 = 91;
 /// Each followed by room for the decks.
 const CMD_DECK_BASE: u32 = 100;
 const CMD_MOVE_BASE: u32 = 200;
@@ -353,6 +354,7 @@ pub(crate) fn show_menu(hwnd: HWND, req: &MenuReq) -> u32 {
             add(sub, CMD_MANAGE_DECKS, tr("Manage Decks...", "デッキの管理..."), false, true);
             popup(menu, sub, tr("Decks", "デッキ"));
         }
+        add(menu, CMD_MANAGE_WIDGETS, tr("Widgets...", "ウィジェット..."), false, true);
         sep(menu);
         if let Ok(sub) = CreatePopupMenu() {
             for (k, e) in Edge::ALL.iter().enumerate() {
@@ -631,7 +633,8 @@ impl Dock {
                 }
                 None
             }
-            CMD_MANAGE_DECKS => Some(Action::ManageDecks),
+            CMD_MANAGE_DECKS => Some(Action::OpenPage("decks")),
+            CMD_MANAGE_WIDGETS => Some(Action::OpenPage("widgets")),
             CMD_ADD_FILE => Some(Action::PickFiles(spot())),
             CMD_ADD_FOLDER => Some(Action::PickFolder(spot())),
             CMD_ADD_STACK => Some(Action::PickStackFolder(spot())),

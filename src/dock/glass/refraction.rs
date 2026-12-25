@@ -689,7 +689,7 @@ mod tests {
                     };
                     let radius_px = (icon_px * 0.08).round().clamp(2.0, 14.0) as usize;
                     let glint = hover.map(|hx| (true, hx, 0.92));
-                    let lens = shapes::plate_lens(&style, dst.left, dst.top, icon_px, true, glint);
+                    let lens = shapes::plate_lens(&style, shapes::Plate::icon(&style, dst.left, dst.top, icon_px), true, glint);
                     cv.blur_plate(&dst, radius_px, Some(scene), lens);
                     let icon_bmp = shapes::compose_icon(Some(&glyph), &style, icon_px as u32, scale);
                     cv.draw_bitmap(&icon_bmp, &dst, 1.0, None);
@@ -872,9 +872,7 @@ mod tests {
                     let dst = rectf(x, 60.0, x + 52.0, 112.0);
                     let lens = shapes::plate_lens(
                         &style_c,
-                        dst.left,
-                        dst.top,
-                        52.0,
+                        shapes::Plate::icon(&style_c, dst.left, dst.top, 52.0),
                         true,
                         Some((true, 320.0, 0.92)),
                     );

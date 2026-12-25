@@ -35,7 +35,7 @@ use crate::config::{BlurMode, ThemeMode};
 
 const CLASS: PCWSTR = w!("GoliDeck.Backdrop");
 
-fn read_personalize_dword(name: PCWSTR) -> Option<u32> {
+pub(crate) fn read_personalize_dword(name: PCWSTR) -> Option<u32> {
     let mut value = 0u32;
     let mut size = 4u32;
     let ok = unsafe {

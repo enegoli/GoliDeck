@@ -14,6 +14,7 @@ use egui::{TextureHandle, Vec2};
 
 pub use self::draft::WebFetcher;
 pub use self::style_editor::style_editor;
+pub(super) use self::style_editor::{shade_field, widget_look_editor};
 pub(super) use self::target::TargetEdit;
 pub(super) use self::widget::WidgetSearch;
 use crate::config::{Item, ItemKind, SharedPlace};
@@ -239,6 +240,7 @@ impl SettingsApp {
             None => {
                 self.selected = Some(self.cfg.insert_into_deck(&self.deck, pos, items));
                 self.selected_child = None;
+                self.show_selected = true;
             }
             Some(g) => {
                 let Some(group) = self.cfg.items.get_mut(g).filter(|it| it.kind == ItemKind::Group) else {

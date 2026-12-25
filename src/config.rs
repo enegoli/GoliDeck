@@ -118,6 +118,7 @@ fn merge(base: &Config, edit: &Config, disk: Config) -> Result<Config, SaveError
         behavior: section(&base.behavior, &edit.behavior, disk.behavior)?,
         running: section(&base.running, &edit.running, disk.running)?,
         decks: section(&base.decks, &edit.decks, disk.decks)?,
+        widgets: section(&base.widgets, &edit.widgets, disk.widgets)?,
         settings: section(&base.settings, &edit.settings, disk.settings)?,
         icon_style: section(&base.icon_style, &edit.icon_style, disk.icon_style)?,
         items: section(&base.items, &edit.items, disk.items)?,

@@ -18,6 +18,7 @@ mod script;
 mod shortcut_jobs;
 mod thumbs;
 mod ui;
+mod widget_preview;
 
 use std::collections::HashMap;
 use std::thread::JoinHandle;
@@ -37,6 +38,8 @@ use ui::{glyph, has_icons};
 pub(crate) enum Page {
     /// What is in the dock.
     Items,
+    /// The widgets of a deck, how they look, and all there are.
+    Widgets,
     /// The decks, how they change places, and what changes them.
     Decks,
     /// Each icon: size, look, labels, and how it reacts (zoom, glow, click, motion).
@@ -50,8 +53,9 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 6] = [
+    const ALL: [Page; 7] = [
         Page::Items,
+        Page::Widgets,
         Page::Decks,
         Page::Icons,
         Page::Running,
@@ -61,6 +65,7 @@ impl Page {
     pub fn label(self) -> &'static str {
         match self {
             Page::Items => crate::i18n::tr("Items", "アイテム"),
+            Page::Widgets => crate::i18n::tr("Widgets", "ウィジェット"),
             Page::Decks => crate::i18n::tr("Decks", "デッキ"),
             Page::Icons => crate::i18n::tr("Icons", "アイコン"),
             Page::Running => crate::i18n::tr("Running", "起動中"),
@@ -73,6 +78,7 @@ impl Page {
     pub fn from_arg(s: &str) -> Option<Page> {
         match s.to_ascii_lowercase().as_str() {
             "items" => Some(Page::Items),
+            "widgets" | "widget" => Some(Page::Widgets),
             "decks" | "deck" | "motion" | "motions" => Some(Page::Decks),
             "icons" | "icon" | "zoom" | "labels" | "animations" | "animation" | "effects" => {
                 Some(Page::Icons)
@@ -87,6 +93,7 @@ impl Page {
     fn glyph(self) -> char {
         match self {
             Page::Items => glyph::APPS,
+            Page::Widgets => glyph::TILES,
             Page::Decks => glyph::LAYERS,
             Page::Icons => glyph::PHOTO,
             Page::Running => glyph::APPS,
@@ -178,6 +185,12 @@ pub(crate) struct SettingsApp {
     /// The deck that the user is asked about before it is removed.
     doomed: String,
     motion_preview: motion_preview::MotionPreview,
+    widget_previews: widget_preview::Previews,
+    /// The part of the "Widgets" tab that is open, and what its gallery is narrowed down to.
+    widget_view: pages::WidgetView,
+    widget_search: items::WidgetSearch,
+    /// The selected item came to the strip a moment ago: it is brought into view.
+    show_selected: bool,
     /// The hotkeys of the decks that Windows refused, and when the dock was asked.
     refused_keys: Option<(Instant, Vec<i32>)>,
     /// Width of the content column this frame, and whether its cards go in two columns.
@@ -280,6 +293,10 @@ impl SettingsApp {
             deck_history: Default::default(),
             doomed: String::new(),
             motion_preview: Default::default(),
+            widget_previews: widget_preview::Previews::new(),
+            widget_view: Default::default(),
+            widget_search: Default::default(),
+            show_selected: false,
             refused_keys: None,
             col_w: ONE_COLUMN_MAX,
             wide: false,
@@ -682,6 +699,9 @@ impl SettingsApp {
         });
         if let Some((p, label)) = go {
             self.page = p;
+            if p == Page::Widgets {
+                self.widget_view = pages::WidgetView::of_row(label);
+            }
             self.search.clear();
             ui::set_highlight(ui.ctx(), label);
         }
@@ -776,6 +796,14 @@ impl SettingsApp {
             Confirm::RemoveDeck => (
                 crate::i18n::tr("Delete Deck", "デッキを削除"),
                 self.removal_notice(),
+            ),
+            Confirm::ResetPage(Page::Widgets) => (
+                crate::i18n::tr("Reset to Defaults", "初期値に戻す"),
+                crate::i18n::tr(
+                    "Reset the tile style and the panel opacity to their defaults. The widgets and their own settings stay as they are. Continue?",
+                    "タイルの見た目と操作パネルの濃さを初期値に戻します。ウィジェットとそれぞれの設定はそのまま残ります。よろしいですか？",
+                )
+                .to_string(),
             ),
             Confirm::ResetPage(Page::Decks) => (
                 crate::i18n::tr("Reset to Defaults", "初期値に戻す"),
@@ -1050,7 +1078,8 @@ impl eframe::App for SettingsApp {
                     bottom: 16,
                 };
                 // Each tab keeps its own scroll position (one opened for the first time starts at the top).
-                let salt = if searching { None } else { Some(self.page) };
+                let view = (self.page == Page::Widgets).then_some(self.widget_view);
+                let salt = if searching { None } else { Some((self.page, view)) };
                 egui::ScrollArea::vertical()
                     .id_salt(("page-scroll", salt))
                     .auto_shrink([false, false])
@@ -1063,6 +1092,7 @@ impl eframe::App for SettingsApp {
                                 }
                                 match self.page {
                                     Page::Items => self.item_editor_area(ui),
+                                    Page::Widgets => self.widgets_page(ui),
                                     Page::Decks => self.decks_page(ui),
                                     Page::Icons => self.icons_page(ui),
                                     Page::Running => self.running_page(ui),
@@ -1200,8 +1230,10 @@ impl Start {
         if let Some(item) = self.item {
             lines.push(format!("item {item}"));
         }
-        if self.page == Some(Page::Decks) {
-            lines.push("page decks".into());
+        match self.page {
+            Some(Page::Decks) => lines.push("page decks".into()),
+            Some(Page::Widgets) => lines.push("page widgets".into()),
+            _ => {}
         }
         if lines.is_empty() {
             return None;
@@ -1331,6 +1363,7 @@ mod tests {
         for start in [
             Start { new: Some((ItemKind::Widget, 3)), deck: Some("d1f".into()), ..Default::default() },
             Start { page: Some(Page::Decks), deck: Some("a b".into()), ..Default::default() },
+            Start { page: Some(Page::Widgets), deck: Some("a b".into()), ..Default::default() },
             Start { item: Some(4), deck: Some(MAIN_DECK.into()), ..Default::default() },
         ] {
             assert_eq!(Start::from_request(&start.request().unwrap()), start);

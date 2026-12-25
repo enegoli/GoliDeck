@@ -39,7 +39,8 @@ pub enum Track {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     TaskManager,
-    VolumeMixer,
+    /// Pages of the Windows settings, for what the panels do not offer.
+    SoundSettings,
     DisplaySettings,
 }
 
@@ -242,6 +243,11 @@ fn media_outcome(answer: WinResult<Answer>) -> Outcome {
     .into())
 }
 
+/// Why a request to a player came to nothing.
+pub fn refused() -> String {
+    media_outcome(Ok(Answer::Refused)).err().unwrap_or_default()
+}
+
 pub fn control_media(track: Track) -> Outcome {
     let _com = ComGuard::new(COINIT_MULTITHREADED);
     media_outcome(ask_player(track))
@@ -251,14 +257,9 @@ pub fn control_media(track: Track) -> Outcome {
 pub fn tool_target(tool: Tool) -> String {
     match tool {
         Tool::TaskManager => expand_env(r"%SystemRoot%\System32\taskmgr.exe"),
-        Tool::VolumeMixer => expand_env(r"%SystemRoot%\System32\sndvol.exe"),
+        Tool::SoundSettings => "ms-settings:sound".into(),
         Tool::DisplaySettings => "ms-settings:display".into(),
     }
-}
-
-fn is_missing(tool: Tool) -> bool {
-    let target = tool_target(tool);
-    !target.starts_with("ms-settings:") && !std::path::Path::new(&target).is_file()
 }
 
 /// The screen snipping of Windows, which answers Win+Shift+S.
@@ -273,8 +274,10 @@ fn has_snipping() -> bool {
 pub fn unavailable(action: WidgetAction) -> Option<&'static str> {
     let missing = match action {
         WidgetAction::Snip => !has_snipping(),
-        WidgetAction::TaskManager => is_missing(Tool::TaskManager),
-        WidgetAction::VolumeMixer => is_missing(Tool::VolumeMixer),
+        WidgetAction::TaskManager => !std::path::Path::new(&tool_target(Tool::TaskManager)).is_file(),
+        WidgetAction::Battery if crate::live::system::battery().is_none() => {
+            return Some(tr("This PC has no battery.", "この PC にはバッテリーがありません。"));
+        }
         _ => false,
     };
     missing.then(|| tr("Not available on this version of Windows.", "この Windows では使用できません。"))
@@ -385,11 +388,13 @@ mod tests {
 
     #[test]
     fn tools_are_those_of_windows() {
-        for tool in [Tool::TaskManager, Tool::VolumeMixer] {
-            let target = tool_target(tool).to_lowercase();
-            assert!(target.contains(r"\system32\") && !target.contains('%'), "{target}");
+        let target = tool_target(Tool::TaskManager).to_lowercase();
+        assert!(target.contains(r"\system32\") && !target.contains('%'), "{target}");
+        for tool in [Tool::SoundSettings, Tool::DisplaySettings] {
+            let page = tool_target(tool);
+            let page = page.strip_prefix("ms-settings:").unwrap();
+            assert!(page.chars().all(|c| c.is_ascii_lowercase()), "{page}");
         }
-        assert_eq!(tool_target(Tool::DisplaySettings), "ms-settings:display");
     }
 }
 

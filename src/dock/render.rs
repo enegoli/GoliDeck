@@ -33,11 +33,10 @@ fn separator_width(image_width: f32, dpi_scale: f32, slot: &Slot) -> f32 {
     (image_width * dpi_scale).min(rest_width).max(1.0)
 }
 
-/// The area of an icon's plate (composed into the square at `left`, `top` of `size`
-/// pixels) for the desktop blur, kept a little inside the plate's antialiased edge.
-fn plate_blur_region(style: &IconStyle, left: f32, top: f32, size: f32) -> Option<BlurRegion> {
-    let (fx, fy, fh) = shapes::plate_frame(style);
-    let (cx, cy, h) = (left + fx * size, top + fy * size, fh * size);
+/// The area of the plate of an icon or a widget for the desktop blur, kept a little inside
+/// the plate's antialiased edge.
+fn plate_blur_region(style: &IconStyle, plate: shapes::Plate) -> Option<BlurRegion> {
+    let (h, wide) = (plate.h, plate.stretch > 0.0);
     let (half, shape) = match style.shape {
         IconShape::None => return None,
         IconShape::Square => (h, BlurShape::Rounded(h * 0.04)),
@@ -46,17 +45,21 @@ fn plate_blur_region(style: &IconStyle, left: f32, top: f32, size: f32) -> Optio
             BlurShape::Rounded(h * 2.0 * (style.corner as f32 / 100.0).min(0.5)),
         ),
         IconShape::Squircle => (h, BlurShape::Rounded(h * 0.44)),
+        // The ends of a wide one are half circles.
+        IconShape::Circle if wide => (h, BlurShape::Rounded(h - 0.75)),
         IconShape::Circle => (h, BlurShape::Ellipse),
         // The circle inside the hexagon (it touches all six sides).
+        IconShape::Hexagon if wide => (h * 0.866, BlurShape::Rounded(h * 0.8)),
         IconShape::Hexagon => (h * 0.866, BlurShape::Ellipse),
+        IconShape::Diamond if wide => (h * 0.6, BlurShape::Rounded(h * 0.3)),
         IconShape::Diamond => (h, BlurShape::Diamond(h * 0.1)),
     };
     let half = half - 0.75;
     (half > 1.0).then_some(BlurRegion {
-        left: cx - half,
-        top: cy - half,
-        right: cx + half,
-        bottom: cy + half,
+        left: plate.cx - half - plate.stretch,
+        top: plate.cy - half,
+        right: plate.cx + half + plate.stretch,
+        bottom: plate.cy + half,
         shape,
     })
 }
@@ -312,7 +315,7 @@ impl Dock {
         // Trim at the resting slot width, so zooming never invalidates the cached mask.
         let g = self.geom;
         let max_w = if self.cfg.style.label_mode == LabelMode::Always && g.edge.is_horizontal() {
-            (g.size + g.spacing - 4.0 * g.scale).max(1.0)
+            (g.size * self.item_aspect(idx) + g.spacing - 4.0 * g.scale).max(1.0)
         } else {
             g.label_max_w
         };
@@ -555,6 +558,7 @@ impl Dock {
         let label = slot.filter(|&si| {
             self.cfg.style.label_mode == LabelMode::Hover
                 && self.notice.is_none()
+                && self.panel.is_none()
                 && self.drag.is_none()
                 && self.reveal > 0.99
                 && self.ext_drag.as_ref().is_none_or(|e| matches!(e.at, DropAt::Onto(_)))
@@ -616,9 +620,10 @@ impl Dock {
             a0 = a0.min(lo);
             a1 = a1.max(hi);
         }
-        if self.drag.is_some() {
-            a0 = a0.min(self.mouse_along - g.zoom_size);
-            a1 = a1.max(self.mouse_along + g.zoom_size);
+        if let Some(drag) = &self.drag {
+            let reach = g.zoom_size * self.item_aspect(drag.item);
+            a0 = a0.min(self.mouse_along - reach);
+            a1 = a1.max(self.mouse_along + reach);
         }
         let now = self.band_rect(a0, a1);
         let before = self.last_dirty.replace(now).unwrap_or(now);
@@ -806,9 +811,9 @@ impl Dock {
                 let amount = if hover.slot == Some(si) { hover.amount } else { 0.0 };
                 if let Pic::Item(i) = pic {
                     self.draw_behind_icon(cv, lay, si, i, &pose, amount);
-                    let style = self.icon_look(i);
+                    let (style, plate) = self.plate_of(i, &dst);
                     if !fx.lightweight && style.wants_blur() && opacity > 0.0 {
-                        let region = self.draw_plate_lens(cv, style, &pose, fade, amount);
+                        let region = self.draw_plate_lens(cv, style, plate, &pose, fade, amount);
                         // The native blur window has no scroll clip. A partial
                         // plate must not blur a fixed neighbor or scroll button.
                         blur.extend(region.filter(|r| {
@@ -846,11 +851,14 @@ impl Dock {
         blur
     }
 
-    /// The look of an item's icon: its own one or that of the dock.
-    pub(super) fn icon_look(&self, item: usize) -> &IconStyle {
-        self.cfg.items[item]
-            .custom_background()
-            .unwrap_or(&self.cfg.icon_style)
+    /// The background of the item that is drawn into `dst`, and where it lies: that of a
+    /// widget, an icon's own one or that of all icons.
+    pub(super) fn plate_of(&self, item: usize, dst: &RectF) -> (&IconStyle, shapes::Plate) {
+        if let Some(tile) = self.icons.get(item).and_then(|r| r.as_ref()?.tile.as_ref()) {
+            return (&tile.style, shapes::Plate::tile(dst));
+        }
+        let style = self.cfg.items[item].custom_background().unwrap_or(&self.cfg.icon_style);
+        (style, shapes::Plate::icon(style, dst.left, dst.top, dst.width()))
     }
 
     /// Highlights and glows under an icon.
@@ -890,11 +898,13 @@ impl Dock {
             };
             cv.fill_round_rect(&area, 8.0 * g.scale, rgb, highlight * k);
         }
+        let wide = self.item_aspect(item);
         if let Some((_, glow)) = &self.glow_bmp {
             let mut burst = |size: f32, opacity: f32| {
                 let (x, y) = ((dst.left + dst.right) * 0.5, (dst.top + dst.bottom) * 0.5);
-                let half = size * 0.5;
-                cv.draw_bitmap(glow, &rectf(x - half, y - half, x + half, y + half), opacity, None);
+                // It reaches equally far out of a wide widget on all sides.
+                let (h, w) = (size * 0.5, size * 0.5 + px * (wide - 1.0) * 0.5);
+                cv.draw_bitmap(glow, &rectf(x - w, y - h, x + w, y + h), opacity, None);
             };
             if fx.glow_on() && hover_amount > 0.0 {
                 burst(px * 1.8, fx.glow_strength as f32 / 100.0 * hover_amount);
@@ -906,7 +916,8 @@ impl Dock {
         if let Some(t) = pose.pulse {
             let px = px * (1.0 + t * 0.9 * fx.launch_strength as f32 / 100.0);
             let c = lay.slots[si].center();
-            let area = self.local_rectf(c - px * 0.5, c + px * 0.5, lay.base, lay.base + px);
+            let half = px * wide * 0.5;
+            let area = self.local_rectf(c - half, c + half, lay.base, lay.base + px);
             self.draw_pic(cv, &Pic::Item(item), &area, px, (1.0 - t) * 0.6, None);
         }
     }
@@ -922,7 +933,8 @@ impl Dock {
             let line = self.local_rectf(c - 1.0, c + 1.0, lay.base, lay.base + px);
             cv.fill_rect(&line, [255, 255, 255], opacity * 0.6);
         } else {
-            let dst = self.local_rectf(c - px * 0.5, c + px * 0.5, lay.base, lay.base + px);
+            let half = px * self.item_aspect(drag.item) * 0.5;
+            let dst = self.local_rectf(c - half, c + half, lay.base, lay.base + px);
             self.draw_pic(cv, &Pic::Item(drag.item), &dst, px, opacity, None);
         }
     }

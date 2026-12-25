@@ -225,7 +225,7 @@ impl Painter {
 }
 
 /// The text grown by one pixel, with a soft edge around it.
-fn halo(text: &Mask) -> Mask {
+pub(crate) fn halo(text: &Mask) -> Mask {
     const GROW: i32 = 3;
     let (w, h) = (text.w + 2 * GROW, text.h + 2 * GROW);
     let at = |data: &[u8], w: i32, h: i32, x: i32, y: i32| {
