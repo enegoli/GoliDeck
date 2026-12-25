@@ -29,7 +29,7 @@ RocketDock の操作感を踏襲した、Windows 10 / 11 (x64) 向けの軽量�
 > - そのまま起動するには **「詳細情報」→「実行」** をクリックしてください。
 > - リリースに添付された `SHA256SUMS.txt` と比較することで、ダウンロードしたファイルの改ざんがないか検証できます。
 >   ```powershell
->   Get-FileHash .\GoliDeck-Setup-0.1.10.exe -Algorithm SHA256
+>   Get-FileHash .\GoliDeck-Setup-0.1.11.exe -Algorithm SHA256
 >   ```
 > - 配布バイナリの実行を避けたい場合は、ソースコードからご自身でビルドすることもできます（「[ビルドとテスト](#ビルドとテスト)」参照）。また、`scripts\security-harness.ps1` でビルド済みバイナリの Win32 PE インポートテーブルが `security\allowed-imports.txt` の許可リストと一致することを検証できます。
 
