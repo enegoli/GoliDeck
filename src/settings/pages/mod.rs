@@ -3,6 +3,7 @@
 //! Each tab lays its cards out in two columns (side by side in a wide window, one after
 //! the other otherwise), and what belongs together stays in one column.
 
+mod decks;
 mod dock;
 mod general;
 mod icons;
@@ -99,9 +100,10 @@ impl SettingsApp {
         count: usize,
     ) -> Vec<Option<TextureHandle>> {
         let items: Vec<Item> = self
-            .cfg
+            .view()
             .items
             .iter()
+            .map(|&i| &self.cfg.items[i])
             .filter(|it| !it.kind.is_divider())
             .take(count)
             .cloned()
@@ -133,10 +135,13 @@ impl SettingsApp {
     /// Puts the settings of a tab back to their defaults (each tab exactly the settings it
     /// shows; the items, and the scroll boundaries among them, stay).
     pub(super) fn reset_page(&mut self, page: Page) {
+        if page == Page::Decks {
+            self.reset_decks_page();
+        }
         let d = Config::default();
         let c = &mut self.cfg;
         match page {
-            Page::Items | Page::General => {}
+            Page::Items | Page::Decks | Page::General => {}
             Page::Running => {
                 c.running = d.running;
             }

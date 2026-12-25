@@ -34,6 +34,45 @@ pub fn settings_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("GoliDeck.SettingsWindow")) }
 }
 
+/// Registered message: show the deck whose id has the hash in `WPARAM`.
+pub fn deck_message() -> u32 {
+    unsafe { RegisterWindowMessageW(w!("GoliDeck.ShowDeck")) }
+}
+
+/// A number for a deck id that fits into a message (FNV-1a). An unknown one does nothing.
+pub fn deck_hash(id: &str) -> usize {
+    let hash = |h: u64, b: u8| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+    id.bytes().fold(0xcbf2_9ce4_8422_2325, hash) as usize
+}
+
+/// Registered message: whether the hotkey with the id in `WPARAM` works.
+pub fn hotkey_message() -> u32 {
+    unsafe { RegisterWindowMessageW(w!("GoliDeck.HotkeyState")) }
+}
+
+pub const HOTKEY_WORKS: isize = 1;
+pub const HOTKEY_REFUSED: isize = 2;
+
+/// Whether Windows gave the running dock a hotkey. None if nobody can tell.
+pub fn hotkey_works(id: i32) -> Option<bool> {
+    let mut result = 0usize;
+    let answered = unsafe {
+        let dock = FindWindowW(DOCK_CLASS, PCWSTR::null()).ok()?;
+        let wait = SMTO_ABORTIFHUNG;
+        SendMessageTimeoutW(dock, hotkey_message(), WPARAM(id as usize), LPARAM(0), wait, 100, Some(&mut result))
+    };
+    match result as isize {
+        HOTKEY_WORKS if answered.0 != 0 => Some(true),
+        HOTKEY_REFUSED if answered.0 != 0 => Some(false),
+        _ => None,
+    }
+}
+
+/// Asks a running dock to show a deck.
+pub fn show_deck(id: &str) -> bool {
+    post_to_dock(deck_message(), deck_hash(id))
+}
+
 fn post_to_dock(msg: u32, wp: usize) -> bool {
     unsafe {
         match FindWindowW(DOCK_CLASS, PCWSTR::null()) {
@@ -199,24 +238,36 @@ fn start_self(what: &str, args: &[&str]) {
     }
 }
 
-/// Opens the settings window, at an item if given.
-pub fn open_settings(item: Option<usize>) {
-    match item {
-        Some(i) => start_self("settings", &["--settings", "--item", &i.to_string()]),
-        None => start_self("settings", &["--settings"]),
+/// Opens the settings window, at an item and with the items of a deck if given.
+pub fn open_settings(item: Option<usize>, deck: Option<&str>) {
+    let item = item.map(|i| i.to_string());
+    let mut args = vec!["--settings"];
+    if let Some(item) = &item {
+        args.extend(["--item", item]);
     }
+    if let Some(deck) = deck {
+        args.extend(["--deck", deck]);
+    }
+    start_self("settings", &args);
 }
 
-/// Starts the settings window with a new item of the given kind (inserted at `pos` when saved).
-pub fn open_settings_new(kind: crate::config::ItemKind, pos: usize) {
+pub fn open_settings_page(page: &str, deck: &str) {
+    start_self("settings", &["--settings", "--page", page, "--deck", deck]);
+}
+
+/// Starts the settings window with a new item of the given kind (put at place `pos` of the
+/// deck when saved).
+pub fn open_settings_new(kind: crate::config::ItemKind, pos: usize, deck: &str) {
     let name = match kind {
         crate::config::ItemKind::Web => "web",
         crate::config::ItemKind::Command => "command",
         crate::config::ItemKind::Keys => "keys",
         crate::config::ItemKind::Group => "group",
+        crate::config::ItemKind::Widget => "widget",
         _ => "shortcut",
     };
-    start_self("settings", &["--settings", "--new", name, "--at", &pos.to_string()]);
+    let args = ["--settings", "--new", name, "--at", &pos.to_string(), "--deck", deck];
+    start_self("settings", &args);
 }
 
 /// Starts the dock as a separate process.

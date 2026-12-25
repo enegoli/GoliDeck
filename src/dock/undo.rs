@@ -42,6 +42,11 @@ impl ItemHistory {
         }
     }
 
+    /// Forgets all steps: they no longer fit the decks.
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
     /// Called only when installing a configuration. A skipped step would leave
     /// all earlier ranges relative to the wrong list, so it is a history barrier.
     pub(super) fn observe(&mut self, before: &[Item], after: &[Item], change: ItemChange) -> bool {
@@ -91,6 +96,9 @@ fn clone_bytes(items: &[Item]) -> usize {
             + item.icon2.len()
             + item.browser.len()
             + item.folder.extensions.len()
+            + item.deck.len()
+            + item.widget.action.len()
+            + item.widget.deck.len()
             + clone_bytes(&item.children);
         if let Some(style) = &item.style {
             bytes += style.bg_color.len()
@@ -130,6 +138,11 @@ impl ItemEdit {
             previous: previous.to_vec(),
             bytes,
         })
+    }
+
+    /// The first index that the step changes.
+    pub(super) fn start(&self) -> usize {
+        self.range.start
     }
 
     pub(super) fn apply(&self, items: &mut Vec<Item>) {

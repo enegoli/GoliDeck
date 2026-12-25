@@ -32,6 +32,8 @@ mod util;
 mod vector;
 mod watch;
 mod web;
+mod widget_icons;
+mod widget_os;
 
 fn main() {
     use_system_dlls_only();
@@ -98,9 +100,14 @@ fn main() {
     // say) must not be searched for programs launched by name.
     let _ = std::env::set_current_dir(paths::data_dir());
     if arg("--settings").is_some() {
-        let new = option("--new")
-            .map(|kind| (settings::kind_from_arg(kind), number("--at").unwrap_or(usize::MAX)));
-        settings::run(number("--item"), new, option("--page"), option("--ui-script"));
+        let start = settings::Start {
+            item: number("--item"),
+            new: option("--new")
+                .map(|kind| (settings::kind_from_arg(kind), number("--at").unwrap_or(usize::MAX))),
+            page: option("--page").and_then(settings::Page::from_arg),
+            deck: option("--deck").map(str::to_string),
+        };
+        settings::run(start, option("--ui-script"));
         return;
     }
     dock::run();

@@ -109,7 +109,7 @@ fn merge(base: &Config, edit: &Config, disk: Config) -> Result<Config, SaveError
             Err(SaveError::Conflict)
         }
     }
-    Ok(Config {
+    let merged = Config {
         position: section(&base.position, &edit.position, disk.position)?,
         icons: section(&base.icons, &edit.icons, disk.icons)?,
         style: section(&base.style, &edit.style, disk.style)?,
@@ -117,10 +117,18 @@ fn merge(base: &Config, edit: &Config, disk: Config) -> Result<Config, SaveError
         effects: section(&base.effects, &edit.effects, disk.effects)?,
         behavior: section(&base.behavior, &edit.behavior, disk.behavior)?,
         running: section(&base.running, &edit.running, disk.running)?,
+        decks: section(&base.decks, &edit.decks, disk.decks)?,
         settings: section(&base.settings, &edit.settings, disk.settings)?,
         icon_style: section(&base.icon_style, &edit.icon_style, disk.icon_style)?,
         items: section(&base.items, &edit.items, disk.items)?,
-    })
+    };
+    // One side put an item into a deck that the other one removed at the same time.
+    let homeless =
+        |it: &Item| it.shared == SharedPlace::No && merged.deck_index(it.deck_id()).is_none();
+    if merged.items.iter().any(homeless) {
+        return Err(SaveError::Conflict);
+    }
+    Ok(merged)
 }
 
 impl ConfigFile {
@@ -133,6 +141,11 @@ impl ConfigFile {
 
     pub fn blocked(&self) -> bool {
         matches!(self.origin, Origin::Unreadable)
+    }
+
+    /// A file next to the configuration.
+    pub fn sibling(&self, name: &str) -> PathBuf {
+        self.path.with_file_name(name)
     }
 
     fn read(&mut self) -> io::Result<Option<String>> {
@@ -630,7 +643,7 @@ pub(crate) mod tests {
     #[test]
     fn disjoint_edits_commute_and_repeated_saves_are_idempotent() {
         // Partition every combination of the sections between two windows.
-        let edits: [fn(&mut Config); 10] = [
+        let edits: [fn(&mut Config); 11] = [
             |c| c.position.edge_offset += 1,
             |c| c.icons.size += 1,
             |c| c.style.font_size += 1.0,
@@ -641,6 +654,7 @@ pub(crate) mod tests {
             |c| c.settings.glass = !c.settings.glass,
             |c| c.icon_style.shadow = !c.icon_style.shadow,
             |c| c.items.swap(0, 1),
+            |c| c.decks.show_name = !c.decks.show_name,
         ];
         let base = Config::default();
         let mut expected = base.clone();
@@ -658,6 +672,35 @@ pub(crate) mod tests {
             assert_eq!(merge(&base, &b, a.clone()).unwrap(), expected);
             assert_eq!(merge(&base, &a, combined).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn decks_of_two_windows_stay_complete() {
+        let mut base = Config::default();
+        let dev = base.add_deck("Dev", None);
+        let base = base.sanitized();
+        // Editing the items of one deck and the name of another one at the same time.
+        let mut dock = base.clone();
+        dock.insert_into_deck(&dev, 0, vec![Item::shortcut("x", "x.exe")]);
+        let mut settings = base.clone();
+        settings.rename_deck(MAIN_DECK, "Home");
+        let both = merge(&base, &dock, settings.clone()).unwrap();
+        assert_eq!(
+            (both.deck_title(0), both.deck_items(&dev)),
+            ("Home".into(), 1)
+        );
+        assert_eq!(both, merge(&base, &settings, dock.clone()).unwrap());
+        // An item cannot go into a deck that is being removed.
+        let mut removed = base.clone();
+        assert!(removed.remove_deck(&dev));
+        assert!(matches!(
+            merge(&base, &dock, removed.clone()),
+            Err(SaveError::Conflict)
+        ));
+        assert!(matches!(
+            merge(&base, &removed, dock),
+            Err(SaveError::Conflict)
+        ));
     }
 
     #[test]

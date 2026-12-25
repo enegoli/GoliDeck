@@ -84,6 +84,11 @@ impl Dock {
             opacity += (1.0 - opacity) * ((slot.scale - 1.0) / peak).clamp(0.0, 1.0);
         }
         opacity *= presence.clamp(0.0, 1.0).sqrt();
+        if let SlotRef::Item(i) = lay.order[si]
+            && !self.cfg.widget_ready(&self.cfg.items[i])
+        {
+            opacity *= 0.4;
+        }
         IconPose {
             dst,
             px,
@@ -101,6 +106,7 @@ impl Dock {
     ) -> Option<Capture> {
         if self.offscreen
             || self.layout_pending
+            || self.transition.as_ref().is_some_and(|t| t.whole())
             || !self.window_visible
             || self.reveal < 1.0
             || !self.reveal_state

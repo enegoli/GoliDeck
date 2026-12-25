@@ -1,15 +1,21 @@
 //! Configuration model, TOML serialization, and sanitization.
 
+pub mod deck;
 pub mod item;
 mod running;
 mod stack;
 pub mod style;
+pub mod widget;
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 pub use crate::i18n::LanguageMode;
+pub use deck::{
+    Deck, DeckMotion, DeckScope, DeckView, DecksConfig, MAIN_DECK, MAX_DECKS, MOTION_MS, SharedPlace,
+    WheelKey,
+};
 pub use item::{Item, ItemKind, RunMode, StackPreview, StackView, is_web_url, scroll_bounds};
 pub use running::{
     IndicatorColor, IndicatorShape, IndicatorSide, MinimizedView, RunningConfig, WindowClick,
@@ -21,6 +27,7 @@ pub use style::{
     LabelMode, ShowEffect, StackEffect, StyleConfig, ThemeMode, format_color, parse_color,
     try_parse_color,
 };
+pub use widget::{Widget, WidgetAction, WidgetCategory, stepped_volume};
 
 use crate::i18n::tr;
 use item::is_default;
@@ -352,6 +359,8 @@ pub struct Config {
     pub behavior: BehaviorConfig,
     #[serde(skip_serializing_if = "RunningConfig::is_default")]
     pub running: RunningConfig,
+    #[serde(skip_serializing_if = "DecksConfig::is_default")]
+    pub decks: DecksConfig,
     /// Application preferences shared with the settings window.
     pub settings: WindowConfig,
     /// Common look of the icons (items can override it).
@@ -369,6 +378,7 @@ impl Default for Config {
             effects: EffectsConfig::default(),
             behavior: BehaviorConfig::default(),
             running: RunningConfig::default(),
+            decks: DecksConfig::default(),
             icon_style: IconStyle::default(),
             settings: WindowConfig::default(),
             items: vec![
@@ -476,6 +486,7 @@ impl Config {
         for item in &mut self.items {
             item::migrate_item(item);
         }
+        self.sanitize_decks();
         self
     }
 }

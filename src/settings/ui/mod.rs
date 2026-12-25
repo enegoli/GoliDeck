@@ -13,7 +13,7 @@ pub use self::glass::{dialog_frame, paint_background, surface};
 pub use self::theme::{apply_theme, setup_fonts, warn_text_color};
 pub use self::widgets::{
     card, centered, color_field, columns, combo, divider, fit, optional_color, primary_button, row,
-    segments, set_highlight, slider_row, tab, toggle, toggle_row,
+    segments, set_highlight, slider_row, tab, tab_width, toggle, toggle_row,
 };
 
 /// Accent color of the window (selection, switches).
@@ -43,6 +43,13 @@ pub mod glyph {
     pub const DOCUMENT: char = '\u{E8A5}';
     /// A screen with a bar along its bottom edge ("DockBottom").
     pub const DOCK: char = '\u{E90E}';
+    /// Sheets on top of each other ("MapLayers").
+    pub const LAYERS: char = '\u{E81E}';
+    pub const ADD: char = '\u{E710}';
+    pub const EDIT: char = '\u{E70F}';
+    pub const UNDO: char = '\u{E7A7}';
+    pub const REDO: char = '\u{E7A6}';
+    pub const VIEW: char = '\u{E890}';
 }
 
 pub(super) fn icon_family() -> FontFamily {
@@ -69,6 +76,18 @@ pub fn icon_button(ui: &mut Ui, c: char, text: &str) -> egui::Response {
     } else {
         ui.add(egui::Button::new((icon(c), text)))
     }
+}
+
+/// Button with only an icon. `name` is its tooltip and what a screen reader says.
+pub fn glyph_button(ui: &mut Ui, c: char, name: &str) -> egui::Response {
+    if !has_icons(ui.ctx()) {
+        return ui.button(name);
+    }
+    let size = Vec2::splat(ui.spacing().interact_size.y);
+    let button = ui.add(egui::Button::new(icon(c)).min_size(size));
+    let enabled = button.enabled();
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    button.on_hover_text(name)
 }
 
 /// Small text under a setting that explains it.

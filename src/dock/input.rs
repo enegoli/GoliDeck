@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use super::frame_layout::ScrollHold;
-use super::state::{Action, Dock, Drag, DropAt, ExtDrag, Ghost, Press, SlotRef};
+use super::state::{Action, Dock, Drag, DropAt, ExtDrag, Ghost, Press, SlotRef, Spot};
 use super::{dragdrop, key_down, launch, lparam_point};
 use crate::config::{ClickEffect, Item, ItemKind, ShortcutMode, WindowClick};
 use crate::i18n::tr;
@@ -24,7 +24,15 @@ pub(super) struct PendingRegistration {
     revision: u64,
     mode: ShortcutMode,
     locked: bool,
-    at: DropAt,
+    to: Target,
+}
+
+/// Where dropped or picked files are registered.
+#[derive(Clone)]
+enum Target {
+    /// The group with this index.
+    Group(usize),
+    Spot(Spot),
 }
 
 fn registration_items(data: &[dragdrop::Dropped], mode: ShortcutMode) -> Result<Vec<Item>, String> {
@@ -123,12 +131,14 @@ impl Dock {
             && self.drag.is_none()
             && ((x - p.x).abs() > 6 || (y - p.y).abs() > 6)
             && self.can_edit()
+            && let Some(place) = self.view.place_of(p.item)
         {
             let item = p.item;
+            self.finish_transition();
             self.close_stack();
             self.drag = Some(Drag {
                 item,
-                insert: item,
+                insert: place,
                 off: false,
                 onto: None,
             });
@@ -173,6 +183,8 @@ impl Dock {
                 insert += 1;
             }
         }
+        let places = self.drag.as_ref().map_or(0..0, |d| self.drag_places(d.item));
+        let insert = insert.clamp(places.start, places.end);
         if let Some(d) = &mut self.drag {
             d.off = off;
             d.onto = onto;
@@ -219,6 +231,7 @@ impl Dock {
         }
         if let Some(item) = hit {
             self.press = Some(Press { item, x, y });
+            self.note_window(item);
             unsafe { SetCapture(self.hwnd) };
         }
     }
@@ -263,11 +276,11 @@ impl Dock {
                     self.modify_config(|c| {
                         c.items.remove(d.item);
                     });
-                } else if d.insert != d.item {
+                } else if self.view.place_of(d.item) != Some(d.insert) {
+                    let deck = self.deck.clone();
                     self.modify_config(|c| {
-                        let it = c.items.remove(d.item);
-                        let pos = d.insert.min(c.items.len());
-                        c.items.insert(pos, it);
+                        let shared = c.decks.shows_shared();
+                        c.move_in_deck(d.item, &deck, shared, d.insert);
                     });
                 }
             }
@@ -305,6 +318,7 @@ impl Dock {
                 self.press_keys(idx, &item);
                 None
             }
+            ItemKind::Widget => self.run_widget(idx, &item),
         }
     }
 
@@ -392,7 +406,7 @@ impl Dock {
         }
     }
 
-    fn start_effect(&mut self, idx: usize) {
+    pub(super) fn start_effect(&mut self, idx: usize) {
         if self.cfg.behavior.click_effect != ClickEffect::None {
             self.effects.insert(idx, Instant::now());
             self.needs_redraw = true;
@@ -410,13 +424,18 @@ impl Dock {
         e.launch_ms.max(100) as u64 * repeat as u64
     }
 
-    pub(crate) fn add_paths(&mut self, paths: &[String], pos: usize) {
+    pub(crate) fn add_paths(&mut self, paths: &[String], spot: Spot) {
         let data: Vec<dragdrop::Dropped> =
             paths.iter().map(|p| dragdrop::Dropped::file(p)).collect();
-        self.add_dropped(&data, DropAt::Insert(pos));
+        self.add_dropped(&data, Target::Spot(spot));
     }
 
-    fn add_dropped(&mut self, data: &[dragdrop::Dropped], at: DropAt) -> bool {
+    /// The place `at` among the shown items.
+    pub(super) fn spot(&self, at: usize) -> Spot {
+        Spot { deck: self.deck.clone(), at: self.full_place(at) }
+    }
+
+    fn add_dropped(&mut self, data: &[dragdrop::Dropped], to: Target) -> bool {
         let mode = self.cfg.settings.shortcut_mode;
         if self.registration.is_some() {
             Self::warn(
@@ -445,7 +464,7 @@ impl Dock {
             {
                 self.registration = Some(PendingRegistration {
                     result,
-                    at,
+                    to,
                     mode,
                     revision: self.item_revision,
                     locked: self.cfg.behavior.lock_items,
@@ -461,7 +480,7 @@ impl Dock {
             }
             return false;
         }
-        self.insert_registered(at, registration_items(data, mode))
+        self.insert_registered(&to, registration_items(data, mode))
     }
 
     pub(super) fn finish_registration(&mut self) {
@@ -478,7 +497,7 @@ impl Dock {
         let stale = pending.revision != self.item_revision
             || pending.mode != self.cfg.settings.shortcut_mode
             || pending.locked != self.cfg.behavior.lock_items;
-        let at = pending.at;
+        let to = pending.to.clone();
         self.registration = None;
         if stale {
             Self::warn(
@@ -488,14 +507,14 @@ impl Dock {
                 )
                 .into(),
             );
-        } else if self.insert_registered(at, result)
-            && let DropAt::Onto(i) = at
+        } else if self.insert_registered(&to, result)
+            && let Target::Group(i) = to
         {
             self.start_effect(i);
         }
     }
 
-    fn insert_registered(&mut self, at: DropAt, result: Result<Vec<Item>, String>) -> bool {
+    fn insert_registered(&mut self, to: &Target, result: Result<Vec<Item>, String>) -> bool {
         let items = match result {
             Ok(items) => items,
             Err(e) => {
@@ -515,17 +534,15 @@ impl Dock {
             .iter()
             .find(|it| !it.shortcut_note.is_empty() && Path::new(&it.target).is_absolute())
             .map(|it| format!("{}: {}", it.display_title(), it.shortcut_note));
-        let saved = self.modify_config(|c| match at {
-            DropAt::Insert(pos) => {
-                let pos = pos.min(c.items.len());
-                c.items.splice(pos..pos, items);
+        let saved = self.modify_config(|c| match to {
+            Target::Spot(spot) => {
+                c.insert_into_deck(&spot.deck, spot.at, items);
             }
-            DropAt::Onto(i) => {
-                if let Some(group) = c.items.get_mut(i).filter(|it| it.kind == ItemKind::Group) {
+            Target::Group(i) => {
+                if let Some(group) = c.items.get_mut(*i).filter(|it| it.kind == ItemKind::Group) {
                     group.children.extend(items);
                 }
             }
-            DropAt::None => {}
         });
         if saved && let Some(reason) = referenced {
             Self::warn(format!(
@@ -539,10 +556,23 @@ impl Dock {
         saved
     }
 
+    /// Where a drop would go. New items always go into the shown deck, next to the shared
+    /// ones if the pointer is over those.
     fn drop_location(&mut self, along: f32, cross: f32) -> DropAt {
+        match self.drop_slot(along, cross) {
+            DropAt::Insert(at) => {
+                let places = self.new_places();
+                DropAt::Insert(at.clamp(places.start, places.end))
+            }
+            at => at,
+        }
+    }
+
+    fn drop_slot(&mut self, along: f32, cross: f32) -> DropAt {
         let l = &self.layout;
-        // Don't mistake an invalidated layout for an empty dock.
-        if l.order.is_empty() && !self.cfg.items.is_empty() {
+        // Don't mistake an invalidated layout for an empty dock. While a deck comes in,
+        // nothing can be dropped on it.
+        if l.order.is_empty() && !self.view.items.is_empty() || self.transition.is_some() {
             return DropAt::None;
         }
         let in_dock = along >= l.bg_a0 - self.geom.size * 0.5
@@ -703,14 +733,14 @@ impl dragdrop::DropHandler for Dock {
             DropAt::Insert(pos) => {
                 // Dropped into the open gap: no grow-in animation.
                 self.instant_change = true;
-                let wrote_items = self.add_dropped(&e.data, DropAt::Insert(pos));
+                let wrote_items = self.add_dropped(&e.data, Target::Spot(self.spot(pos)));
                 self.instant_change = false;
                 registration_result(wrote_items, effect, || {})
             }
             DropAt::Onto(i) => {
                 let item = self.cfg.items[i].clone();
                 if item.kind == ItemKind::Group {
-                    let wrote_items = self.add_dropped(&e.data, DropAt::Onto(i));
+                    let wrote_items = self.add_dropped(&e.data, Target::Group(i));
                     return registration_result(wrote_items, effect, || self.start_effect(i));
                 } else if item.kind == ItemKind::RecycleBin {
                     self.start_effect(i);

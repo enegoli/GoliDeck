@@ -11,8 +11,8 @@ use golideck_core::hotkey::{self, VK_ALT, VK_CTRL, VK_SHIFT, VK_WIN};
 use super::style_editor::{background_editor, image_editor};
 use super::{Place, RowDrag, image, kind_hint};
 use crate::config::{
-    FolderOptions, IconShape, Item, ItemKind, RunMode, StackPreview, StackShow, StackSort, StackView,
-    is_web_url, parse_color,
+    FolderOptions, IconShape, Item, ItemKind, RunMode, SharedPlace, StackPreview, StackShow, StackSort,
+    StackView, is_web_url, parse_color,
 };
 use crate::i18n::tr;
 use crate::settings::ui::{self, card, combo, glyph, hint, icon_button, row, segments, toggle, toggle_row};
@@ -345,12 +345,7 @@ impl SettingsApp {
         kinds: &[ItemKind],
     ) {
         let salt = place.salt();
-        let boundaries = self
-            .cfg
-            .items
-            .iter()
-            .filter(|it| it.kind == ItemKind::ScrollBoundary)
-            .count();
+        let boundaries = self.boundaries();
         let mut open_scroll_settings = false;
         let summary = if item.kind == ItemKind::ScrollBoundary {
             Some(self.scroll_range_summary())
@@ -380,10 +375,14 @@ impl SettingsApp {
                     tr("Shown as a label when hovering over the icon.", "マウスを乗せたときに表示されます。"),
                     |ui| {
                         let hint_text = match item.kind {
-                            ItemKind::Web => tr("Blank = page title", "空欄 = ページのタイトル"),
-                            ItemKind::Settings => tr("Settings", "設定"),
-                            ItemKind::Quit => tr("Quit", "終了"),
-                            _ => "",
+                            ItemKind::Web => tr("Blank = page title", "空欄 = ページのタイトル").into(),
+                            ItemKind::Settings => tr("Settings", "設定").into(),
+                            ItemKind::Quit => tr("Quit", "終了").into(),
+                            ItemKind::Widget => {
+                                let unnamed = Item { title: String::new(), ..item.clone() };
+                                self.cfg.item_title(&unnamed).into_owned()
+                            }
+                            _ => String::new(),
                         };
                         ui.add(
                             egui::TextEdit::singleline(&mut item.title)
@@ -416,9 +415,15 @@ impl SettingsApp {
                 ItemKind::Web => self.web_fields(ui, ctx, item),
                 ItemKind::Command => self.command_fields(ui, item, &salt),
                 ItemKind::Keys => keys_fields(ui, item, &salt),
+                ItemKind::Widget => self.widget_fields(ui, item, place, &salt),
                 ItemKind::Stack => self.stack_fields(ui, item, &salt),
                 ItemKind::Group => self.group_fields(ui, item, &salt),
                 _ => {}
+            }
+            if let Place::Dock(i) = place
+                && (self.cfg.deck_count() > 1 || item.shared != SharedPlace::No)
+            {
+                self.deck_fields(ui, item, i);
             }
         });
         if open_scroll_settings {
@@ -900,9 +905,8 @@ impl SettingsApp {
                     {
                         let it = group.children.remove(k);
                         self.cfg.items[g] = group.clone();
-                        let pos = (g + 1).min(self.cfg.items.len());
-                        self.cfg.items.insert(pos, it);
-                        self.selected = Some(pos);
+                        let pos = self.view().place_of(g).map_or(usize::MAX, |p| p + 1);
+                        self.selected = Some(self.cfg.insert_into_deck(&self.deck, pos, vec![it]));
                         self.structure_changed = true;
                         self.selected_child = None;
                     }
@@ -917,9 +921,9 @@ impl SettingsApp {
         if let Some(k) = self.selected_child.filter(|&k| k < group.children.len()) {
             let mut child = group.children[k].clone();
             let sub_heading = if crate::i18n::is_ja() {
-                format!("「{}」の設定", child.display_title())
+                format!("「{}」の設定", self.cfg.item_title(&child))
             } else {
-                format!("Settings for \"{}\"", child.display_title())
+                format!("Settings for \"{}\"", self.cfg.item_title(&child))
             };
             ui.label(RichText::new(sub_heading).strong());
             ui.add_space(4.0);
@@ -986,6 +990,7 @@ impl SettingsApp {
                         ItemKind::Web => tr("Blank = site favicon", "空欄 = サイトのアイコン"),
                         ItemKind::Command => tr("Blank = command icon", "空欄 = コマンドのアイコン"),
                         ItemKind::Keys => tr("Blank = keyboard icon", "空欄 = キーボードのアイコン"),
+                        ItemKind::Widget => tr("Blank = widget's icon", "空欄 = ウィジェットのアイコン"),
                         ItemKind::Group | ItemKind::Stack => {
                             tr("Blank = folder icon", "空欄 = フォルダのアイコン")
                         }

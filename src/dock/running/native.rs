@@ -2,8 +2,11 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, OPEN_EXISTING,
 };
@@ -262,6 +265,155 @@ impl Window {
                 Operation::Minimize => true,
             }
         }
+    }
+}
+
+/// What a widget does with the window that was used before the dock.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::dock) enum Arrange {
+    Minimize,
+    /// Or back to its size.
+    Maximize,
+    /// Or no longer.
+    Topmost,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::dock) enum Refused {
+    /// Closed, or another window has its handle by now.
+    Gone,
+    /// It has no such button, or a fixed size.
+    Unsupported,
+    /// It is disabled by a dialog of its own.
+    Busy,
+    /// Windows or the program kept it from changing.
+    Blocked,
+}
+
+/// How long a window may take to change.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(800);
+
+fn settled(done: impl Fn() -> bool) -> Result<(), Refused> {
+    let start = std::time::Instant::now();
+    while !done() {
+        if start.elapsed() > SETTLE {
+            return Err(Refused::Blocked);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// The left or right half of the work area.
+fn half(work: RECT, right: bool) -> RECT {
+    let middle = work.left + (work.right - work.left) / 2;
+    if right { RECT { left: middle, ..work } } else { RECT { right: middle, ..work } }
+}
+
+fn window_rect(h: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(h, &mut r) }.ok().map(|_| r)
+}
+
+/// The frame of a window reaches further than what is seen of it. How far, on every side.
+fn hidden_frame(h: HWND) -> RECT {
+    let mut seen = RECT::default();
+    let read = unsafe {
+        DwmGetWindowAttribute(
+            h,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut seen as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    match window_rect(h).filter(|_| read.is_ok()) {
+        Some(all) => {
+            let side = |n: i32| n.clamp(0, 64);
+            RECT {
+                left: side(seen.left - all.left),
+                top: side(seen.top - all.top),
+                right: side(all.right - seen.right),
+                bottom: side(all.bottom - seen.bottom),
+            }
+        }
+        None => RECT::default(),
+    }
+}
+
+impl Window {
+    /// The window as a target for widgets. The settings of GoliDeck run in a process of
+    /// their own, so its program is left out as well.
+    pub(in crate::dock) fn target(handle: isize) -> Option<Self> {
+        let own = std::env::current_exe().ok()?;
+        Self::read(handle).filter(|w| !own.as_os_str().eq_ignore_ascii_case(&w.path))
+    }
+
+    /// Checks that it is still the same window, and changes it. Some(true / false): whether
+    /// it stays on top now. Waits for the window: worker threads only.
+    pub(in crate::dock) fn arrange(&self, how: Arrange) -> Result<Option<bool>, Refused> {
+        let now = Self::read(self.hwnd).filter(|w| self.same_window(w)).ok_or(Refused::Gone)?;
+        let h = HWND(self.hwnd as _);
+        let has = |style: WINDOW_STYLE| unsafe { GetWindowLongW(h, GWL_STYLE) } as u32 & style.0 != 0;
+        let on_top = || unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+        let zoomed = || unsafe { IsZoomed(h) }.as_bool();
+        let iconic = || unsafe { IsIconic(h) }.as_bool();
+        let show = |cmd| unsafe {
+            let _ = ShowWindowAsync(h, cmd);
+        };
+        let usable = |style| match (has(style), unsafe { IsWindowEnabled(h) }.as_bool()) {
+            (true, true) => Ok(()),
+            (true, false) => Err(Refused::Busy),
+            (false, _) => Err(Refused::Unsupported),
+        };
+        match how {
+            Arrange::Minimize if now.minimized => {}
+            Arrange::Minimize => {
+                if !has(WS_MINIMIZEBOX) {
+                    return Err(Refused::Unsupported);
+                }
+                show(SW_MINIMIZE);
+                settled(iconic)?;
+            }
+            Arrange::Maximize => {
+                usable(WS_MAXIMIZEBOX)?;
+                let before = zoomed();
+                show(if before { SW_RESTORE } else { SW_MAXIMIZE });
+                settled(|| zoomed() != before)?;
+            }
+            Arrange::Topmost => {
+                let before = on_top();
+                let after = if before { HWND_NOTOPMOST } else { HWND_TOPMOST };
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                unsafe { SetWindowPos(h, Some(after), 0, 0, 0, 0, flags) }.map_err(|_| Refused::Blocked)?;
+                settled(|| on_top() != before)?;
+                return Ok(Some(!before));
+            }
+            Arrange::Left | Arrange::Right => {
+                usable(WS_THICKFRAME)?;
+                let mut monitor = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                let on = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
+                if !unsafe { GetMonitorInfoW(on, &mut monitor) }.as_bool() {
+                    return Err(Refused::Blocked);
+                }
+                if zoomed() || iconic() {
+                    show(SW_RESTORE);
+                    settled(|| !zoomed() && !iconic())?;
+                }
+                let (to, frame) = (half(monitor.rcWork, how == Arrange::Right), hidden_frame(h));
+                let (x, y) = (to.left - frame.left, to.top - frame.top);
+                let (w, height) = (to.right + frame.right - x, to.bottom + frame.bottom - y);
+                let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                unsafe { SetWindowPos(h, None, x, y, w, height, flags) }.map_err(|_| Refused::Blocked)?;
+                // Its smallest size can be more than a half. The place counts.
+                settled(|| window_rect(h).is_some_and(|r| (r.left - x).abs() <= 2 && (r.top - y).abs() <= 2))?;
+            }
+        }
+        Ok(None)
     }
 }
 

@@ -9,7 +9,9 @@ use std::time::Duration;
 use eframe::egui;
 
 use super::{Page, SettingsApp, ui};
-use crate::config::{Config, ConfigFile, Item, ItemKind, Replacement, SaveError, ShortcutMode};
+use crate::config::{
+    Config, ConfigFile, DeckView, Item, ItemKind, Replacement, SaveError, ShortcutMode,
+};
 use crate::dock::{dragdrop::Dropped, item_from_dropped};
 use crate::i18n::tr;
 use crate::rdimport::{self, ImportReport};
@@ -52,14 +54,15 @@ fn register_files(
         .collect()
 }
 
-fn drop_destination(items: &[Item], selection: Option<usize>) -> (Option<usize>, usize) {
-    let Some(i) = selection.filter(|&i| i < items.len()) else {
-        return (None, items.len());
+/// A group and the place in it, or the place in the edited deck.
+fn drop_destination(items: &[Item], view: &DeckView, selection: Option<usize>) -> (Option<usize>, usize) {
+    let Some((i, place)) = selection.and_then(|i| Some((i, view.place_of(i)?))) else {
+        return (None, view.tail);
     };
     if items[i].kind == ItemKind::Group {
         (Some(i), items[i].children.len())
     } else {
-        (None, i + 1)
+        (None, place + 1)
     }
 }
 
@@ -113,7 +116,7 @@ impl SettingsApp {
         self.accept_file(cfg);
         self.refresh_skins(true);
         self.thumbs.clear();
-        self.selected = (!self.cfg.items.is_empty()).then_some(0);
+        self.select_first();
         let ImportReport {
             items,
             skins,
@@ -175,7 +178,7 @@ impl SettingsApp {
         let selection = self
             .selected
             .filter(|_| self.page == Page::Items && self.search.trim().is_empty());
-        Some(drop_destination(&self.cfg.items, selection))
+        Some(drop_destination(&self.cfg.items, &self.view(), selection))
     }
 
     pub(super) fn file_drop_hint(&self) -> &'static str {

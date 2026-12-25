@@ -225,6 +225,11 @@ impl LiveGlass {
         self.frame.as_ref().is_some_and(|f| f.capture.icons)
     }
 
+    /// The last image of the dock's part, whatever is captured by now.
+    pub(in crate::dock) fn last_image(&self) -> Option<&Bitmap> {
+        self.frame.as_ref()?.image.as_ref()
+    }
+
     pub(in crate::dock) fn icon_scene(&self, x: i32, y: i32) -> Option<Desktop<'_>> {
         let f = self.frame.as_ref()?;
         if !f.capture.icons || f.previous.is_empty() {

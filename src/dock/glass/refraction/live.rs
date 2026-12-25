@@ -206,6 +206,7 @@ fn live_lens_excludes_itself_tracks_the_background_and_stops() {
         ..Default::default()
     });
     bar.ids.push(1);
+    bar.view = bar.cfg.deck_view(&bar.deck, true);
     bar.reload_icons();
     bar.render();
     assert!(bar.live_glass.icons_active() && !bar.live_glass.dock_active());

@@ -6,7 +6,7 @@ use egui::{Color32, RichText, Sense, TextureHandle, Vec2};
 
 use super::split_preview;
 use crate::config::{
-    BlurMode, DockBackground, Edge, FullscreenMode, Item, ItemKind, Layering, ShowEffect,
+    BlurMode, Config, DockBackground, Edge, FullscreenMode, Item, ItemKind, Layering, ShowEffect,
     ThemeMode, scroll_bounds,
 };
 use crate::i18n::tr;
@@ -135,12 +135,7 @@ impl SettingsApp {
             );
 
             let (left, right) = self.fixed_counts();
-            let total = self
-                .cfg
-                .items
-                .iter()
-                .filter(|it| !it.kind.is_divider())
-                .count();
+            let total = self.dock_items().iter().filter(|it| !it.kind.is_divider()).count();
             let (start, end) = match self.cfg.position.edge {
                 Edge::Left | Edge::Right => (tr("Top", "上端"), tr("Bottom", "下端")),
                 _ => (tr("Left", "左端"), tr("Right", "右端")),
@@ -857,67 +852,34 @@ impl SettingsApp {
 
     /// Icons fixed at the start and at the end (outside the scroll boundaries).
     pub(crate) fn fixed_counts(&self) -> (usize, usize) {
-        let items = &self.cfg.items;
+        let items = self.dock_items();
         if !items.iter().any(|it| it.kind == ItemKind::ScrollBoundary) {
             return (0, 0);
         }
-        let (start, end) = scroll_bounds(items, |it| it.kind == ItemKind::ScrollBoundary);
-        let icons = |slice: &[Item]| slice.iter().filter(|it| !it.kind.is_divider()).count();
+        let (start, end) = scroll_bounds(&items, |it| it.kind == ItemKind::ScrollBoundary);
+        let icons = |slice: &[&Item]| slice.iter().filter(|it| !it.kind.is_divider()).count();
         (icons(&items[..start]), icons(&items[end..]))
     }
 
     /// Puts the scroll boundaries where `left` icons are fixed at the start and `right` at
-    /// the end (at least one icon stays in the scrolling part). The selection stays on
-    /// the same item.
+    /// the end (at least one icon stays in the scrolling part) of the edited deck. Shared
+    /// icons are among them, but a boundary is always between the deck's own ones. The
+    /// selection stays on the same item.
     pub(crate) fn set_fixed_counts(&mut self, left: usize, right: usize) {
-        let is_boundary = |it: &Item| it.kind == ItemKind::ScrollBoundary;
-        let rank = self
-            .selected
-            .filter(|&i| {
-                self.cfg
-                    .items
-                    .get(i)
-                    .map(|it| !is_boundary(it))
-                    .unwrap_or(false)
-            })
-            .map(|i| self.cfg.items[..i].iter().filter(|it| !is_boundary(it)).count());
-        let items = &mut self.cfg.items;
-        items.retain(|it| !is_boundary(it));
-        let icons: Vec<usize> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| !it.kind.is_divider())
-            .map(|(i, _)| i)
-            .collect();
-        let n = icons.len();
-        let left = left.min(n.saturating_sub(1));
-        let right = right.min(n.saturating_sub(left + 1));
-        let after_left = if left > 0 { icons[left - 1] + 1 } else { 0 };
-        if right > 0 {
-            items.insert(icons[n - right], Item::scroll_boundary());
-            items.insert(after_left, Item::scroll_boundary());
-        } else if left > 0 {
-            items.insert(after_left, Item::scroll_boundary());
-        }
-        self.selected = match rank {
-            Some(rank) => self
-                .cfg
-                .items
-                .iter()
-                .enumerate()
-                .filter(|(_, it)| !is_boundary(it))
-                .nth(rank)
-                .map(|(i, _)| i),
-            None => self
-                .selected
-                .map(|i| i.min(self.cfg.items.len().saturating_sub(1)))
-                .filter(|_| !self.cfg.items.is_empty()),
-        };
+        let deck = self.deck.clone();
+        let selected = move_boundaries(&mut self.cfg, &deck, left, right, self.selected);
+        self.selected = selected.or_else(|| self.view().items.first().copied());
+    }
+
+    /// The items of the edited deck that the dock shows.
+    fn dock_items(&self) -> Vec<&Item> {
+        let view = self.cfg.deck_view(&self.deck, self.cfg.decks.shows_shared());
+        view.items.iter().map(|&i| &self.cfg.items[i]).collect()
     }
 
     /// Human-readable summary of the current fixed vs scrollable ranges.
     pub(crate) fn scroll_range_summary(&self) -> String {
-        let items = &self.cfg.items;
+        let items = self.dock_items();
         let boundaries = items
             .iter()
             .filter(|it| it.kind == ItemKind::ScrollBoundary)
@@ -937,5 +899,111 @@ impl SettingsApp {
         } else {
             format!("{pre} pinned at start / {mid} scrolling / {suf} pinned at end")
         }
+    }
+}
+
+/// Gives a deck new scroll boundaries. Returns where the item `follow` is afterwards, unless
+/// it was one of the old boundaries.
+fn move_boundaries(
+    cfg: &mut Config,
+    deck: &str,
+    left: usize,
+    right: usize,
+    follow: Option<usize>,
+) -> Option<usize> {
+    let old: Vec<usize> = {
+        let own = cfg.deck_view(deck, false).items;
+        own.into_iter().filter(|&i| cfg.items[i].kind == ItemKind::ScrollBoundary).collect()
+    };
+    let mut follow = follow
+        .filter(|i| !old.contains(i))
+        .map(|i| i - old.iter().filter(|&&b| b < i).count());
+    let mut at = 0;
+    cfg.items.retain(|_| {
+        at += 1;
+        !old.contains(&(at - 1))
+    });
+    let shown = cfg.deck_view(deck, cfg.decks.shows_shared()).items;
+    let all = cfg.deck_view(deck, true).items;
+    // Shared items at the start that the dock does not show.
+    let hidden = all.iter().position(|i| shown.first() == Some(i)).unwrap_or(0);
+    let icons: Vec<usize> =
+        (0..shown.len()).filter(|&at| !cfg.items[shown[at]].kind.is_divider()).collect();
+    let n = icons.len();
+    let left = left.min(n.saturating_sub(1));
+    let right = right.min(n.saturating_sub(left + 1));
+    let after_left = if left > 0 { icons[left - 1] + 1 } else { 0 };
+    let mut add = |at: usize| {
+        let new = cfg.insert_into_deck(deck, at + hidden, vec![Item::scroll_boundary()]);
+        follow = follow.map(|i| i + (new <= i) as usize);
+    };
+    if right > 0 {
+        add(icons[n - right]);
+        add(after_left);
+    } else if left > 0 {
+        add(after_left);
+    }
+    follow
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{MAIN_DECK, SharedPlace};
+
+    fn text(cfg: &Config, deck: &str) -> String {
+        let sign = |&i: &usize| match cfg.items[i].kind {
+            ItemKind::ScrollBoundary => "|".to_string(),
+            ItemKind::Separator => "-".to_string(),
+            _ => cfg.items[i].title.clone(),
+        };
+        cfg.deck_view(deck, true).items.iter().map(sign).collect()
+    }
+
+    fn named(names: &str) -> Vec<Item> {
+        let item = |c: char| match c {
+            '-' => Item { kind: ItemKind::Separator, ..Default::default() },
+            '|' => Item::scroll_boundary(),
+            c => Item::shortcut(c.to_string(), "x"),
+        };
+        names.chars().map(item).collect()
+    }
+
+    #[test]
+    fn boundaries_move_with_the_number_of_fixed_icons() {
+        let start = Config { items: named("ab-cd|ef"), ..Default::default() };
+        for (left, right, expected) in [
+            (0, 0, "ab-cdef"),
+            (1, 0, "a|b-cdef"),
+            (2, 1, "ab|-cde|f"),
+            (0, 2, "|ab-cd|ef"),
+            (9, 9, "ab-cde|f"),
+        ] {
+            let mut cfg = start.clone();
+            // "d" is followed.
+            let now = move_boundaries(&mut cfg, MAIN_DECK, left, right, Some(4)).unwrap();
+            assert_eq!((text(&cfg, MAIN_DECK).as_str(), cfg.items[now].title.as_str()), (expected, "d"));
+        }
+        let mut cfg = start.clone();
+        assert_eq!(move_boundaries(&mut cfg, MAIN_DECK, 1, 1, Some(5)), None, "the old boundary");
+    }
+
+    #[test]
+    fn boundaries_stay_between_the_own_items_of_their_deck() {
+        let mut cfg = Config { items: named("ab|c"), ..Default::default() };
+        let dev = cfg.add_deck("Dev", None);
+        cfg.insert_into_deck(&dev, 0, named("defg"));
+        cfg.items.push(Item { shared: SharedPlace::Start, ..Item::shortcut("S", "x") });
+        cfg.items.push(Item { shared: SharedPlace::End, ..Item::shortcut("T", "x") });
+        move_boundaries(&mut cfg, &dev, 2, 2, None);
+        assert_eq!((text(&cfg, &dev), text(&cfg, MAIN_DECK)), ("Sd|ef|gT".into(), "Sab|cT".into()));
+        // The shared ones cannot be made to scroll by themselves.
+        move_boundaries(&mut cfg, &dev, 1, 0, None);
+        assert_eq!(text(&cfg, &dev), "S|defgT");
+        // Where the dock does not show them, they do not count.
+        cfg.decks.scope = crate::config::DeckScope::Dock;
+        cfg.decks.include_shared = false;
+        move_boundaries(&mut cfg, &dev, 1, 1, None);
+        assert_eq!(text(&cfg, &dev), "Sd|ef|gT");
     }
 }

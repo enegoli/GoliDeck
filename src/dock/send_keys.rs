@@ -146,7 +146,7 @@ fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
     true
 }
 
-fn is_ours(hwnd: HWND) -> bool {
+pub(super) fn is_ours(hwnd: HWND) -> bool {
     let mut pid = 0;
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -154,17 +154,17 @@ fn is_ours(hwnd: HWND) -> bool {
     }
 }
 
-/// Presses the combination. Blocks for a moment: worker threads only.
-pub(super) fn press(chord: &str) {
+/// Presses the combination, or tells why not. Blocks for a moment: worker threads only.
+pub(super) fn press(chord: &str) -> Result<(), String> {
     let Ok(keys) = resolve_with(chord, layout_char) else {
         crate::util::log("key combination refused: unknown or missing key");
-        return;
+        return Err(check(chord).err().unwrap_or_default());
     };
     let _one = PRESSING.lock().unwrap_or_else(|e| e.into_inner());
     let held = |vk: &i32| unsafe { GetAsyncKeyState(*vk) } < 0;
     if !wait_until(HANDS_OFF, || !HELD.iter().any(held)) {
         crate::util::log("key combination not sent: another key is held down");
-        return;
+        return Err(tr("Another key is held down.", "ほかのキーが押されたままです。").into());
     }
     wait_until(FOCUS, || !is_ours(unsafe { GetForegroundWindow() }));
     let send = |events: &[(u16, bool)]| {
@@ -173,7 +173,9 @@ pub(super) fn press(chord: &str) {
     };
     if !press_with(&keys, send, std::thread::sleep) {
         crate::util::log("key combination blocked by Windows");
+        return Err(tr("Windows did not accept the keys.", "Windows がキー入力を受け付けませんでした。").into());
     }
+    Ok(())
 }
 
 impl Dock {
@@ -295,7 +297,7 @@ mod live_tests {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        typist.join().unwrap();
+        typist.join().unwrap().unwrap();
         unsafe { UnregisterHotKey(None, 1).unwrap() };
         assert_eq!((most, hotkeys), (6, 1));
         assert_eq!(KEYS.iter().filter(|vk| down(vk)).count(), 0);

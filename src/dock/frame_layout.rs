@@ -5,7 +5,7 @@ use std::time::Instant;
 use super::animation::ease;
 use super::layout::{AxisMap, Slot, ZoomParams};
 use super::state::{Dock, DropAt, SlotRef};
-use crate::config::{Edge, Item, ItemKind, ShowEffect};
+use crate::config::{Edge, Item, ItemKind, SharedPlace, ShowEffect};
 
 pub(crate) struct SectionTargets {
     pub(crate) rest: Vec<(f32, f32)>,
@@ -189,9 +189,12 @@ impl Dock {
 
     /// Slot order for the current frame, taking drags into account.
     pub(crate) fn slot_order(&self) -> Vec<SlotRef> {
-        let mut order: Vec<SlotRef> = (0..self.cfg.items.len())
-            .filter(|&i| self.drag.as_ref().map(|d| d.item != i).unwrap_or(true))
-            .map(SlotRef::Item)
+        let mut order: Vec<SlotRef> = self
+            .view
+            .items
+            .iter()
+            .filter(|&&i| self.drag.as_ref().map(|d| d.item != i).unwrap_or(true))
+            .map(|&i| SlotRef::Item(i))
             .collect();
         if let Some(d) = &self.drag
             && !d.off
@@ -263,6 +266,23 @@ impl Dock {
         self.is_separator(r) || self.is_scroll_boundary(r)
     }
 
+    /// Where the deck's own slots begin and end in `order`. The shared items on both sides
+    /// never scroll.
+    pub(super) fn own_slots(&self, order: &[SlotRef]) -> (usize, usize) {
+        let shared = |r: &SlotRef| {
+            let item = match r {
+                SlotRef::Item(i) => Some(*i),
+                SlotRef::Gap => self.drag.as_ref().map(|d| d.item),
+                SlotRef::Ghost(_) | SlotRef::Minimized => None,
+            };
+            item.and_then(|i| self.cfg.items.get(i)).map_or(SharedPlace::No, |it| it.shared)
+        };
+        let start = order.iter().rposition(|r| shared(r) == SharedPlace::Start);
+        let end = order.iter().position(|r| shared(r) == SharedPlace::End);
+        let start = start.map_or(0, |i| i + 1);
+        (start, end.unwrap_or(order.len()).max(start))
+    }
+
     /// Length of a slot at rest.
     fn slot_base(&self, r: SlotRef) -> f32 {
         let g = &self.geom;
@@ -311,6 +331,9 @@ impl Dock {
     pub(crate) fn section_targets(&self, order: &[SlotRef], now: Instant) -> SectionTargets {
         let (mid_start, mid_end) =
             crate::config::scroll_bounds(order, |r| self.is_scroll_boundary(*r));
+        let own = self.own_slots(order);
+        let mid_start = mid_start.max(own.0);
+        let mid_end = mid_end.min(own.1).max(mid_start);
         let mut presence = Vec::with_capacity(order.len());
         let mut lens = Vec::with_capacity(order.len());
         for r in order {
@@ -488,7 +511,7 @@ pub(crate) fn matching_ids(old: &[Item], new: &[Item]) -> Vec<Option<usize>> {
     let mut used = vec![false; old.len()];
     let mut out: Vec<Option<usize>> = vec![None; new.len()];
     for (i, it) in new.iter().enumerate() {
-        if old.get(i) == Some(it) {
+        if old.get(i).is_some_and(|o| o.same_content(it)) {
             out[i] = Some(i);
             used[i] = true;
         }
@@ -497,7 +520,7 @@ pub(crate) fn matching_ids(old: &[Item], new: &[Item]) -> Vec<Option<usize>> {
         if out[i].is_some() {
             continue;
         }
-        if let Some(j) = (0..old.len()).find(|&j| !used[j] && old[j] == *it) {
+        if let Some(j) = (0..old.len()).find(|&j| !used[j] && old[j].same_content(it)) {
             out[i] = Some(j);
             used[j] = true;
         }

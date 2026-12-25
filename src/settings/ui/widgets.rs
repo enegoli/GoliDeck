@@ -46,18 +46,22 @@ fn accent_pill(painter: &egui::Painter, rect: Rect, r: f32, t: f32) {
     ));
 }
 
-/// A tab of the bar at the top of the window: icon and label, the selected one on an
-/// accent pill.
-pub fn tab(ui: &mut Ui, selected: bool, c: char, label: &str) -> egui::Response {
-    let font = FontId::proportional(14.5);
-    let icons = has_icons(ui.ctx());
-    let text_w = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE)
-        .size()
-        .x;
+const TAB_FONT: f32 = 14.5;
+
+/// How wide `tab` is.
+pub fn tab_width(ui: &Ui, icon: bool, label: &str) -> f32 {
+    let font = FontId::proportional(TAB_FONT);
+    let text = ui.painter().layout_no_wrap(label.to_string(), font, Color32::WHITE);
+    text.size().x + if icon && has_icons(ui.ctx()) { 58.0 } else { 36.0 }
+}
+
+/// A tab of the bar at the top of the window: icon (if there is room for it) and label,
+/// the selected one on an accent pill.
+pub fn tab(ui: &mut Ui, selected: bool, icon: Option<char>, label: &str) -> egui::Response {
+    let font = FontId::proportional(TAB_FONT);
+    let icon = icon.filter(|_| has_icons(ui.ctx()));
     let h = 36.0;
-    let w = text_w + if icons { 58.0 } else { 36.0 };
+    let w = tab_width(ui, icon.is_some(), label);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
     if ui.is_rect_visible(rect) {
@@ -71,7 +75,7 @@ pub fn tab(ui: &mut Ui, selected: bool, c: char, label: &str) -> egui::Response 
         accent_pill(painter, rect, r, t);
         let fg = text_color(dark).lerp_to_gamma(Color32::WHITE, t);
         let mut x = rect.left() + 18.0;
-        if icons {
+        if let Some(c) = icon {
             painter.text(
                 pos2(x + 8.0, rect.center().y),
                 Align2::CENTER_CENTER,

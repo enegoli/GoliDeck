@@ -90,7 +90,19 @@ fn registration_keeps_reference_order_and_group_destination() {
             Item::shortcut("second", "second.lnk")
         ]
     );
-    assert_eq!(drop_destination(&cfg.items, Some(1)), (Some(1), 1));
-    assert_eq!(drop_destination(&cfg.items, Some(0)), (None, 1));
-    assert_eq!(drop_destination(&cfg.items, None), (None, 2));
+    let view = cfg.deck_view(crate::config::MAIN_DECK, true);
+    assert_eq!(drop_destination(&cfg.items, &view, Some(1)), (Some(1), 1));
+    assert_eq!(drop_destination(&cfg.items, &view, Some(0)), (None, 1));
+    assert_eq!(drop_destination(&cfg.items, &view, None), (None, 2));
+}
+
+#[test]
+fn files_are_dropped_into_the_edited_deck() {
+    let (mut cfg, _) = sample();
+    let dev = cfg.add_deck("Dev", None);
+    cfg.insert_into_deck(&dev, 0, vec![Item::shortcut("a", "a"), Item::shortcut("b", "b")]);
+    let view = cfg.deck_view(&dev, true);
+    // The places count from the start of that deck.
+    assert_eq!(drop_destination(&cfg.items, &view, Some(view.items[0])), (None, 1));
+    assert_eq!(drop_destination(&cfg.items, &view, Some(0)), (None, 2), "of another deck");
 }

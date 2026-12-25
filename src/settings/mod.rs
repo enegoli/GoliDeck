@@ -6,10 +6,12 @@
 mod anim_preview;
 mod apppick;
 mod backdrop;
+mod decks;
 mod diagnostics;
 mod history;
 mod iconpick;
 mod items;
+mod motion_preview;
 mod pages;
 #[cfg(debug_assertions)]
 mod script;
@@ -35,6 +37,8 @@ use ui::{glyph, has_icons};
 pub(crate) enum Page {
     /// What is in the dock.
     Items,
+    /// The decks, how they change places, and what changes them.
+    Decks,
     /// Each icon: size, look, labels, and how it reacts (zoom, glow, click, motion).
     Icons,
     /// Running apps: indicators, window clicks and the window list.
@@ -46,8 +50,9 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::Items,
+        Page::Decks,
         Page::Icons,
         Page::Running,
         Page::Dock,
@@ -56,6 +61,7 @@ impl Page {
     pub fn label(self) -> &'static str {
         match self {
             Page::Items => crate::i18n::tr("Items", "アイテム"),
+            Page::Decks => crate::i18n::tr("Decks", "デッキ"),
             Page::Icons => crate::i18n::tr("Icons", "アイコン"),
             Page::Running => crate::i18n::tr("Running", "起動中"),
             Page::Dock => crate::i18n::tr("Dock", "ドック"),
@@ -64,9 +70,10 @@ impl Page {
     }
     /// Tab named on the command line (`--page fullscreen`, `--page icons`, ...).
     /// Accepts the names of earlier versions' pages too.
-    fn from_arg(s: &str) -> Option<Page> {
+    pub fn from_arg(s: &str) -> Option<Page> {
         match s.to_ascii_lowercase().as_str() {
             "items" => Some(Page::Items),
+            "decks" | "deck" | "motion" | "motions" => Some(Page::Decks),
             "icons" | "icon" | "zoom" | "labels" | "animations" | "animation" | "effects" => {
                 Some(Page::Icons)
             }
@@ -80,6 +87,7 @@ impl Page {
     fn glyph(self) -> char {
         match self {
             Page::Items => glyph::APPS,
+            Page::Decks => glyph::LAYERS,
             Page::Icons => glyph::PHOTO,
             Page::Running => glyph::APPS,
             Page::Dock => glyph::DOCK,
@@ -101,15 +109,39 @@ pub(crate) enum Confirm {
     Conflict,
     ResetAll,
     ResetPage(Page),
+    /// The deck `SettingsApp::doomed`.
+    RemoveDeck,
 }
 
 /// A new item being filled in (from the dock's menu or the "add" menu), shown in a
 /// dialog first so an empty item never appears in the dock.
 pub(crate) struct Draft {
     pub item: Item,
-    /// Position in the dock, or in the group `group`.
+    /// Position in the edited deck, or in the group `group`.
     pub pos: usize,
     pub group: Option<usize>,
+    /// The item to change instead of adding one (widgets only).
+    edit: Option<items::Place>,
+    /// What the list of widgets is narrowed down to.
+    search: items::WidgetSearch,
+}
+
+impl Draft {
+    pub fn new(item: Item, pos: usize, group: Option<usize>) -> Self {
+        Draft { item, pos, group, edit: None, search: Default::default() }
+    }
+}
+
+/// What the window opens with.
+#[derive(Default, Clone, PartialEq, Debug)]
+pub struct Start {
+    /// The selected item.
+    pub item: Option<usize>,
+    /// Adds an item of this kind at this place of the deck.
+    pub new: Option<(ItemKind, usize)>,
+    pub page: Option<Page>,
+    /// The deck to edit.
+    pub deck: Option<String>,
 }
 
 pub(crate) const FONT_SUGGESTIONS: [&str; 8] = [
@@ -140,6 +172,14 @@ pub(crate) struct SettingsApp {
     previewed: Config,
     preview_at: Instant,
     page: Page,
+    /// The deck whose items are edited. Not necessarily the one that the dock shows.
+    deck: String,
+    deck_history: decks::DeckHistory,
+    /// The deck that the user is asked about before it is removed.
+    doomed: String,
+    motion_preview: motion_preview::MotionPreview,
+    /// The hotkeys of the decks that Windows refused, and when the dock was asked.
+    refused_keys: Option<(Instant, Vec<i32>)>,
     /// Width of the content column this frame, and whether its cards go in two columns.
     col_w: f32,
     pub wide: bool,
@@ -166,7 +206,7 @@ pub(crate) struct SettingsApp {
     replacement: Option<Replacement>,
     new_ignore: String,
     dock_running: bool,
-    pub draft: Option<Draft>,
+    draft: Option<Draft>,
     pub icon_picker: Option<iconpick::Picker>,
     pub app_picker: Option<apppick::Picker>,
     pub web: items::WebFetcher,
@@ -218,15 +258,13 @@ impl SettingsApp {
     fn new(
         cfg: Config,
         config_file: ConfigFile,
-        item: Option<usize>,
-        new: Option<(ItemKind, usize)>,
-        page: Option<&str>,
+        start: Start,
         isolated: bool,
     ) -> Self {
         let lang = crate::i18n::apply(cfg.settings.language);
-        let selected = item
-            .filter(|&i| i < cfg.items.len())
-            .or(if cfg.items.is_empty() { None } else { Some(0) });
+        let deck = crate::dock::last_deck(&config_file)
+            .filter(|id| cfg.deck_index(id).is_some())
+            .unwrap_or_else(|| cfg.deck_id(0).to_string());
         let mut app = SettingsApp {
             saved: cfg.clone(),
             previewed: cfg.clone(),
@@ -237,11 +275,16 @@ impl SettingsApp {
             history: None,
             diagnostics: None,
             last_file_check: Instant::now(),
-            page: page.and_then(Page::from_arg).unwrap_or(Page::Items),
+            page: Page::Items,
+            deck,
+            deck_history: Default::default(),
+            doomed: String::new(),
+            motion_preview: Default::default(),
+            refused_keys: None,
             col_w: ONE_COLUMN_MAX,
             wide: false,
             search: String::new(),
-            selected,
+            selected: None,
             selected_child: None,
             structure_changed: false,
             thumbs: thumbs::Thumbs::new(),
@@ -277,27 +320,47 @@ impl SettingsApp {
             #[cfg(debug_assertions)]
             script: None,
         };
-        if let Some((kind, pos)) = new {
-            app.start_new(kind, pos);
-        }
+        app.select_first();
+        app.go_to(start);
         app
     }
 
-    /// Starts adding an item of `kind` at `pos` (asked for by the dock's menu).
+    /// Goes where the dock's menu asked for.
+    fn go_to(&mut self, start: Start) {
+        if let Some(deck) = &start.deck {
+            self.edit_deck(deck);
+        }
+        if let Some(page) = start.page {
+            self.page = page;
+            self.search.clear();
+        }
+        if let Some(i) = start.item.filter(|&i| i < self.cfg.items.len()) {
+            if self.view().place_of(i).is_none() {
+                let deck = self.cfg.items[i].deck_id().to_string();
+                self.edit_deck(&deck);
+            }
+            self.page = Page::Items;
+            self.search.clear();
+            self.selected = Some(i);
+            self.selected_child = None;
+        }
+        if let Some((kind, pos)) = start.new {
+            self.start_new(kind, pos);
+        }
+    }
+
+    /// Starts adding an item of `kind` at the place `pos` of the edited deck.
     fn start_new(&mut self, kind: ItemKind, pos: usize) {
         self.page = Page::Items;
         self.search.clear();
         let item = items::new_item(kind);
-        if matches!(kind, ItemKind::Web | ItemKind::Command | ItemKind::Keys | ItemKind::Shortcut) {
-            self.draft = Some(Draft {
-                item,
-                pos,
-                group: None,
-            });
+        if matches!(
+            kind,
+            ItemKind::Web | ItemKind::Command | ItemKind::Keys | ItemKind::Widget | ItemKind::Shortcut
+        ) {
+            self.draft = Some(Draft::new(item, pos, None));
         } else {
-            let pos = pos.min(self.cfg.items.len());
-            self.cfg.items.insert(pos, item);
-            self.selected = Some(pos);
+            self.selected = Some(self.cfg.insert_into_deck(&self.deck, pos, vec![item]));
             self.selected_child = None;
         }
     }
@@ -357,7 +420,9 @@ impl SettingsApp {
                 "設定が変更されました。履歴を開き直してください。",
             ));
         }
-        if self.cfg.items != cfg.items {
+        // Also a deck that is chosen for a widget can be gone.
+        let decks_changed = self.cfg.decks.list != cfg.decks.list;
+        if self.cfg.items != cfg.items || decks_changed {
             self.path_hint = None;
             // An explicit reload can replace the list even during a draft.
             // Never reuse its old group/slot index for the replacement list.
@@ -370,14 +435,12 @@ impl SettingsApp {
                     "一覧が置き換わりました。追加先を確認し、アイテムを再入力してください。",
                 ));
             }
-            self.selected = self
-                .selected
-                .filter(|&i| i < cfg.items.len())
-                .or_else(|| cfg.items.len().checked_sub(1));
             self.selected_child = None;
             self.icon_picker = None;
         }
-        self.cfg = cfg;
+        let place = self.selected_place();
+        let before = std::mem::replace(&mut self.cfg, cfg);
+        self.settle_deck(&before, place);
         self.mark_saved();
     }
 
@@ -478,9 +541,9 @@ impl SettingsApp {
             if self.shortcut_job.is_none()
                 && self.draft.is_none()
                 && self.target_edit.is_none()
-                && let Some((kind, pos)) = take_request()
+                && let Some(start) = take_request()
             {
-                self.start_new(kind, pos);
+                self.go_to(start);
             }
         }
         ctx.request_repaint_after(Duration::from_millis(1000));
@@ -534,9 +597,12 @@ impl SettingsApp {
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
+            // In a narrow window the icons make room for the search box.
+            let all: f32 = Page::ALL.iter().map(|p| ui::tab_width(ui, true, p.label()) + 4.0).sum();
+            let icons = all + 130.0 <= ui.available_width();
             for p in Page::ALL {
                 let sel = self.page == p && self.search.trim().is_empty();
-                if ui::tab(ui, sel, p.glyph(), p.label()).clicked() {
+                if ui::tab(ui, sel, icons.then(|| p.glyph()), p.label()).clicked() {
                     self.page = p;
                     self.search.clear();
                 }
@@ -675,7 +741,7 @@ impl SettingsApp {
                 }
             }
         }
-        let (title, body) = match kind {
+        let (title, mut body) = match kind {
             Confirm::Conflict => (
                 crate::i18n::tr("Configuration changed", "設定ファイルが変更されました"),
                 crate::i18n::tr(
@@ -704,6 +770,18 @@ impl SettingsApp {
                 crate::i18n::tr(
                     "All settings, including your dock items, will be restored to defaults. Continue?",
                     "アイテムを含むすべての設定が初期状態に戻ります。よろしいですか？",
+                )
+                .to_string(),
+            ),
+            Confirm::RemoveDeck => (
+                crate::i18n::tr("Delete Deck", "デッキを削除"),
+                self.removal_notice(),
+            ),
+            Confirm::ResetPage(Page::Decks) => (
+                crate::i18n::tr("Reset to Defaults", "初期値に戻す"),
+                crate::i18n::tr(
+                    "Reset motions, wheel switching, the name display and all deck hotkeys to their defaults. The decks and their items stay as they are. Continue?",
+                    "切り替えモーション・ホイール操作・デッキ名の表示・デッキ用のショートカットキーを初期値に戻します。デッキとアイテムはそのまま残ります。よろしいですか？",
                 )
                 .to_string(),
             ),
@@ -740,6 +818,9 @@ impl SettingsApp {
                 },
             ),
         };
+        if self.cfg.deck_count() > 1 && matches!(kind, Confirm::Import | Confirm::ResetAll) {
+            body += crate::i18n::tr(" This includes all decks.", "すべてのデッキが対象です。");
+        }
         let mut reload = false;
         let mut close = false;
         let mut ok = false;
@@ -761,11 +842,12 @@ impl SettingsApp {
                             .clicked();
                         return;
                     }
+                    let yes = match kind {
+                        Confirm::RemoveDeck => crate::i18n::tr("Delete", "削除"),
+                        _ => crate::i18n::tr("Yes", "はい"),
+                    };
                     if ui
-                        .add(
-                            egui::Button::new(crate::i18n::tr("Yes", "はい"))
-                                .min_size(Vec2::new(80.0, 26.0)),
-                        )
+                        .add(egui::Button::new(yes).min_size(Vec2::new(80.0, 26.0)))
                         .clicked()
                     {
                         ok = true;
@@ -830,14 +912,18 @@ impl SettingsApp {
                     self.cfg.settings.theme = theme;
                     self.cfg.settings.language = lang;
                     self.thumbs.clear();
-                    self.selected = Some(0);
-                    self.selected_child = None;
+                    self.deck = self.cfg.deck_id(0).to_string();
+                    self.select_first();
                     self.set_status(crate::i18n::tr(
                         "Restored all settings to defaults.",
                         "初期設定に戻しました。",
                     ));
                 }
                 Confirm::ResetPage(p) => self.reset_page(p),
+                Confirm::RemoveDeck => {
+                    let id = std::mem::take(&mut self.doomed);
+                    self.remove_deck(&id);
+                }
             }
         }
         if close || (kind != Confirm::Conflict && resp.should_close()) {
@@ -977,6 +1063,7 @@ impl eframe::App for SettingsApp {
                                 }
                                 match self.page {
                                     Page::Items => self.item_editor_area(ui),
+                                    Page::Decks => self.decks_page(ui),
                                     Page::Icons => self.icons_page(ui),
                                     Page::Running => self.running_page(ui),
                                     Page::Dock => self.dock_page(ui),
@@ -1081,6 +1168,7 @@ pub fn kind_from_arg(s: &str) -> ItemKind {
         "web" => ItemKind::Web,
         "command" => ItemKind::Command,
         "keys" => ItemKind::Keys,
+        "widget" => ItemKind::Widget,
         "group" => ItemKind::Group,
         _ => ItemKind::Shortcut,
     }
@@ -1091,37 +1179,66 @@ fn kind_to_arg(k: ItemKind) -> &'static str {
         ItemKind::Web => "web",
         ItemKind::Command => "command",
         ItemKind::Keys => "keys",
+        ItemKind::Widget => "widget",
         ItemKind::Group => "group",
         _ => "shortcut",
     }
 }
 
-/// A request to add an item, left for a settings window that is already open.
+/// What a second start wants, left for the settings window that is already open.
 fn request_path() -> std::path::PathBuf {
     crate::paths::data_dir().join("settings-new.request")
 }
 
-fn take_request() -> Option<(ItemKind, usize)> {
+impl Start {
+    /// One line for each thing. None if there is nothing to do but show the window.
+    fn request(&self) -> Option<String> {
+        let mut lines = Vec::new();
+        if let Some((kind, pos)) = self.new {
+            lines.push(format!("new {} {pos}", kind_to_arg(kind)));
+        }
+        if let Some(item) = self.item {
+            lines.push(format!("item {item}"));
+        }
+        if self.page == Some(Page::Decks) {
+            lines.push("page decks".into());
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        if let Some(deck) = &self.deck {
+            lines.push(format!("deck {deck}"));
+        }
+        Some(lines.join("\n"))
+    }
+
+    fn from_request(text: &str) -> Start {
+        let mut start = Start::default();
+        for (what, rest) in text.lines().filter_map(|line| line.split_once(' ')) {
+            match what {
+                "new" => {
+                    let (kind, pos) = rest.split_once(' ').unwrap_or((rest, ""));
+                    start.new = Some((kind_from_arg(kind), pos.parse().unwrap_or(usize::MAX)));
+                }
+                "item" => start.item = rest.parse().ok(),
+                "page" => start.page = Page::from_arg(rest),
+                "deck" => start.deck = Some(rest.into()),
+                _ => {}
+            }
+        }
+        start
+    }
+}
+
+fn take_request() -> Option<Start> {
     let path = request_path();
     let text = std::fs::read_to_string(&path).ok()?;
     let _ = std::fs::remove_file(&path);
-    let mut parts = text.split_whitespace();
-    let kind = kind_from_arg(parts.next()?);
-    let pos = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(usize::MAX);
-    Some((kind, pos))
+    Some(Start::from_request(&text))
 }
 
-/// Opens the settings window. `item` selects an item; `new` starts adding an item of
-/// that kind at that position (from the dock's menu).
-pub fn run(
-    item: Option<usize>,
-    new: Option<(ItemKind, usize)>,
-    page: Option<&str>,
-    ui_script: Option<&str>,
-) {
+/// Opens the settings window.
+pub fn run(start: Start, ui_script: Option<&str>) {
     // A window driven by a test script (debug builds) stays out of the way: it opens in
     // the background, under another title, and talks to no dock.
     #[cfg(debug_assertions)]
@@ -1134,8 +1251,8 @@ pub fn run(
     let isolated = script.is_some();
     if !isolated {
         if focus_existing() {
-            if let Some((kind, pos)) = new {
-                let _ = std::fs::write(request_path(), format!("{} {}", kind_to_arg(kind), pos));
+            if let Some(request) = start.request() {
+                let _ = std::fs::write(request_path(), request);
             }
             return;
         }
@@ -1177,7 +1294,7 @@ pub fn run(
         viewport,
         ..Default::default()
     };
-    let mut app = SettingsApp::new(cfg, file, item, new, page, isolated);
+    let mut app = SettingsApp::new(cfg, file, start, isolated);
     app.transparent_window = transparent;
     #[cfg(debug_assertions)]
     {
@@ -1202,5 +1319,25 @@ pub fn run(
     }
     if !isolated {
         crate::ipc::notify_settings_open(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_to_the_open_window_keeps_all_it_asks_for() {
+        for start in [
+            Start { new: Some((ItemKind::Widget, 3)), deck: Some("d1f".into()), ..Default::default() },
+            Start { page: Some(Page::Decks), deck: Some("a b".into()), ..Default::default() },
+            Start { item: Some(4), deck: Some(MAIN_DECK.into()), ..Default::default() },
+        ] {
+            assert_eq!(Start::from_request(&start.request().unwrap()), start);
+        }
+        // Just showing the window does not change what is edited in it.
+        let plain = Start { deck: Some("d1f".into()), ..Default::default() };
+        assert_eq!(plain.request(), None);
+        assert_eq!(Start::from_request("new\nnew bogus x\nitem x\nwhat 1").item, None);
     }
 }

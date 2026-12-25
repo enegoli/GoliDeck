@@ -565,7 +565,11 @@ impl Dock {
         let Some(stack) = self.cfg.items.get(idx).filter(|i| i.kind.is_container()) else {
             return;
         };
-        let browse = Browse::new(stack);
+        let mut stack = stack.clone();
+        for child in stack.children.iter_mut().filter(|c| c.kind == ItemKind::Widget) {
+            child.title = self.cfg.item_title(child).into_owned();
+        }
+        let browse = Browse::new(&stack);
         let Some(anchor) = self.stack_anchor(idx) else {
             return;
         };
@@ -1139,6 +1143,9 @@ impl Dock {
                 self.press_keys(owner, &item);
                 None
             }
+            // Only a registered one. A folder contains none.
+            ItemKind::Widget if child.is_some() => self.run_widget(owner, &item),
+            ItemKind::Widget => None,
             ItemKind::Separator | ItemKind::ScrollBoundary | ItemKind::Stack | ItemKind::Group => {
                 None
             }
@@ -1198,7 +1205,11 @@ impl Dock {
                 let k = req.child?;
                 if valid(&self.cfg) && k < self.cfg.items[owner].children.len() {
                     self.modify_config(|c| {
-                        let it = c.items[owner].children.remove(k);
+                        let group = &mut c.items[owner];
+                        let mut it = group.children.remove(k);
+                        // It stays where the group is: in its deck or among the shared items.
+                        it.deck.clone_from(&group.deck);
+                        it.shared = group.shared;
                         c.items.insert(owner + 1, it);
                     });
                 }

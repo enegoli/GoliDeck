@@ -127,6 +127,7 @@ impl ImageLoader {
                 v
             }
             ItemKind::Keys => vec![KEYS_ICON.into(), GENERIC_PROGRAM.into()],
+            ItemKind::Widget => vec![crate::widget_icons::spec(&item.widget)],
             ItemKind::Stack => vec![format!("shell:{target}"), STACK_ICON.into()],
             ItemKind::Group => vec![STACK_ICON.into()],
         }
@@ -177,6 +178,11 @@ impl ImageLoader {
     /// `load_spec` with a color for icons from the icon library.
     pub fn load_spec_colored(&self, spec: &str, px: u32, color: &str) -> Result<IWICBitmapSource> {
         let spec = spec.trim();
+        if let Some(key) = spec.strip_prefix(crate::widget_icons::PREFIX) {
+            // White is what icons have until a color is chosen.
+            let color = crate::config::try_parse_color(color).filter(|rgb| *rgb != [255; 3]);
+            return self.from_svg(&crate::widget_icons::svg(key, color.is_none()), px, color);
+        }
         if let Some(id) = spec.strip_prefix("lib:") {
             let rgb = crate::config::try_parse_color(color).unwrap_or([255, 255, 255]);
             let svg = crate::iconlib::load_svg(id).ok_or_else(|| err("icon not in the cache"))?;

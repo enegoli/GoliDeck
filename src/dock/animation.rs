@@ -231,6 +231,7 @@ impl Dock {
 
     fn engaged(&self) -> bool {
         self.hovering
+            || self.transition.is_some()
             || self.settings_open
             || self.modal_open
             || self.drag.is_some()
@@ -242,7 +243,11 @@ impl Dock {
 
     /// Magnification only while hovering and no stack is open.
     fn zoom_target(&self) -> f32 {
-        if self.hovering && self.stack.is_none() && self.cfg.icons.zoom_effect != ZoomEffect::None {
+        if self.hovering
+            && self.stack.is_none()
+            && self.transition.is_none()
+            && self.cfg.icons.zoom_effect != ZoomEffect::None
+        {
             1.0
         } else {
             0.0
@@ -260,6 +265,7 @@ impl Dock {
             0.0
         };
         self.needs_redraw
+            || self.transition.is_some()
             || (self.zoom - target_zoom).abs() > 1e-4
             || (self.reveal - target_reveal).abs() > 1e-4
             || !self.effects.is_empty()
@@ -280,7 +286,9 @@ impl Dock {
         let now = Instant::now();
         let dt = now.duration_since(self.last_update).as_secs_f32().min(0.1);
         self.last_update = now;
-        let p = cursor_pos();
+        self.update_transition(now);
+        // Tests must not depend on where the pointer happens to be.
+        let p = if self.offscreen { POINT { x: -1_000_000, y: -1_000_000 } } else { cursor_pos() };
         let (along, cross) = self.to_axes(p.x, p.y);
         let suppressed = self.suppressed();
 
@@ -345,6 +353,8 @@ impl Dock {
         let hide_dur = self.cfg.behavior.auto_hide_duration_ms.max(1) as f32 / 1000.0;
         if approach(&mut self.reveal, target_reveal, dt / hide_dur) {
             self.needs_redraw = true;
+            // It leaves as the deck that was on its way in.
+            self.finish_transition();
         }
         let target_zoom = if self.reveal > 0.99 {
             self.zoom_target()
@@ -436,6 +446,7 @@ impl Dock {
             return;
         }
         self.window_visible = show;
+        self.finish_transition();
         unsafe {
             if show {
                 self.full_present = true;
