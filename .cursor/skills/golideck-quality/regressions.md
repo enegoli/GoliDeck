@@ -32,6 +32,12 @@
 - 実機：非対応のショートカットと消えたフォルダのスタックにダミーファイルをドロップする。拒否理由が見え、成功演出が出ず、ファイルの場所と内容が変わらないこと。通常クリックとは別に判定する。ストアアプリはアイコン表示と起動の両方を確認する。
 - 関連：[ドロップ時の通知](https://github.com/enegoli/GoliDeck/issues/5)。
 
+## ショートカットキーのアイテム
+
+- 自動：`chords_press_modifiers_first_and_hold_up_to_eight_keys`、`chords_reject_what_is_not_a_key`、`every_pressed_key_is_released_again`、`signs_follow_the_keyboard_layout`、`navigation_keys_are_not_those_of_the_keypad`。途中で Windows に拒否されても、押したキーは必ず離すこと。
+- 明示指定（デスクトップにキーを送るので `-Deep` には含めない）：`another_program_gets_six_keys_at_once_and_none_stays_down`。
+- 実機：メモ帳などを手前にして、ドックとグループの両方から登録したキーを押す。どちらも元のウィンドウに届くこと。Shift や Ctrl を押したままクリックしたときは、離すまで待ってから送ること。PowerToys の Color Picker（`Win+Shift+C`）が開き、スタートメニューが開かないこと。
+
 ## ラベルとアイコン
 
 - 自動：`label_mode_preserves_old_settings_and_round_trips` と `-RenderSmoke`。上下左右で静止時の「ホバー時のみ」と「常に非表示」が同じ、「常に表示」は異なること。ホバー中の「ホバー時のみ」と「常に非表示」は異なること。

@@ -29,13 +29,16 @@ pub enum ItemKind {
     Web,
     /// A command as typed into "Run" (Win+R): `cmd`, `services.msc`, `ms-settings:` ...
     Command,
+    /// Presses a key combination (`target`, such as `Win+Shift+C`).
+    Keys,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 10] = [
+    pub const ALL: [ItemKind; 11] = [
         ItemKind::Shortcut,
         ItemKind::Web,
         ItemKind::Command,
+        ItemKind::Keys,
         ItemKind::Group,
         ItemKind::Stack,
         ItemKind::Separator,
@@ -45,10 +48,11 @@ impl ItemKind {
         ItemKind::Quit,
     ];
     /// Kinds that can be put into a group.
-    pub const IN_GROUP: [ItemKind; 6] = [
+    pub const IN_GROUP: [ItemKind; 7] = [
         ItemKind::Shortcut,
         ItemKind::Web,
         ItemKind::Command,
+        ItemKind::Keys,
         ItemKind::RecycleBin,
         ItemKind::Settings,
         ItemKind::Quit,
@@ -65,6 +69,7 @@ impl ItemKind {
             ItemKind::Group => tr("Group", "グループ"),
             ItemKind::Web => tr("Web Page", "Web ページ"),
             ItemKind::Command => tr("Command", "コマンド"),
+            ItemKind::Keys => tr("Keyboard Shortcut", "ショートカットキー"),
         }
     }
     /// Stack or group: pops up a list of items.
@@ -173,7 +178,7 @@ pub enum StyleScope {
 pub struct Item {
     pub kind: ItemKind,
     pub title: String,
-    /// File, folder, URL or shell path (`::{CLSID}`, `shell:...`).
+    /// File, folder, URL, shell path (`::{CLSID}`, `shell:...`) or key combination.
     pub target: String,
     /// A picked file can literally be named `%OS%.lnk`. Typed paths still expand variables.
     #[serde(skip_serializing_if = "is_default")]
@@ -270,6 +275,14 @@ impl Item {
             ..Default::default()
         }
     }
+    pub fn keys(title: impl Into<String>, chord: impl Into<String>) -> Self {
+        Item {
+            kind: ItemKind::Keys,
+            title: title.into(),
+            target: chord.into(),
+            ..Default::default()
+        }
+    }
     pub fn display_title(&self) -> String {
         match self.kind {
             ItemKind::Separator => "――――".into(),
@@ -283,6 +296,7 @@ impl Item {
                 file_name_of(self.target.trim()).unwrap_or_else(|| tr("Stack", "スタック").into())
             }
             ItemKind::Shortcut | ItemKind::Web | ItemKind::Command => self.target.clone(),
+            ItemKind::Keys => crate::hotkey::tidy_chord(&self.target),
         }
     }
     /// Stack whose contents come from a folder.

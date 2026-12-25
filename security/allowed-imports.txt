@@ -358,6 +358,7 @@ user32.dll!ReleaseCapture
 user32.dll!ReleaseDC
 user32.dll!RemovePropW
 user32.dll!ScreenToClient
+# Items that press a key combination when clicked.
 user32.dll!SendInput
 user32.dll!SendMessageTimeoutW
 user32.dll!SendMessageW

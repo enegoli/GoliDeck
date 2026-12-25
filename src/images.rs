@@ -29,6 +29,8 @@ pub const STACK_ICON: &str = r"%SystemRoot%\System32\imageres.dll?-3";
 const GENERIC_FILE: &str = r"%SystemRoot%\System32\shell32.dll?0";
 /// Fallback picture of a program.
 const GENERIC_PROGRAM: &str = r"%SystemRoot%\System32\imageres.dll?-15";
+/// Default picture of a key combination: a screen and a keyboard.
+const KEYS_ICON: &str = r"%SystemRoot%\System32\shell32.dll?173";
 /// Fallback picture of a web page: a globe.
 const GLOBE_ICON: &str = r"%SystemRoot%\System32\shell32.dll?13";
 
@@ -124,6 +126,7 @@ impl ImageLoader {
                 v.push(GENERIC_PROGRAM.into());
                 v
             }
+            ItemKind::Keys => vec![KEYS_ICON.into(), GENERIC_PROGRAM.into()],
             ItemKind::Stack => vec![format!("shell:{target}"), STACK_ICON.into()],
             ItemKind::Group => vec![STACK_ICON.into()],
         }

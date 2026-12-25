@@ -204,6 +204,11 @@ try {
             'dock::launch::tests::rejected_drops_warn_but_ordinary_clicks_do_not'
             'dock::launch::tests::extracts_apps_folder_aumid_for_activation'
             'config::style::tests::label_mode_preserves_old_settings_and_round_trips'
+            'hotkey::tests::chords_press_modifiers_first_and_hold_up_to_eight_keys'
+            'hotkey::tests::chords_reject_what_is_not_a_key'
+            'dock::send_keys::tests::every_pressed_key_is_released_again'
+            'dock::send_keys::tests::signs_follow_the_keyboard_layout'
+            'config::tests::key_items_survive_restart_and_stay_in_groups'
         )
     }
 

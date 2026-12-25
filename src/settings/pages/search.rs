@@ -10,7 +10,7 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
         Page::Items,
         "Items",
         "アイテム",
-        "add remove reorder app shortcut check path web url command group stack separator recycle bin scroll boundary 追加 削除 並べ替え アプリ ショートカット リンク先 パスを確認 コマンド グループ スタック 区切り線 ごみ箱 スクロール境界",
+        "add remove reorder app shortcut check path web url command keyboard hotkey keys powertoys group stack separator recycle bin scroll boundary 追加 削除 並べ替え アプリ ショートカット リンク先 パスを確認 コマンド ショートカットキー キーボード グループ スタック 区切り線 ごみ箱 スクロール境界",
     ),
     (
         Page::Items,

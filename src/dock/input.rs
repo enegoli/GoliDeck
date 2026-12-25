@@ -301,7 +301,18 @@ impl Dock {
                 self.activate_running(idx, None);
                 None
             }
+            ItemKind::Keys => {
+                self.press_keys(idx, &item);
+                None
+            }
         }
+    }
+
+    /// Clicked at `idx`, or in the group there. Never a matter of running windows.
+    pub(super) fn press_keys(&mut self, idx: usize, item: &Item) {
+        self.start_effect(idx);
+        self.return_focus();
+        launch::launch(item, Vec::new());
     }
 
     pub(super) fn item_or_child(&self, idx: usize, child: Option<usize>) -> Option<&Item> {

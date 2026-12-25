@@ -288,7 +288,7 @@ impl SettingsApp {
         self.page = Page::Items;
         self.search.clear();
         let item = items::new_item(kind);
-        if matches!(kind, ItemKind::Web | ItemKind::Command | ItemKind::Shortcut) {
+        if matches!(kind, ItemKind::Web | ItemKind::Command | ItemKind::Keys | ItemKind::Shortcut) {
             self.draft = Some(Draft {
                 item,
                 pos,
@@ -1080,6 +1080,7 @@ pub fn kind_from_arg(s: &str) -> ItemKind {
     match s {
         "web" => ItemKind::Web,
         "command" => ItemKind::Command,
+        "keys" => ItemKind::Keys,
         "group" => ItemKind::Group,
         _ => ItemKind::Shortcut,
     }
@@ -1089,6 +1090,7 @@ fn kind_to_arg(k: ItemKind) -> &'static str {
     match k {
         ItemKind::Web => "web",
         ItemKind::Command => "command",
+        ItemKind::Keys => "keys",
         ItemKind::Group => "group",
         _ => "shortcut",
     }

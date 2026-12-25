@@ -16,8 +16,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, KillTimer, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetTimer, SetWindowPos,
+    GetForegroundWindow, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, KillTimer, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowPos,
 };
 use windows::core::{HSTRING, w};
 
@@ -297,6 +297,8 @@ pub struct Dock {
     pub(super) desktop_marker: Option<super::desktop::Marker>,
     pub(crate) recycle_full: bool,
     pub(crate) hotkey_registered: bool,
+    /// The window of another program that last had the focus.
+    pub(super) last_foreground: isize,
     pub(crate) reload_msg: u32,
     pub(crate) settings_msg: u32,
     pub(crate) taskbar_msg: u32,
@@ -426,6 +428,7 @@ impl Dock {
             desktop_marker: None,
             recycle_full: false,
             hotkey_registered: false,
+            last_foreground: unsafe { GetForegroundWindow() }.0 as isize,
             reload_msg: crate::ipc::reload_message(),
             settings_msg: crate::ipc::settings_message(),
             taskbar_msg: unsafe {

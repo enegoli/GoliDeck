@@ -2,7 +2,10 @@
 
 ## 未リリース / Unreleased
 
+- ショートカットキーをアイコンとして登録できます。クリックすると、`Win+Shift+C` のように登録したキーを同時に押します。修飾キーを含めて 8 キーまで同時に押せます。PowerToys や Windows のよく使うキーは一覧から選べます。グループにも入れられます。
 - [#23](https://github.com/enegoli/GoliDeck/issues/23) 48 px 以下のアイコンしか持たないアプリが、薄い枠の中央に小さく表示される問題を直しました。ほかのアイコンと同じ大きさで表示します。
+
+Keyboard shortcuts can be added as icons. Clicking one presses its keys together, such as `Win+Shift+C`, with up to eight keys including modifiers. Common PowerToys and Windows shortcuts can be picked from a list, and groups can contain them too.
 
 Programs whose largest icon is 48 px or smaller no longer appear as a tiny icon inside a faint square frame. The icon now fills its slot like the others.
 
