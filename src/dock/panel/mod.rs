@@ -27,14 +27,15 @@ use super::gfx::{Bitmap, Surface, rectf};
 use super::glass::{BlurRegion, BlurShape};
 use super::shapes::{GlassLook, glass_background_for_edge};
 use super::state::{Action, Dock, Geom};
+use super::tiles::panel_tint;
 use super::window_list::colors::{HIGHLIGHT, colors};
 use super::{DOCK_HWND, SlotRef, WM_APP_PANEL_CLOSE, WM_MOUSELEAVE, key_down, lparam_point, run_action, track_mouse_leave, with_dock};
-use crate::config::{BlurMode, Edge, Widget, WidgetPanel};
+use crate::config::{BlurMode, Edge, ItemKind, Widget, WidgetPanel};
 use crate::live::desk::Desk;
 use crate::live::Order;
 use crate::scene::paint::{Place, Touch};
 use crate::scene::theme::{Theme, solid};
-use crate::scene::slider_value;
+use crate::scene::{Rgb, slider_value};
 
 const CLASS: PCWSTR = w!("GoliDeck.Panel");
 /// Typed text is saved when the keyboard rests this long.
@@ -48,6 +49,17 @@ const MARGIN: f32 = 8.0;
 const STEP: f32 = 0.02;
 
 static PANEL_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Everything the picture of the pane depends on.
+#[derive(PartialEq)]
+struct PaneKey {
+    h: i32,
+    scale: f32,
+    opacity: f32,
+    dark: bool,
+    light: bool,
+    tint: Option<Rgb>,
+}
 
 pub(crate) struct Panel {
     /// The item it belongs to. Its index can change.
@@ -65,7 +77,7 @@ pub(crate) struct Panel {
     wheel: i32,
     hwnd: HWND,
     surface: Surface,
-    pane: Option<((i32, u32), Bitmap)>,
+    pane: Option<(PaneKey, Bitmap)>,
     /// The pane without its shadow, on the screen.
     bounds: RECT,
     scale: f32,
@@ -276,20 +288,26 @@ impl Dock {
         self.tiles.transparency && !self.cfg.effects.lightweight
     }
 
+    /// The color that the user has chosen for its glass.
+    fn panel_tint(&self) -> Option<Rgb> {
+        let item = self.panel_owner().and_then(|i| self.cfg.items.get(i)).filter(|i| i.kind == ItemKind::Widget);
+        panel_tint(&self.cfg, item)
+    }
+
     fn panel_opacity(&self) -> f32 {
         let wished = self.cfg.widgets.panel_opacity as f32 / 100.0;
         if self.panel_blurred() { wished } else { solid(wished) }
     }
 
     fn panel_theme(&self) -> Theme {
-        Theme::panel(self.dark, self.panel_opacity())
+        Theme::panel(self.dark, self.panel_tint(), self.panel_opacity())
     }
 
     fn paint_panel(&mut self) {
         let theme = self.panel_theme();
         let opacity = self.panel_opacity();
         let light = self.cfg.effects.lightweight;
-        let dark = self.dark;
+        let (dark, tint) = (self.dark, self.panel_tint());
         Field::set_colors(theme.text, theme.field);
         let Some(panel) = &mut self.panel else { return };
         let pad = panel.pad();
@@ -299,12 +317,12 @@ impl Dock {
             return;
         }
         let radius = RADIUS * panel.scale;
-        let key = (h, panel.scale.to_bits() ^ opacity.to_bits() ^ u32::from(dark) ^ u32::from(light) << 1);
+        let key = PaneKey { h, scale: panel.scale, opacity, dark, light, tint };
         if panel.pane.as_ref().is_none_or(|(k, _)| *k != key) {
-            let c = colors(dark, None, opacity);
+            let c = colors(dark, tint, opacity);
             let look = GlassLook {
                 tint: c.body,
-                custom_tint: false,
+                custom_tint: tint.is_some(),
                 // Windows sends clicks on fully transparent pixels to the window below.
                 tint_alpha: opacity.max(0.01),
                 highlight: HIGHLIGHT,
@@ -347,7 +365,8 @@ impl Dock {
             bottom: b.bottom as f32 - 1.0,
             shape: BlurShape::Rounded(RADIUS * panel.scale - 1.0),
         };
-        self.windows_backdrop.borrow_mut().update(BlurMode::Blur, self.dark, &[region], panel.hwnd);
+        let dark = self.panel_theme().dark;
+        self.windows_backdrop.borrow_mut().update(BlurMode::Blur, dark, &[region], panel.hwnd);
     }
 
     fn field_place(panel: &Panel) -> Option<RECT> {
@@ -926,7 +945,7 @@ mod offscreen_tests {
     use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 
     use super::*;
-    use crate::config::{Config, Item, WidgetAction, WidgetLook, tests::file_at};
+    use crate::config::{Config, IconShape, IconStyle, Item, WidgetAction, WidgetLook, tests::file_at};
     use crate::dock::widgets::Job;
     use crate::live::{Live, Update};
     use crate::scene::Rect;
@@ -1020,9 +1039,10 @@ mod offscreen_tests {
         let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
         let actions: Vec<WidgetAction> = WidgetAction::ALL.into_iter().filter(|a| a.panel().is_some() || a.is_wide()).collect();
         for (n, actions) in actions.chunks(11).enumerate() {
+            let transparency = n > 0;
             for look in WidgetLook::ALL {
                 for edge in [Edge::Bottom, Edge::Left] {
-                    let dock = dock_with(actions.iter().copied().map(widget).collect(), |cfg| {
+                    let mut dock = dock_with(actions.iter().copied().map(widget).collect(), |cfg| {
                         cfg.widgets.look = look;
                         cfg.position.edge = edge;
                     });
@@ -1033,9 +1053,96 @@ mod offscreen_tests {
                         let want = dock.geom.size * tile.scene.w / tile.scene.h + dock.geom.spacing;
                         assert!((slot.len - want).abs() < 0.5, "{:?}: {} for {want}", actions[*i], slot.len);
                     }
-                    save(&dock, &format!("dock-{n}-{look:?}-{edge:?}.png").to_lowercase(), &dock.gfx.surf);
+                    for dark in [false, true] {
+                        (dock.dark, dock.tiles.transparency) = (dark, transparency);
+                        dock.tiles_changed();
+                        dock.frame();
+                        let mode = if dark { "dark" } else { "light" };
+                        save(&dock, &format!("dock-{mode}-{n}-{look:?}-{edge:?}.png").to_lowercase(), &dock.gfx.surf);
+                    }
                 }
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "Offscreen Windows dock with WIC and DirectWrite"]
+    fn a_background_of_its_own_changes_neither_size_nor_content_of_a_widget() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        let actions = [
+            WidgetAction::Volume,
+            WidgetAction::NowPlaying,
+            WidgetAction::Clock,
+            WidgetAction::Weather,
+            WidgetAction::System,
+            WidgetAction::Calendar,
+            WidgetAction::QuickSettings,
+        ];
+        let colors = ["", "#FFFFFF", "#000000", "#2F6FED", "#D9730D", "#7A4CE0", "#1F9D55"];
+        for edge in [Edge::Bottom, Edge::Left] {
+            let dock = |own: Option<IconShape>| {
+                let items = actions.iter().zip(colors).map(|(a, color)| {
+                    let mut item = widget(*a);
+                    if let Some(shape) = own {
+                        let style = IconStyle { shape, bg_color: color.into(), bg_opacity: 60, ..Default::default() };
+                        item.set_style_overrides(&style, true, false);
+                    }
+                    item
+                });
+                dock_with(items.collect(), |cfg| cfg.position.edge = edge)
+            };
+            let common = dock(None);
+            save(&common, &format!("own-{edge:?}-common.png").to_lowercase(), &common.gfx.surf);
+            for shape in IconShape::ALL {
+                let own = dock(Some(shape));
+                save(&own, &format!("own-{edge:?}-{shape:?}.png").to_lowercase(), &own.gfx.surf);
+                let places = |d: &Dock| d.layout.slots.iter().map(|s| (s.start, s.len)).collect::<Vec<_>>();
+                assert_eq!(places(&own), places(&common), "{shape:?} {edge:?}");
+                for i in 0..actions.len() {
+                    let tile = |d: &Dock| {
+                        let icon = d.icons[i].as_ref().unwrap();
+                        let picture = icon.small.as_ref().unwrap();
+                        let nodes: Vec<Rect> = icon.tile.as_ref().unwrap().scene.nodes.iter().map(|n| n.rect).collect();
+                        (nodes, picture.size(), picture.pixels().to_vec())
+                    };
+                    let ((nodes, size, picture), (own_nodes, own_size, own_picture)) = (tile(&common), tile(&own));
+                    assert_eq!((nodes, size), (own_nodes, own_size), "{:?} {shape:?} {edge:?}", actions[i]);
+                    assert_ne!(picture, own_picture, "{:?} {shape:?} {edge:?}", actions[i]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Offscreen Windows dock with WIC and DirectWrite"]
+    fn a_change_of_the_look_reaches_the_dock_and_the_open_panel() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        let items: Vec<Item> = [WidgetAction::Volume, WidgetAction::Clock, WidgetAction::Weather, WidgetAction::Timer].map(widget).into();
+        let mut dock = dock(items);
+        open(&mut dock, WidgetAction::Volume);
+        let shown = |d: &Dock| {
+            let tile = |i: usize| d.icons[i].as_ref().unwrap().small.as_ref().unwrap().pixels().to_vec();
+            (tile(0), tile(1), d.panel.as_ref().unwrap().surface.pixels().to_vec())
+        };
+        let mut last = shown(&dock);
+        for (name, change) in [
+            ("black", (|c| c.widgets.color = "#000000".into()) as fn(&mut Config)),
+            ("white", |c| c.widgets.color = "#FFFFFF".into()),
+            ("dense", |c| c.widgets.opacity = Some(85)),
+            ("round", |c| c.widgets.corner = 50),
+            ("blue", |c| c.widgets.color = "#2F6FED".into()),
+        ] {
+            let mut cfg = dock.cfg.clone();
+            change(&mut cfg);
+            dock.apply_config(cfg);
+            dock.frame();
+            save(&dock, &format!("look-{name}.png"), &dock.gfx.surf);
+            save(&dock, &format!("look-{name}-panel.png"), &dock.panel.as_ref().unwrap().surface);
+            let now = shown(&dock);
+            assert!(now.0 != last.0 && now.1 != last.1, "{name}: tiles");
+            let same = matches!(name, "dense" | "round");
+            assert_eq!(now.2 == last.2, same, "{name}: panel");
+            last = now;
         }
     }
 

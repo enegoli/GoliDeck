@@ -12,7 +12,9 @@ use windows::Win32::UI::WindowsAndMessaging::{KillTimer, MB_ICONINFORMATION, Set
 use super::gfx::Bitmap;
 use super::state::{Dock, IconRes};
 use super::{TIMER_TILES, glass};
-use crate::config::{BlurMode, DockBackground, IconColorMode, Item, ItemKind, Widget, WidgetAction, try_parse_color};
+use crate::config::{
+    Config, IconColorMode, IconShape, IconStyle, Item, ItemKind, Widget, WidgetAction, WidgetLook, try_parse_color,
+};
 use golideck_core::timers::Countdown;
 
 use crate::face::{self, Context};
@@ -23,6 +25,7 @@ use crate::live::{Hub, Order, Topic, panel_topics, topics_of};
 use crate::scene::Scene;
 use crate::scene::paint::{Painter, Place, Touch};
 use crate::scene::theme::Theme;
+use crate::widget_icons::category_color;
 use crate::widget_os::{Sound, Track};
 
 /// How long the end of a timer stays on the dock.
@@ -31,6 +34,8 @@ const RANG_FOR: Duration = Duration::from_secs(8);
 /// What is drawn instead of an icon.
 pub(crate) struct Tile {
     pub(crate) scene: Scene<Track>,
+    /// Its ground, described like the background of an icon.
+    pub(crate) style: IconStyle,
     /// Everything its picture depends on.
     shown: String,
 }
@@ -82,14 +87,50 @@ impl Tiles {
     }
 }
 
-/// The widget as the dock shows it, if it is a tile. An own picture or background of an item
-/// replaces the tile. On an upright dock there is only room for square ones.
+/// The widget as the dock shows it, if it is a tile. An own picture of an item replaces the
+/// tile. On an upright dock there is only room for square ones.
 pub(crate) fn tile_widget(item: &Item, across: bool) -> Option<Widget> {
-    let is_tile = item.kind == ItemKind::Widget
-        && item.icon.is_empty()
-        && item.custom_background().is_none()
-        && item.widget.action().is_some();
+    let is_tile = item.kind == ItemKind::Widget && item.icon.is_empty() && item.widget.action().is_some();
     is_tile.then(|| Widget { compact: item.widget.compact || !across, ..item.widget.clone() })
+}
+
+/// Whether what is behind the common tile is blurred. `transparency`: Windows shows its
+/// transparency effects.
+pub(crate) fn tiles_blurred(cfg: &Config, transparency: bool) -> bool {
+    (transparency || cfg.widgets.live_refraction) && !cfg.effects.lightweight
+}
+
+/// The ground that this widget has without a look of its own.
+pub(crate) fn common_tile(cfg: &Config, widget: &Widget, transparency: bool) -> IconStyle {
+    let [r, g, b] = category_color(face::category(widget));
+    cfg.widgets.tile(&format!("#{r:02X}{g:02X}{b:02X}"), tiles_blurred(cfg, transparency))
+}
+
+/// The ground of a widget: its own one, or that of all widgets.
+pub(crate) fn tile_style(cfg: &Config, item: &Item, transparency: bool) -> IconStyle {
+    item.custom_background().cloned().unwrap_or_else(|| common_tile(cfg, &item.widget, transparency))
+}
+
+/// Colors of a widget on a `dark` or light dock. A color for text and signs can come from the
+/// widget itself, from the look of all widgets, or from that of all icons.
+pub(crate) fn tile_theme(cfg: &Config, item: &Item, dark: bool, transparency: bool) -> Theme {
+    let mono = |style: &IconStyle| {
+        (style.color_mode == IconColorMode::Mono).then(|| try_parse_color(&style.color)).flatten()
+    };
+    let ink = item
+        .custom_image()
+        .and_then(mono)
+        .or_else(|| try_parse_color(&cfg.widgets.text_color))
+        .or_else(|| mono(&cfg.icon_style));
+    Theme::tile(tile_style(cfg, item, transparency), dark, ink)
+}
+
+/// The color of the glass of a widget's panel: that of its tile, if the user has chosen one.
+pub(crate) fn panel_tint(cfg: &Config, item: Option<&Item>) -> Option<[u8; 3]> {
+    let own = item.and_then(Item::custom_background).filter(|s| s.shape != IconShape::None && !s.gradient);
+    let color = own.map_or(&cfg.widgets.color, |s| &s.bg_color);
+    let common = own.is_none() && cfg.widgets.look != WidgetLook::Glass;
+    try_parse_color(color).filter(|_| !common)
 }
 
 impl Dock {
@@ -104,25 +145,8 @@ impl Dock {
         widget.map_or(1.0, |w| (face::HEIGHT * w.aspect()).round() / face::HEIGHT)
     }
 
-    fn tile_theme(&self, widget: &Widget) -> Theme {
-        // One color for all icons of the dock, if the user chose that.
-        let style = &self.cfg.icon_style;
-        let ink = (style.color_mode == IconColorMode::Mono).then(|| try_parse_color(&style.color)).flatten();
-        let theme = Theme::face(self.cfg.widgets.look, face::category(widget), !self.light_theme(), ink);
-        if self.tiles_blurred() { theme } else { theme.without_blur() }
-    }
-
-    /// Whether the tiles lie on blurred glass.
-    fn tiles_blurred(&self) -> bool {
-        self.tiles.transparency
-            && !self.cfg.effects.lightweight
-            && self.cfg.glass.blur != BlurMode::None
-            && self.effective_background() == DockBackground::Glass
-    }
-
-    fn describe(&self, scene: &Scene<Track>, touch: Touch) -> String {
-        let (look, light, blurred) = (self.cfg.widgets.look, self.light_theme(), self.tiles_blurred());
-        format!("{:?}{touch:?}{look:?}{light}{blurred}", scene.nodes)
+    fn describe(scene: &Scene<Track>, theme: &Theme, touch: Touch) -> String {
+        format!("{:?}{touch:?}{:?}{:?}", scene.nodes, theme.ground, theme.text)
     }
 
     /// None if this item is not a tile.
@@ -130,7 +154,7 @@ impl Dock {
         let widget = self.tile_of(item)?;
         let scene = face::face(&widget, &self.tiles.context())?;
         let touch = self.tiles.touch.filter(|(i, _)| Some(*i) == idx).map(|(_, t)| t).unwrap_or_default();
-        let theme = self.tile_theme(&widget);
+        let theme = tile_theme(&self.cfg, item, !self.light_theme(), self.tiles.transparency);
         let draw = |px: f32| {
             let scale = px / scene.h;
             let mut image = Bitmap::empty((scene.w * scale).round().max(1.0) as u32, px.round().max(1.0) as u32);
@@ -142,8 +166,9 @@ impl Dock {
         let zoom = self.geom.zoom_size.max(size);
         let small = Some(draw(size));
         let large = (zoom > size).then(|| draw(zoom));
-        let shown = self.describe(&scene, touch);
-        Some(IconRes::tile(key, small, large, Tile { scene, shown }))
+        let shown = Self::describe(&scene, &theme, touch);
+        let style = theme.ground.map(|g| g.style).unwrap_or_default();
+        Some(IconRes::tile(key, small, large, Tile { scene, style, shown }))
     }
 
     /// Draws the shown tiles again whose picture is not up to date.
@@ -154,7 +179,8 @@ impl Dock {
             let Some(Some(old)) = self.icons.get(i) else { continue };
             let touch = self.tiles.touch.filter(|(t, _)| *t == i).map(|(_, t)| t).unwrap_or_default();
             let Some(scene) = face::face(&widget, &self.tiles.context()) else { continue };
-            if old.tile.as_ref().is_some_and(|t| t.shown == self.describe(&scene, touch)) {
+            let theme = tile_theme(&self.cfg, item, !self.light_theme(), self.tiles.transparency);
+            if old.tile.as_ref().is_some_and(|t| t.shown == Self::describe(&scene, &theme, touch)) {
                 continue;
             }
             if let Some(new) = self.build_tile(Some(i), item, old.key.clone()) {
@@ -429,17 +455,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn own_pictures_replace_the_tile_and_upright_docks_have_square_ones() {
+    fn only_own_pictures_replace_the_tile_and_upright_docks_have_square_ones() {
         let mut item = Item::widget(WidgetAction::NowPlaying.into());
         assert!(tile_widget(&item, true).unwrap().aspect() > 4.0);
         assert_eq!(tile_widget(&item, false).unwrap().aspect(), 1.0);
         item.icon = "a.png".into();
         assert!(tile_widget(&item, true).is_none());
         item.icon.clear();
-        item.style = Some(Default::default());
-        assert_eq!(tile_widget(&item, true).is_none(), item.custom_background().is_some());
+        // A background of its own changes the look of the tile, not what it is or its size.
+        let wide = tile_widget(&item, true).unwrap().aspect();
+        for shape in IconShape::ALL {
+            item.set_style_overrides(&IconStyle { shape, ..Default::default() }, true, false);
+            assert!(item.custom_background().is_some());
+            assert_eq!(tile_widget(&item, true).unwrap().aspect(), wide, "{shape:?}");
+        }
         let unknown = Item::widget(Widget { action: "later".into(), ..Default::default() });
         assert!(tile_widget(&unknown, true).is_none());
         assert!(tile_widget(&Item::separator(), true).is_none());
+    }
+
+    #[test]
+    fn a_widget_has_its_own_ground_or_the_common_one() {
+        let mut cfg = Config::default();
+        let mut item = Item::widget(WidgetAction::Volume.into());
+        let look = |cfg: &Config, item: &Item| {
+            let style = tile_style(cfg, item, true);
+            (style.shape, style.bg_color, style.bg_opacity)
+        };
+        assert_eq!(look(&cfg, &item), (IconShape::Rounded, String::new(), cfg.widgets.tile_opacity(true)));
+        assert_eq!(panel_tint(&cfg, Some(&item)), None);
+        (cfg.widgets.color, cfg.widgets.opacity) = ("#000000".into(), Some(55));
+        assert_eq!(look(&cfg, &item), (IconShape::Rounded, "#000000".into(), 55));
+        assert_eq!(panel_tint(&cfg, Some(&item)), Some([0; 3]));
+        // The shared look of the icons is for icons.
+        cfg.icon_style.shape = IconShape::Circle;
+        assert_eq!(look(&cfg, &item).0, IconShape::Rounded);
+        let own = IconStyle { shape: IconShape::Squircle, bg_color: "#AA2010".into(), bg_opacity: 80, ..Default::default() };
+        item.set_style_overrides(&own, true, false);
+        assert_eq!(look(&cfg, &item), (IconShape::Squircle, "#AA2010".into(), 80));
+        assert_eq!(panel_tint(&cfg, Some(&item)), Some([0xAA, 0x20, 0x10]));
+        cfg.widgets.look = WidgetLook::Color;
+        assert_eq!(panel_tint(&cfg, None), None, "a panel does not take the color of the category");
+        assert_ne!(look(&cfg, &Item::widget(WidgetAction::Volume.into())).1, "#000000");
+    }
+
+    #[test]
+    fn the_nearest_choice_for_the_text_counts() {
+        let mut cfg = Config::default();
+        let mut item = Item::widget(WidgetAction::Clock.into());
+        let text = |cfg: &Config, item: &Item| tile_theme(cfg, item, true, true).text;
+        let automatic = text(&cfg, &item);
+        cfg.icon_style.color = "#010203".into();
+        assert_eq!(text(&cfg, &item), automatic, "icons keep their own colors");
+        cfg.icon_style.color_mode = IconColorMode::Mono;
+        assert_eq!(text(&cfg, &item), [1, 2, 3]);
+        cfg.widgets.text_color = "#040506".into();
+        assert_eq!(text(&cfg, &item), [4, 5, 6]);
+        let own = IconStyle { color_mode: IconColorMode::Mono, color: "#070809".into(), ..Default::default() };
+        item.set_style_overrides(&own, false, true);
+        assert_eq!(text(&cfg, &item), [7, 8, 9]);
+        assert!(item.custom_background().is_none());
     }
 }

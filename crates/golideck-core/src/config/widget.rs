@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::deck::lenient;
 use super::item::is_default;
+use super::style::{IconShape, IconStyle, try_parse_color};
 use crate::i18n::tr;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -864,29 +865,93 @@ impl WidgetLook {
     }
 }
 
-/// Look of all widgets and of their panels.
+/// Look of all widgets and of their panels. A widget can have a tile of its own: then the
+/// background of its item counts instead.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct WidgetsConfig {
     #[serde(deserialize_with = "lenient")]
     pub look: WidgetLook,
+    /// Color of the glass of tiles and panels. Empty: as light or dark as the dock.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    /// Opacity of the tiles in percent. None: what suits the look.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<u8>,
+    /// Radius of the corners in percent of the height. At 50 the ends are round.
+    #[serde(deserialize_with = "lenient_corner")]
+    pub corner: u8,
+    /// Color of text and signs on the tiles. Empty: whatever can be read on them.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "String::is_empty")]
+    pub text_color: String,
+    /// Bend the live image of the desktop along the edge of the tiles.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "is_default")]
+    pub live_refraction: bool,
     /// Opacity of the glass of the panels, in percent.
     pub panel_opacity: u32,
 }
 
+fn lenient_corner<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(lenient::<D, Option<u8>>(d)?.unwrap_or(WidgetsConfig::CORNER))
+}
+
 impl Default for WidgetsConfig {
     fn default() -> Self {
-        WidgetsConfig { look: WidgetLook::default(), panel_opacity: 72 }
+        WidgetsConfig {
+            look: WidgetLook::default(),
+            color: String::new(),
+            opacity: None,
+            corner: Self::CORNER,
+            text_color: String::new(),
+            live_refraction: false,
+            panel_opacity: 72,
+        }
     }
 }
 
 impl WidgetsConfig {
+    pub const CORNER: u8 = 32;
+
     pub(super) fn is_default(&self) -> bool {
         *self == Self::default()
     }
 
+    /// Opacity of the tiles in percent. `blurred`: what is behind them is blurred.
+    pub fn tile_opacity(&self, blurred: bool) -> u8 {
+        self.opacity.unwrap_or(match self.look {
+            WidgetLook::Glass if blurred => 30,
+            // The sharp text of a window below would mix with that of the tile.
+            WidgetLook::Glass => 52,
+            WidgetLook::Color => 86,
+            WidgetLook::Plain => 0,
+        })
+    }
+
+    /// The tile of all widgets, described like the background of an icon.
+    /// `category`: its color, for the look that shows it. `blurred`: see `tile_opacity`.
+    pub fn tile(&self, category: &str, blurred: bool) -> IconStyle {
+        IconStyle {
+            shape: if self.look == WidgetLook::Plain { IconShape::None } else { IconShape::Rounded },
+            corner: self.corner,
+            bg_color: if self.look == WidgetLook::Color { category.into() } else { self.color.clone() },
+            bg_opacity: self.tile_opacity(blurred),
+            glass: true,
+            blur: true,
+            live_refraction: self.live_refraction,
+            shadow: true,
+            ..IconStyle::default()
+        }
+    }
+
     pub(super) fn sanitize(&mut self) {
         self.panel_opacity = self.panel_opacity.min(100);
+        self.opacity = self.opacity.map(|o| o.min(100));
+        self.corner = self.corner.min(50);
+        for color in [&mut self.color, &mut self.text_color] {
+            if try_parse_color(color).is_none() {
+                color.clear();
+            }
+        }
     }
 }
 
@@ -1030,13 +1095,49 @@ mod tests {
         let text = toml::to_string_pretty(&Config::default()).unwrap();
         assert!(!text.contains("[widgets]"), "older versions see no change");
         let cfg = Config {
-            widgets: WidgetsConfig { look: WidgetLook::Plain, panel_opacity: 40 },
+            widgets: WidgetsConfig {
+                look: WidgetLook::Plain,
+                color: "#102030".into(),
+                opacity: Some(12),
+                corner: 50,
+                text_color: "#FFFFFF".into(),
+                live_refraction: true,
+                panel_opacity: 40,
+            },
             ..Default::default()
         };
         let back = Config::from_toml(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
         assert_eq!(back.widgets, cfg.widgets);
         let odd = Config::from_toml("[widgets]\nlook = \"velvet\"\npanel_opacity = 900").unwrap();
-        assert_eq!(odd.widgets, WidgetsConfig { look: WidgetLook::Glass, panel_opacity: 100 });
+        assert_eq!(odd.widgets, WidgetsConfig { panel_opacity: 100, ..Default::default() });
+        let odd = "[widgets]\ncolor = \"pink\"\nopacity = 101\ncorner = \"round\"\ntext_color = 7\nlive_refraction = \"yes\"";
+        assert_eq!(Config::from_toml(odd).unwrap().widgets, WidgetsConfig { opacity: Some(100), ..Default::default() });
+        let odd = "[widgets]\nopacity = -3\ncorner = 80";
+        assert_eq!(Config::from_toml(odd).unwrap().widgets, WidgetsConfig { corner: 50, ..Default::default() });
+    }
+
+    #[test]
+    fn the_common_tile_is_clear_glass_that_can_be_adjusted() {
+        let mut look = WidgetsConfig::default();
+        let tile = look.tile("#112233", true);
+        // Follows the dock, and lets it shine through.
+        assert_eq!((tile.shape, tile.bg_color.as_str()), (IconShape::Rounded, ""));
+        assert!(tile.glass && tile.wants_blur() && !tile.wants_refraction() && tile.bg_opacity < 40);
+        assert!((41..70).contains(&look.tile_opacity(false)), "denser over a sharp desktop");
+        look.color = "#000000".into();
+        look.opacity = Some(100);
+        look.corner = 50;
+        let tile = look.tile("#112233", true);
+        assert_eq!((tile.bg_color.as_str(), tile.bg_opacity, tile.corner), ("#000000", 100, 50));
+        look.opacity = Some(5);
+        assert_eq!((look.tile_opacity(true), look.tile_opacity(false)), (5, 5), "a choice is a choice");
+        look = WidgetsConfig { look: WidgetLook::Color, live_refraction: true, ..look };
+        look.opacity = None;
+        let tile = look.tile("#112233", true);
+        assert_eq!(tile.bg_color, "#112233");
+        assert!(tile.bg_opacity > 70 && tile.wants_refraction());
+        look.look = WidgetLook::Plain;
+        assert_eq!(look.tile("#112233", true).shape, IconShape::None);
     }
 
     #[test]

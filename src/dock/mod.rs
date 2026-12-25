@@ -61,7 +61,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 pub(crate) use self::animation::ease;
 pub(crate) use self::decks::{KeyUse, deck_keys, last_deck};
-pub(crate) use self::tiles::tile_widget;
+pub(crate) use self::tiles::{common_tile, tile_theme, tile_widget, tiles_blurred};
 pub(crate) use self::transition::system_animations;
 pub use self::diagnostics::{fs_check, render_test, stack_test};
 pub(crate) use self::frame_layout::{FrameLayout, ScrollDir};

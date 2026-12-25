@@ -10,6 +10,10 @@ use crate::i18n::tr;
 use crate::settings::ui::{self, glyph, glyph_button, icon_button};
 use crate::settings::{Page, SettingsApp};
 
+/// Height of a picture in the strip, and what is seen of the desktop around a widget.
+const PICTURE: f32 = 40.0;
+const STAGE: Vec2 = Vec2::splat(4.0);
+
 impl SettingsApp {
     /// One row of an item list; drag it to move the item.
     pub(super) fn list_row(
@@ -92,10 +96,12 @@ impl SettingsApp {
     ) -> egui::Response {
         let ctx = ui.ctx().clone();
         let h = 78.0;
+        // Widgets are shown as they stand on the dock, as wide as they are there.
+        let tile = self.widget_previews.tile(&ctx, &self.cfg, item, PICTURE).map(|(_, size)| size + STAGE * 2.0);
         let w = match item.kind {
             ItemKind::Separator => 24.0,
             ItemKind::ScrollBoundary => 30.0,
-            _ => 72.0,
+            _ => tile.map_or(72.0, |size| (size.x + 12.0).max(72.0)),
         };
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
         let v = ui.visuals().clone();
@@ -178,10 +184,12 @@ impl SettingsApp {
             }
             _ => {
                 let icon_rect = egui::Rect::from_center_size(
-                    egui::pos2(rect.center().x, rect.top() + 27.0),
-                    Vec2::splat(40.0),
+                    egui::pos2(rect.center().x, rect.top() + 28.0),
+                    tile.unwrap_or(Vec2::splat(PICTURE)),
                 );
-                if let Some(t) = self.thumbs.item(&ctx, item, &self.cfg.icon_style, 96) {
+                if tile.is_some() {
+                    self.paint_tile(ui, item, icon_rect, 13.0);
+                } else if let Some(t) = self.thumbs.item(&ctx, item, &self.cfg.icon_style, 96) {
                     ui.painter().image(
                         t.id(),
                         icon_rect,
@@ -210,7 +218,8 @@ impl SettingsApp {
                     let center = egui::Align2::CENTER_CENTER;
                     ui.painter().text(at, center, "!", font, Color32::WHITE);
                 }
-                let title = short_tile_label(&self.cfg.item_title(item), 9);
+                let room = ((w - 72.0) / 12.0) as usize;
+                let title = short_tile_label(&self.cfg.item_title(item), 9 + room);
                 let color = v.text_color();
                 let galley =
                     ui.painter()
@@ -372,6 +381,8 @@ impl SettingsApp {
             let view = self.view();
             let items: Vec<Item> = view.items.iter().map(|&i| self.cfg.items[i].clone()).collect();
             let (mid_start, mid_end) = scroll_bounds(&items, |it| it.kind == ItemKind::ScrollBoundary);
+            // The wheel moves it sideways: with widgets it is often wider than the window.
+            ui.style_mut().always_scroll_the_only_direction = true;
             egui::ScrollArea::horizontal()
                 .id_salt("items-h-strip")
                 .auto_shrink([false, true])
@@ -408,10 +419,19 @@ impl SettingsApp {
                                 scrolling,
                             );
                             if resp.clicked() {
-                                self.selected = Some(index);
-                                self.selected_child = None;
-                                self.page = Page::Items;
                                 self.search.clear();
+                                if self.page == Page::Widgets && item.kind == ItemKind::Widget {
+                                    // Its settings are here, too.
+                                    self.select_widget(index);
+                                } else {
+                                    self.selected = Some(index);
+                                    self.selected_child = None;
+                                    self.page = Page::Items;
+                                }
+                            }
+                            if self.show_selected && self.selected == Some(index) {
+                                self.show_selected = false;
+                                resp.scroll_to_me(None);
                             }
                             if resp.dnd_hover_payload::<RowDrag>().is_some()
                                 && let Some(after) = Self::drop_after_x(ui, &resp) {

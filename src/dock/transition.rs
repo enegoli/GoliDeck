@@ -571,7 +571,9 @@ mod tests {
         assert!(apart <= 3, "{what}: first frame, {apart}");
         for f in [0.25, 0.5, 0.75] {
             hold(&mut dock, f);
-            assert!(difference(&before, &shown(&dock, &geom)) > 40, "{what} at {f}");
+            // A sign on clear glass has a contrast of about 140, and a crossfade a quarter of it.
+            let apart = difference(&before, &shown(&dock, &geom));
+            assert!(apart > 30, "{what} at {f}: {apart}");
         }
         hold(&mut dock, 1.0);
         let last = shown(&dock, &geom);

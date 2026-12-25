@@ -8,14 +8,15 @@ use std::time::Instant;
 use eframe::egui;
 use egui::{TextureHandle, Vec2};
 
-use crate::config::{Config, DockBackground, IconColorMode, Widget, try_parse_color};
+use crate::config::{Config, DockBackground, Item};
+use crate::dock::glass::transparency_enabled;
+use crate::dock::{tile_theme, tile_widget};
 use crate::dock::gfx::{Bitmap, Gfx};
 use crate::face::{self, Context};
 use crate::live::clock::{self, Region};
 use crate::live::desk::Desk;
 use crate::live::{Live, sample_weather};
 use crate::scene::paint::{Painter, Place, Touch};
-use crate::scene::theme::Theme;
 use golideck_core::timers::Countdown;
 
 use super::thumbs::texture;
@@ -50,8 +51,9 @@ impl Previews {
         }
     }
 
-    /// The tile of a widget and its size in points. None if it is shown as an icon.
-    pub fn tile(&mut self, ctx: &egui::Context, cfg: &Config, widget: &Widget, height: f32) -> Option<(TextureHandle, Vec2)> {
+    /// The tile of a widget and its size in points. None if the dock shows an icon instead.
+    pub fn tile(&mut self, ctx: &egui::Context, cfg: &Config, item: &Item, height: f32) -> Option<(TextureHandle, Vec2)> {
+        let widget = &tile_widget(item, cfg.position.edge.is_horizontal())?;
         let gfx = self.gfx.as_ref()?;
         let now = clock::now();
         if self.minute.replace(now.minute) != Some(now.minute) {
@@ -67,14 +69,12 @@ impl Previews {
         let px = (height * ctx.pixels_per_point()).round().clamp(16.0, 256.0);
         let scale = px / scene.h;
         let size = Vec2::new(scene.w / scene.h * height, height);
-        let style = &cfg.icon_style;
-        let ink = if style.color_mode == IconColorMode::Mono { style.color.as_str() } else { "" };
+        let theme = tile_theme(cfg, item, dark, transparency_enabled());
         let ja = crate::i18n::is_ja();
-        let key = format!("widget|{widget:?}|{:?}|{ink}|{dark}|{ja}|{px}", cfg.widgets.look);
+        let key = format!("widget|{widget:?}|{:?}|{:?}|{dark}|{ja}|{px}", theme.ground, theme.text);
         if let Some(made) = self.made.get(&key) {
             return Some((made.clone(), size));
         }
-        let theme = Theme::face(cfg.widgets.look, face::category(widget), dark, try_parse_color(ink));
         let mut image = Bitmap::empty((scene.w * scale).round().max(1.0) as u32, px as u32);
         let at = Place { x: 0.0, y: 0.0, scale };
         self.painter.draw(gfx, &mut image.canvas(), &scene, &theme, at, Touch::default());
@@ -100,8 +100,7 @@ mod tests {
         let mut cfg = Config::default();
         let mut made = 0;
         for action in WidgetAction::ALL {
-            let widget = Widget::from(action);
-            let tile = previews.tile(&ctx, &cfg, &widget, 44.0);
+            let tile = previews.tile(&ctx, &cfg, &Item::widget(action.into()), 44.0);
             // What has a panel shows a value, too.
             assert!(tile.is_some() || action.panel().is_none(), "{action:?}");
             if let Some((picture, size)) = tile {
@@ -112,11 +111,27 @@ mod tests {
             }
         }
         assert!(made >= 20, "{made}");
-        let clock = Widget::from(WidgetAction::Clock);
-        let id = |p: &mut Previews, cfg: &Config| p.tile(&ctx, cfg, &clock, 44.0).unwrap().0.id();
-        let first = id(&mut previews, &cfg);
-        assert_eq!(id(&mut previews, &cfg), first);
+        let mut clock = Item::widget(WidgetAction::Clock.into());
+        let mut id = |cfg: &Config, item: &Item| previews.tile(&ctx, cfg, item, 44.0).unwrap().0.id();
+        let mut seen = vec![id(&cfg, &clock)];
+        assert_eq!(id(&cfg, &clock), seen[0]);
+        let mut changed = |cfg: &Config, item: &Item, what: &str| {
+            let id = id(cfg, item);
+            assert!(!seen.contains(&id), "{what} shows at once");
+            seen.push(id);
+        };
         cfg.widgets.look = crate::config::WidgetLook::Color;
-        assert_ne!(id(&mut previews, &cfg), first);
+        changed(&cfg, &clock, "look");
+        cfg.widgets = Default::default();
+        cfg.widgets.color = "#000000".into();
+        changed(&cfg, &clock, "color");
+        cfg.widgets.opacity = Some(80);
+        changed(&cfg, &clock, "opacity");
+        cfg.widgets.text_color = "#FF8080".into();
+        changed(&cfg, &clock, "text");
+        clock.set_style_overrides(&crate::config::IconStyle { bg_color: "#AA2010".into(), ..Default::default() }, true, false);
+        changed(&cfg, &clock, "own background");
+        clock.icon = "a.png".into();
+        assert!(previews.tile(&ctx, &cfg, &clock, 44.0).is_none(), "its own picture is an icon");
     }
 }

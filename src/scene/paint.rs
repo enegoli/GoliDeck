@@ -13,10 +13,12 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::core::{HSTRING, w};
 
-use super::theme::Theme;
+use super::theme::{Ground, Theme};
 use super::{Align, Draw, Ink, KNOB, Node, Rect, Rgb, Scene, Surface, Weight};
 use crate::dock::gfx::{Bitmap, Bmp, Canvas, Gfx, Mask, RectF, rectf};
+use crate::dock::shapes;
 use crate::dock::window_list::halo;
+use crate::config::IconShape;
 use crate::i18n::is_ja;
 use crate::live::media::Art;
 use crate::vector::render_svg;
@@ -39,12 +41,16 @@ struct Label {
     height: f32,
 }
 
+type Glows = HashMap<(String, u32), Option<Rc<Mask>>>;
 type Pictures = HashMap<(usize, u32, i32), (Arc<Art>, Bmp)>;
 
 #[derive(Default)]
 pub struct Painter {
     labels: RefCell<HashMap<LabelKey, Option<Rc<Label>>>>,
     signs: RefCell<HashMap<(String, u32, Rgb), Option<Bmp>>>,
+    /// The halos of signs.
+    glows: RefCell<Glows>,
+    grounds: RefCell<HashMap<(String, u32, u32), Bmp>>,
     pictures: RefCell<Pictures>,
     latin: RefCell<Option<&'static str>>,
 }
@@ -149,6 +155,32 @@ impl Painter {
             .clone()
     }
 
+    fn glow(&self, svg: &str, px: u32) -> Option<Rc<Mask>> {
+        let mut glows = self.glows.borrow_mut();
+        if glows.len() > KEPT {
+            glows.clear();
+        }
+        glows
+            .entry((svg.to_string(), px))
+            .or_insert_with(|| {
+                let image = render_svg(svg, px, Some([0; 3]))?;
+                let data = image.pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+                let shape = Mask { x: 0, y: 0, w: image.width as i32, h: image.height as i32, data };
+                Some(Rc::new(halo(&shape)))
+            })
+            .clone()
+    }
+
+    fn ground(&self, ground: &Ground, w: u32, h: u32, scale: f32) -> Bmp {
+        let mut grounds = self.grounds.borrow_mut();
+        if grounds.len() > 60 {
+            grounds.clear();
+        }
+        let key = (format!("{ground:?}{scale}"), w, h);
+        let make = || Rc::new(shapes::tile_ground(&ground.style, ground.dark, w, h, scale));
+        grounds.entry(key).or_insert_with(make).clone()
+    }
+
     fn picture(&self, art: &Arc<Art>, px: u32, radius: f32) -> Bmp {
         let mut pictures = self.pictures.borrow_mut();
         if pictures.len() > 24 {
@@ -194,10 +226,9 @@ impl Painter {
         let down = node.spot.is_some() && touch.down == node.spot;
         match &node.draw {
             Draw::Tile => {
-                if let Some((rgb, alpha, edge)) = theme.tile {
-                    let radius = r.height() * 0.27;
-                    cv.fill_round_rect(&r, radius, rgb, alpha);
-                    cv.stroke_round_rect(&r, radius, [255; 3], edge);
+                if let Some(ground) = theme.ground.as_ref().filter(|g| g.style.shape != IconShape::None) {
+                    let pane = self.ground(ground, r.width() as u32, r.height() as u32, k);
+                    cv.draw_bitmap(&pane, &r, 1.0, None);
                 }
             }
             Draw::Fill { ink, alpha, radius } => {
@@ -238,7 +269,20 @@ impl Painter {
                 }
                 cv.draw_mask(&label.mask, x, y, theme.ink(*ink), 1.0);
             }
-            Draw::Sign { sign, ink, alpha } => self.square(cv, sign.svg(), &r, theme.ink(*ink), *alpha),
+            Draw::Sign { sign, ink, alpha } => {
+                let svg = sign.svg();
+                let (halo, strength) = theme.halo;
+                let side = r.width().min(r.height()).max(1.0);
+                // On a panel it is large enough by itself.
+                if theme.ground.is_some()
+                    && strength > 0.0
+                    && let Some(glow) = self.glow(&svg, side as u32)
+                {
+                    let (x, y) = ((r.left + r.right - side) * 0.5, (r.top + r.bottom - side) * 0.5);
+                    cv.draw_mask(&glow, x.round(), y.round(), halo, strength * alpha);
+                }
+                self.square(cv, svg, &r, theme.ink(*ink), *alpha);
+            }
             Draw::Ring { value, ink, width } => {
                 self.square(cv, ring(1.0, *width), &r, theme.tint, 0.16);
                 if *value > 0.004 {

@@ -544,8 +544,8 @@ pub fn face(widget: &Widget, cx: &Context) -> Option<Scene<Track>> {
     let scene = Scene::new((HEIGHT * aspect).round(), HEIGHT);
     let area = rect(0.0, 0.0, scene.w, scene.h);
     let mut face = Face { scene, area, wide: aspect > 1.0, cx };
-    // Icons keep some room around them too: tiles side by side do not touch.
-    face.scene.add(area.inset(2.0, 2.0), Draw::Tile);
+    // It leaves some room around it, as icons do.
+    face.scene.add(area, Draw::Tile);
     face.draw(widget, action);
     Some(face.scene)
 }

@@ -24,19 +24,19 @@ impl Dock {
         &self,
         cv: &mut Canvas,
         style: &IconStyle,
+        plate: shapes::Plate,
         pose: &IconPose,
         fade: Option<Ramp>,
         hover: f32,
     ) -> Option<BlurRegion> {
         let dst = pose.dst;
-        let size = dst.width();
-        let radius = (size * 0.08).round().clamp(2.0, 14.0) as usize;
+        let radius = (dst.height() * 0.08).round().clamp(2.0, 14.0) as usize;
         if style.wants_refraction() && !self.offscreen && self.live_glass.icons_active() {
             let g = self.geom;
             // The dock's highlight slider is hidden with no dock background.
             let light = hover * 0.92;
             let glint = (light > 0.0).then_some((g.edge.is_horizontal(), self.mouse_along, light));
-            let lens = shapes::plate_lens(style, dst.left, dst.top, size, true, glint);
+            let lens = shapes::plate_lens(style, plate, true, glint);
             let scene = self.live_glass.icon_scene(g.x, g.y);
             cv.blur_plate(&dst, radius, scene, |x, y| {
                 let mut sample = lens(x, y);
@@ -49,12 +49,14 @@ impl Dock {
         if pose.opacity <= 0.5 {
             return None;
         }
-        cv.blur_under(
-            &dst,
-            radius,
-            shapes::plate_filter(style, dst.left, dst.top, size),
-        );
-        plate_blur_region(style, dst.left, dst.top, size)
+        let filter = shapes::plate_filter(style, plate);
+        cv.blur_under(&dst, radius, |x, y| {
+            // What fades out at the end of a scrolling section bends nothing there either.
+            let mut sample = filter(x, y);
+            sample.coverage *= fade.map_or(1.0, |r| r.opacity(x, y));
+            sample
+        });
+        plate_blur_region(style, plate)
     }
 
     pub(in crate::dock) fn icon_pose(
@@ -151,9 +153,8 @@ impl Dock {
         let mut icons = None;
         for (si, &slot) in lay.order.iter().enumerate() {
             let SlotRef::Item(i) = slot else { continue };
-            let background = self.icon_look(i);
-            let tile = self.icons.get(i).is_some_and(|r| r.as_ref().is_some_and(|r| r.tile.is_some()));
-            if self.cfg.items[i].kind.is_divider() || tile || !background.wants_refraction() {
+            let refracts = self.plate_of(i, &RectF::default()).0.wants_refraction();
+            if self.cfg.items[i].kind.is_divider() || !refracts {
                 continue;
             }
             // Fully revealed, so the transition scale is exactly one.

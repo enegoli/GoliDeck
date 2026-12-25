@@ -278,7 +278,11 @@ impl SettingsApp {
         };
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            if let Some(t) = self.thumbs.item(&ctx, &draft.item, &self.cfg.icon_style, 48) {
+            if let Some((_, size)) = self.widget_previews.tile(&ctx, &self.cfg, &draft.item, 40.0) {
+                let width = (size.x + 8.0).min(ui.available_width() * 0.6);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
+                self.paint_tile(ui, &draft.item, rect, 13.0);
+            } else if let Some(t) = self.thumbs.item(&ctx, &draft.item, &self.cfg.icon_style, 48) {
                 image(ui, &t, 48.0);
             }
             ui.vertical(|ui| {

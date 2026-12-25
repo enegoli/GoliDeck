@@ -1,25 +1,76 @@
-//! "Widgets" tab: the widgets of the edited deck, how all of them look, and a gallery to
-//! add more from. Nothing here runs a widget.
+//! "Widgets" tab: a gallery to add widgets from, the look of all of them, and the settings of
+//! the one that is selected in the list above the tabs. Each has the whole width: beside the
+//! long gallery there would be nothing for most of its length. Nothing here runs a widget.
 
 use eframe::egui;
 use egui::{Align2, Color32, FontId, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use crate::config::{Item, ItemKind, Widget, WidgetAction, WidgetCategory, WidgetLook};
+use crate::dock::glass::transparency_enabled;
+use crate::dock::{common_tile, tile_widget, tiles_blurred};
 use crate::i18n::{is_ja, tr};
-use crate::settings::decks::quoted;
+use crate::settings::items::{shade_field, widget_look_editor};
 use crate::settings::ui::{self, card, columns, glyph, hint, icon_button, row, segments, slider_row, stage};
 use crate::settings::widget_preview::dock_is_dark;
 use crate::settings::{Draft, Page, SettingsApp};
 use crate::widget_os;
+
+/// The parts of the tab.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub(in crate::settings) enum WidgetView {
+    #[default]
+    Add,
+    /// The look of all widgets.
+    Look,
+    /// The selected widget.
+    One,
+}
+
+impl WidgetView {
+    const ALL: [WidgetView; 3] = [WidgetView::Add, WidgetView::Look, WidgetView::One];
+
+    fn label(self) -> &'static str {
+        match self {
+            WidgetView::Add => tr("Add Widgets", "ウィジェットを追加"),
+            WidgetView::Look => tr("Look of All Widgets", "全体の見た目"),
+            WidgetView::One => tr("Selected Widget", "選択中のウィジェット"),
+        }
+    }
+
+    /// Where a setting is that was found by the search.
+    pub(in crate::settings) fn of_row(label: &str) -> WidgetView {
+        let is = |rows: &[(&str, &str)]| rows.iter().any(|(en, ja)| [*en, *ja].contains(&label));
+        if is(&LOOK_ROWS) {
+            WidgetView::Look
+        } else if is(&[CITY, OWN_LOOK]) {
+            WidgetView::One
+        } else {
+            WidgetView::Add
+        }
+    }
+}
+
+const STYLE: (&str, &str) = ("Tile Style", "タイルの見た目");
+const COLOR: (&str, &str) = ("Glass Color", "ガラスの色");
+const OPACITY: (&str, &str) = ("Tile Opacity", "タイルの不透明度");
+const CORNERS: (&str, &str) = ("Tile Corners", "タイルの角の丸み");
+const TEXT: (&str, &str) = ("Text and Signs", "文字とアイコンの色");
+const BEND: (&str, &str) = ("Bend the Desktop", "背後をぼかして屈折");
+const PANEL: (&str, &str) = ("Panel Opacity", "操作パネルの濃さ");
+/// Rows of the common look, as the search knows them.
+const LOOK_ROWS: [(&str, &str); 7] = [STYLE, COLOR, OPACITY, CORNERS, TEXT, BEND, PANEL];
+const CITY: (&str, &str) = ("City", "都市");
+const OWN_LOOK: (&str, &str) = ("Own look for this widget", "このウィジェットだけ見た目を変える");
+
+fn name((en, ja): (&'static str, &'static str)) -> &'static str {
+    tr(en, ja)
+}
 
 /// Height of a widget in the pictures, about as on the dock.
 const TILE: f32 = 44.0;
 const CARD_W: f32 = 206.0;
 const CARD_H: f32 = 164.0;
 const GAP: f32 = 10.0;
-/// The list and the gallery stand side by side from this width on, sooner than the cards of
-/// other tabs: what is added should be seen to appear.
-const SIDE_BY_SIDE: f32 = 880.0;
 
 /// None = all of them.
 const CATEGORIES: [Option<WidgetCategory>; WidgetCategory::ALL.len() + 1] = {
@@ -31,13 +82,6 @@ const CATEGORIES: [Option<WidgetCategory>; WidgetCategory::ALL.len() + 1] = {
     }
     all
 };
-
-/// What was clicked in the list of the deck.
-enum Ask {
-    Select(usize),
-    Edit,
-    Remove(usize),
-}
 
 /// As many cards as fit side by side, and how wide they are then.
 fn grid(width: f32) -> (usize, f32) {
@@ -54,15 +98,16 @@ fn lines(ui: &egui::Ui, text: &str, size: f32, color: Color32, width: f32, rows:
 
 impl SettingsApp {
     pub(in crate::settings) fn widgets_page(&mut self, ui: &mut egui::Ui) {
-        let wide = ui.available_width() >= SIDE_BY_SIDE;
-        columns(ui, wide, |ui, col| {
-            if col == 0 {
-                self.deck_widgets_card(ui);
-            } else {
-                self.gallery_card(ui);
+        ui.horizontal(|ui| segments(ui, &mut self.widget_view, &WidgetView::ALL, WidgetView::label));
+        ui.add_space(10.0);
+        match self.widget_view {
+            WidgetView::Add => self.gallery_card(ui),
+            WidgetView::Look => {
+                self.common_look(ui);
+                self.reset_footer(ui, Page::Widgets);
             }
-        });
-        self.reset_footer(ui, Page::Widgets);
+            WidgetView::One => self.selected_widget(ui),
+        }
     }
 
     /// The widgets that the edited deck shows, as indices into `cfg.items`.
@@ -73,138 +118,206 @@ impl SettingsApp {
 
     /// The picture of an item that is a widget, as the dock shows it.
     fn widget_picture(&mut self, ctx: &egui::Context, item: &Item) -> Option<(egui::TextureHandle, Vec2)> {
-        // An own icon or look replaces the tile.
-        if let Some(widget) = crate::dock::tile_widget(item, self.cfg.position.edge.is_horizontal())
-            && let Some(tile) = self.widget_previews.tile(ctx, &self.cfg, &widget, TILE)
-        {
+        if let Some(tile) = self.widget_previews.tile(ctx, &self.cfg, item, TILE) {
             return Some(tile);
         }
         let icon = self.thumbs.item(ctx, item, &self.cfg.icon_style, TILE as u32)?;
         Some((icon, Vec2::splat(TILE)))
     }
 
-    fn deck_widgets_card(&mut self, ui: &mut egui::Ui) {
-        let title = if self.cfg.deck_count() < 2 {
-            tr("Widgets on the Dock", "ドックのウィジェット").to_string()
-        } else if is_ja() {
-            format!("{}のウィジェット", quoted(&self.deck_name()))
-        } else {
-            format!("Widgets on {}", quoted(&self.deck_name()))
-        };
-        let mut ask = None;
-        card(ui, &title, |ui| {
-            let shown = self.deck_widgets();
-            if shown.is_empty() {
-                hint(ui, tr(
-                    "None yet. Add one from the list: it appears on the dock at once.",
-                    "まだありません。一覧から追加すると、すぐにドックに表示されます。",
-                ));
-            } else {
-                self.deck_widget_strip(ui, &shown, &mut ask);
-            }
-            match self.selected.filter(|i| shown.contains(i)) {
-                Some(i) => self.deck_widget_options(ui, i, &mut ask),
-                None if !shown.is_empty() => hint(ui, tr(
-                    "Click a widget to change its settings.",
-                    "クリックすると、そのウィジェットの設定を変更できます。",
-                )),
-                None => {}
-            }
-            ui::divider(ui);
-            row(ui, tr("Tile Style", "タイルの見た目"), "", |ui| {
-                segments(ui, &mut self.cfg.widgets.look, &WidgetLook::ALL, WidgetLook::label);
-            });
-            slider_row(
-                ui,
-                tr("Panel Opacity", "操作パネルの濃さ"),
-                "",
-                &mut self.cfg.widgets.panel_opacity,
-                0..=100,
-                " %",
-            );
-            if !crate::dock::glass::transparency_enabled() {
-                hint(ui, tr(
-                    "Transparency effects are turned off in Windows. Without blur, tiles and panels are nearly opaque so that they stay readable.",
-                    "Windows の「透明効果」がオフのため、背後をぼかせません。読みやすいように、タイルとパネルは濃いめに表示します。",
-                ));
-            }
-        });
-        match ask {
-            Some(Ask::Select(i)) => {
-                self.selected = Some(i);
-                self.selected_child = None;
-            }
-            Some(Ask::Edit) => self.page = Page::Items,
-            Some(Ask::Remove(i)) => {
-                let name = self.cfg.item_title(&self.cfg.items[i]).into_owned();
-                self.cfg.items.remove(i);
-                self.selected = None;
-                self.structure_changed = true;
-                self.set_status(format!("{}: {name}", tr("Removed", "削除しました")));
-            }
-            None => {}
-        }
+    /// Draws a widget as it stands on the dock, on a piece of a desktop. False if the dock
+    /// shows an icon.
+    pub(in crate::settings) fn paint_tile(&mut self, ui: &egui::Ui, item: &Item, rect: egui::Rect, radius: f32) -> bool {
+        let height = (rect.height() - 8.0).min(TILE);
+        let Some((picture, size)) = self.widget_previews.tile(ui.ctx(), &self.cfg, item, height) else { return false };
+        ui.painter().add(stage(rect, radius, dock_is_dark(&self.cfg)));
+        let size = size * ((rect.width() - 8.0) / size.x).min(1.0);
+        paint(ui, &picture, egui::Rect::from_center_size(rect.center(), size), 1.0);
+        true
     }
 
-    /// The widgets in a row, as they stand on the dock.
-    fn deck_widget_strip(&mut self, ui: &mut egui::Ui, shown: &[usize], ask: &mut Option<Ask>) {
-        let dark = dock_is_dark(&self.cfg);
-        let back = ui.painter().add(egui::Shape::Noop);
-        let frame = egui::Frame::new().inner_margin(egui::Margin::same(9)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(5.0, 6.0);
-                for &i in shown {
-                    let item = self.cfg.items[i].clone();
-                    let picture = self.widget_picture(ui.ctx(), &item);
-                    let size = picture.as_ref().map_or(Vec2::splat(TILE), |(_, size)| *size);
-                    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-                    let chosen = self.selected == Some(i);
-                    let name = self.cfg.item_title(&item).into_owned();
-                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, &name));
-                    if let Some((picture, _)) = &picture {
-                        paint(ui, picture, rect, 1.0);
-                    }
-                    if chosen || resp.hovered() || resp.has_focus() {
-                        let line = Stroke::new(2.0, if chosen { ui::ACCENT } else { ui::ACCENT.gamma_multiply(0.5) });
-                        ui.painter().rect_stroke(rect.expand(1.0), 12.0, line, StrokeKind::Outside);
-                    }
-                    if resp.on_hover_text(name).clicked() {
-                        *ask = Some(Ask::Select(i));
-                    }
+    /// The switch for a look of its own, and that look.
+    pub(in crate::settings) fn widget_look(&mut self, ui: &mut egui::Ui, item: &mut Item) {
+        let common = common_tile(&self.cfg, &item.widget, transparency_enabled());
+        widget_look_editor(ui, item, &common, self.cfg.effects.lightweight);
+    }
+
+    fn selected_widget(&mut self, ui: &mut egui::Ui) {
+        let shown = self.deck_widgets();
+        let Some(i) = self.selected.filter(|i| shown.contains(i)) else {
+            card(ui, "", |ui| {
+                hint(ui, if shown.is_empty() {
+                    tr("This deck has no widgets yet.", "このデッキには、まだウィジェットがありません。")
+                } else {
+                    tr("Click a widget in the list at the top.", "いちばん上の一覧で、設定するウィジェットをクリックしてください。")
+                });
+            });
+            return;
+        };
+        let mut item = self.cfg.items[i].clone();
+        let (mut edit, mut remove) = (false, false);
+        let title = self.cfg.item_title(&item).into_owned();
+        card(ui, &title, |ui| {
+            let wide = ui.available_width() >= ui::SIDE_BY_SIDE;
+            columns(ui, wide, |ui, col| {
+                if col == 1 {
+                    self.widget_parameters(ui, &mut item.widget, "tab");
+                    return;
+                }
+                let clicks = item.widget.action().map_or("", WidgetAction::hint);
+                ui.label(RichText::new(clicks).weak());
+                self.availability(ui, &item.widget);
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    let text = tr("Name, Icon and Deck...", "名前・アイコン・表示先...");
+                    edit = icon_button(ui, glyph::EDIT, text).clicked();
+                    remove = icon_button(ui, glyph::DELETE, tr("Remove", "削除")).clicked();
+                });
+                ui.add_space(4.0);
+            });
+        });
+        if item.widget.action().is_some() {
+            card(ui, tr("Appearance", "見た目"), |ui| {
+                if tile_widget(&item, true).is_some() {
+                    self.widget_look(ui, &mut item);
+                } else {
+                    hint(ui, tr(
+                        "It shows an icon of its own, so its look is set on the Items tab.",
+                        "独自のアイコンを表示しているため、見た目は「アイテム」タブで設定します。",
+                    ));
                 }
             });
-        });
-        ui.painter().set(back, stage(frame.response.rect, 14.0, dark));
-        ui.add_space(4.0);
-    }
-
-    fn deck_widget_options(&mut self, ui: &mut egui::Ui, i: usize, ask: &mut Option<Ask>) {
-        let mut item = self.cfg.items[i].clone();
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(self.cfg.item_title(&item)).strong().size(15.0));
-            let clicks = item.widget.action().map_or("", WidgetAction::hint);
-            ui.label(RichText::new(clicks).small().weak());
-        });
-        self.availability(ui, &item.widget);
-        self.widget_parameters(ui, &mut item.widget, "tab");
-        ui.horizontal_wrapped(|ui| {
-            let edit = tr("Name, Icon and Deck...", "名前・アイコン・表示先...");
-            if icon_button(ui, glyph::EDIT, edit).clicked() {
-                *ask = Some(Ask::Edit);
-            }
-            if icon_button(ui, glyph::DELETE, tr("Remove", "削除")).clicked() {
-                *ask = Some(Ask::Remove(i));
-            }
-        });
+        }
         if item != self.cfg.items[i] {
             self.cfg.items[i] = item;
         }
+        if edit {
+            self.page = Page::Items;
+        }
+        if remove {
+            self.cfg.items.remove(i);
+            // The one beside it, so that several can be removed in a row.
+            let place = shown.iter().position(|&w| w == i).unwrap_or(0);
+            let left = self.deck_widgets();
+            self.selected = left.get(place).or(left.last()).copied();
+            self.structure_changed = true;
+            self.set_status(format!("{}: {title}", tr("Removed", "削除しました")));
+        }
+    }
+
+    fn common_look(&mut self, ui: &mut egui::Ui) {
+        let transparency = transparency_enabled();
+        card(ui, "", |ui| {
+            let wide = ui.available_width() >= ui::SIDE_BY_SIDE;
+            columns(ui, wide, |ui, col| {
+                let look = &mut self.cfg.widgets;
+                let tiles = look.look != WidgetLook::Plain;
+                if col == 0 {
+                    row(ui, name(STYLE), "", |ui| segments(ui, &mut look.look, &WidgetLook::ALL, WidgetLook::label));
+                    if look.look == WidgetLook::Glass {
+                        let explain = tr("Of tiles and panels", "タイルと操作パネルの色");
+                        row(ui, name(COLOR), explain, |ui| shade_field(ui, &mut look.color));
+                    }
+                    if tiles {
+                        let blurred = tiles_blurred(&self.cfg, transparency);
+                        let look = &mut self.cfg.widgets;
+                        let mut opacity = look.tile_opacity(blurred);
+                        let explain = tr("0 % is clear glass.", "0 % で完全に透明です。");
+                        row(ui, name(OPACITY), explain, |ui| {
+                            ui.horizontal(|ui| {
+                                if ui.add(egui::Slider::new(&mut opacity, 0..=100).suffix(" %")).changed() {
+                                    look.opacity = Some(opacity);
+                                }
+                                if look.opacity.is_some() && ui.button(tr("Auto", "自動")).clicked() {
+                                    look.opacity = None;
+                                }
+                            });
+                        });
+                        slider_row(ui, name(CORNERS), "", &mut look.corner, 0..=50, " %");
+                    }
+                    return;
+                }
+                row(ui, name(TEXT), "", |ui| shade_field(ui, &mut look.text_color));
+                if tiles {
+                    let explain = tr(
+                        "Real glass, live. Uses more CPU.",
+                        "背後の画面をリアルタイムに映します。CPU 負荷が増えます。",
+                    );
+                    row(ui, name(BEND), explain, |ui| {
+                        let can = !self.cfg.effects.lightweight;
+                        let on = &mut self.cfg.widgets.live_refraction;
+                        ui.add_enabled_ui(can || *on, |ui| ui::toggle(ui, on));
+                        if !can {
+                            hint(ui, tr("Disabled in Lightweight Mode.", "軽量モードでは停止します。"));
+                        }
+                    });
+                }
+                slider_row(ui, name(PANEL), "", &mut self.cfg.widgets.panel_opacity, 0..=100, " %");
+            });
+            if self.cfg.widgets.live_refraction && tiles_blurred(&self.cfg, transparency) {
+                hint(ui, tr(
+                    "Reads the dock area into memory only. No saving or uploading. The dock is omitted from supported screenshots and screen sharing while active.",
+                    "ドックの範囲だけをメモリに読み込み、保存・送信はしません。動作中は対応するスクリーンショットや画面共有にドックが写りません。",
+                ));
+            } else if !transparency && self.cfg.widgets.look == WidgetLook::Plain {
+                hint(ui, tr(
+                    "Transparency effects are turned off in Windows, so nothing is blurred behind panels.",
+                    "Windows の「透明効果」がオフのため、操作パネルの背後はぼけません。",
+                ));
+            } else if !transparency {
+                hint(ui, tr(
+                    "Transparency effects are turned off in Windows, so nothing is blurred behind tiles and panels and the automatic opacity is higher. \"Bend the Desktop\" blurs what is behind the tiles without them.",
+                    "Windows の「透明効果」がオフのため、タイルやパネルの背後はぼけません（自動の不透明度は高めになります）。「背後をぼかして屈折」をオンにすると、オフのままでもタイルの背後がぼけます。",
+                ));
+            }
+        });
+        self.own_looks(ui);
+    }
+
+    /// Which widgets do not follow the common look.
+    fn own_looks(&mut self, ui: &mut egui::Ui) {
+        let own: Vec<usize> = self.deck_widgets().into_iter().filter(|&i| {
+            let item = &self.cfg.items[i];
+            item.style.is_some() && tile_widget(item, true).is_some()
+        }).collect();
+        if own.is_empty() {
+            hint(ui, tr(
+                "To change a single one, click it in the list at the top.",
+                "1 つだけ変えるときは、いちばん上の一覧でそのウィジェットをクリックしてください。",
+            ));
+            return;
+        }
+        let (mut open, mut reset) = (None, false);
+        card(ui, tr("Widgets With a Look of Their Own", "個別に見た目を変えたウィジェット"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for &i in &own {
+                    if ui.button(self.cfg.item_title(&self.cfg.items[i])).clicked() {
+                        open = Some(i);
+                    }
+                }
+                ui.separator();
+                reset = icon_button(ui, glyph::RESET, tr("Use the common look for all", "すべて共通の見た目に戻す")).clicked();
+            });
+        });
+        if let Some(i) = open {
+            self.select_widget(i);
+        }
+        if reset {
+            for i in own {
+                self.cfg.items[i].set_style_overrides(&Default::default(), false, false);
+            }
+        }
+    }
+
+    /// Shows the settings of a widget.
+    pub(in crate::settings) fn select_widget(&mut self, i: usize) {
+        self.selected = Some(i);
+        self.selected_child = None;
+        self.widget_view = WidgetView::One;
     }
 
     fn gallery_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, tr("Add Widgets", "ウィジェットを追加"), |ui| {
+        card(ui, "", |ui| {
             let mut search = std::mem::take(&mut self.widget_search);
             ui.add(
                 egui::TextEdit::singleline(&mut search.text)
@@ -328,6 +441,10 @@ impl SettingsApp {
             return;
         }
         self.add_items(vec![item], None, usize::MAX);
+        if action.has_place() && Widget::from(action).place().is_none() {
+            // Nor without a city.
+            self.widget_view = WidgetView::One;
+        }
         self.set_status(if is_ja() {
             format!("「{}」をドックに追加しました。", action.label())
         } else {
@@ -354,6 +471,22 @@ mod tests {
             assert!(used <= width && used > width - GAP, "{width}: {count} x {card}");
             assert!(card >= CARD_W || count == 1);
         }
+    }
+
+    #[test]
+    fn the_search_opens_the_part_with_the_setting() {
+        for (_, en, ja, _) in super::super::search::INDEX.iter().filter(|entry| entry.0 == Page::Widgets) {
+            assert_eq!(WidgetView::of_row(en), WidgetView::of_row(ja), "{en}");
+            let known = LOOK_ROWS.contains(&(*en, *ja)) || [CITY, OWN_LOOK].contains(&(*en, *ja)) || *en == "Add Widgets";
+            assert!(known, "{en} is on no part of the tab");
+        }
+        for row in LOOK_ROWS {
+            assert_eq!(WidgetView::of_row(row.1), WidgetView::Look);
+            let found = super::super::search::INDEX.iter().any(|entry| (entry.1, entry.2) == row && entry.0 == Page::Widgets);
+            assert!(found, "{} cannot be found", row.0);
+        }
+        assert_eq!(WidgetView::of_row("ウィジェットを追加"), WidgetView::Add);
+        assert_eq!(WidgetView::of_row(CITY.0), WidgetView::One);
     }
 
     #[test]

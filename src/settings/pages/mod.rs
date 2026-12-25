@@ -15,6 +15,7 @@ use eframe::egui;
 use egui::{Color32, RichText, TextureHandle, Vec2};
 
 pub use self::search::search;
+pub(super) use self::widgets::WidgetView;
 use super::ui::{glyph, icon_button};
 use super::{Confirm, Page, SettingsApp};
 use crate::config::{Config, Item};

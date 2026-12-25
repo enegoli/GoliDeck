@@ -9,9 +9,7 @@ use std::sync::OnceLock;
 
 use super::gfx::{Bitmap, BlurSample, Canvas, RectF, blend_px, color, fade_px, rectf};
 use crate::config::{Edge, IconColorMode, IconShape, IconStyle, parse_color, try_parse_color};
-pub use golideck_core::shapes::{
-    bevel_bend, coverage, fresnel_weight, plate_coverage, plate_frame, shape_sdf,
-};
+pub use golideck_core::shapes::{bevel_bend, coverage, fresnel_weight, plate_frame, shape_sdf};
 
 /// Shared cool-white specular tint for dock and icon hover glints.
 pub(super) const GLINT_RGB: [u8; 3] = [244, 250, 255];
@@ -66,6 +64,125 @@ fn picture_shadow(pic: &Bitmap, radius: usize, strength: f32) -> Bitmap {
     })
 }
 
+/// Where the background plate of an icon or of a widget lies. One that is wider than high
+/// is the same shape with its middle drawn out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plate {
+    pub cx: f32,
+    pub cy: f32,
+    /// Half of its height.
+    pub h: f32,
+    /// What is added to the width on either side.
+    pub stretch: f32,
+}
+
+/// Room around the tile of a widget, as a part of its height: tiles side by side do not touch.
+const TILE_MARGIN: f32 = 2.0 / 48.0;
+
+impl Plate {
+    /// Of an icon composed into the square at `left`, `top` of `size` pixels.
+    pub fn icon(style: &IconStyle, left: f32, top: f32, size: f32) -> Plate {
+        let (fx, fy, fh) = plate_frame(style);
+        Plate { cx: left + fx * size, cy: top + fy * size, h: fh * size, stretch: 0.0 }
+    }
+
+    /// Of a widget that is drawn into `dst`.
+    pub fn tile(dst: &RectF) -> Plate {
+        Plate {
+            cx: (dst.left + dst.right) * 0.5,
+            cy: (dst.top + dst.bottom) * 0.5,
+            h: dst.height() * (0.5 - TILE_MARGIN),
+            stretch: ((dst.width() - dst.height()) * 0.5).max(0.0),
+        }
+    }
+
+    /// Signed distance to its outline, negative inside.
+    fn distance(&self, style: &IconStyle, x: f32, y: f32) -> f32 {
+        let along = (x - self.cx).clamp(-self.stretch, self.stretch);
+        shape_sdf(style.shape, x - along, y, self.cx, self.cy, self.h, style.corner as f32 / 100.0)
+    }
+}
+
+/// Colors of a plate without one of its own, on a light and on a dark dock.
+pub const CLEAR: [[u8; 3]; 2] = [[255; 3], [30, 36, 48]];
+
+/// `dark`: the dock behind a plate that has no color of its own.
+fn plate_look(style: &IconStyle, dark: bool) -> GlassLook {
+    let own = try_parse_color(&style.bg_color);
+    let tint = own.unwrap_or(CLEAR[usize::from(dark)]);
+    // White glass uses the theme palette; colored plates keep their own tint.
+    let luma = (tint[0] as u32 * 299 + tint[1] as u32 * 587 + tint[2] as u32 * 114) / 1000;
+    let neutral = !style.gradient && (own.is_none() || tint.iter().all(|c| *c > 235));
+    GlassLook {
+        tint,
+        custom_tint: !neutral,
+        tint_alpha: if style.glass && !style.gradient { style.bg_opacity as f32 / 100.0 } else { 0.0 },
+        highlight: 0.80,
+        border: 0.82,
+        shadow: 0.0,
+        dark: luma < 128,
+    }
+}
+
+/// The background of an icon or a widget in a bitmap of `w` x `h` pixels. `blur`: how far
+/// its shadow reaches.
+fn draw_plate(style: &IconStyle, plate: Plate, look: &GlassLook, (w, h): (u32, u32), blur: f32, scale: f32) -> Bitmap {
+    let bg = look.tint;
+    let bg2 = try_parse_color(&style.bg_color2).unwrap_or(bg);
+    let bg_a = style.bg_opacity as f32 / 100.0;
+    let border = try_parse_color(&style.border_color).unwrap_or([255, 255, 255]);
+    let bw = if style.border { (style.border_width * scale).max(0.5) } else { 0.0 };
+    let shadow = if style.shadow { style.shadow_strength as f32 / 100.0 } else { 0.0 };
+    let (half, top) = (plate.h + plate.stretch, plate.cy - plate.h);
+    let left = plate.cx - half;
+    let edge = (plate.h * 0.32).clamp(3.0 * scale.max(1.0), 16.0 * scale.max(1.0));
+    let sdf = |x: f32, y: f32| plate.distance(style, x, y);
+    Bitmap::from_fn(w, h, |x, y| {
+        let d = sdf(x, y);
+        let mut p = 0u32;
+        if shadow > 0.0 {
+            let a = (1.0 - smoothstep(-blur, blur, sdf(x, y - blur * 0.5))) * shadow * 0.55;
+            p = color([0, 0, 0], a);
+        }
+        let cov = coverage(d);
+        if cov <= 0.0 {
+            return p;
+        }
+        let u = ((x - left) / (2.0 * half)).clamp(0.0, 1.0);
+        let t = ((y - top) / (2.0 * plate.h)).clamp(0.0, 1.0);
+        if style.glass {
+            let light = LiquidLight {
+                d,
+                u,
+                t,
+                normal: sdf_normal(&sdf, x, y),
+                edge,
+                scale: scale.max(1.0),
+                rim_scale: 0.96,
+                look,
+            };
+            let fill = if style.gradient { color(mix(bg, bg2, t), bg_a) } else { 0 };
+            let pane = liquid_glass_px(fill, &light);
+            // Keep the drop shadow outside the translucent plate.
+            p = blend_px(fade_px(p, 1.0 - cov), fade_px(pane, cov));
+        } else {
+            let fill = if style.gradient { mix(bg, bg2, t) } else { bg };
+            p = blend_px(p, color(fill, bg_a * cov));
+        }
+        if bw > 0.0 {
+            let band = coverage(d) - coverage(d + bw);
+            p = blend_px(p, color(border, band.max(0.0)));
+        }
+        p
+    })
+}
+
+/// The ground of a widget, as large as the widget itself. `dark`: how the dock looks.
+pub fn tile_ground(style: &IconStyle, dark: bool, w: u32, h: u32, scale: f32) -> Bitmap {
+    let dst = rectf(0.0, 0.0, w as f32, h as f32);
+    draw_plate(style, Plate::tile(&dst), &plate_look(style, dark), (w, h), h as f32 * TILE_MARGIN, scale)
+}
+
 /// The icon picture `pic` drawn with a style into a square bitmap of `px` pixels.
 /// `scale` is the display scaling (for border widths).
 pub fn compose_icon(pic: Option<&Bitmap>, style: &IconStyle, px: u32, scale: f32) -> Bitmap {
@@ -73,77 +190,11 @@ pub fn compose_icon(pic: Option<&Bitmap>, style: &IconStyle, px: u32, scale: f32
     let n = px as f32;
     let mut out = Bitmap::from_fn(px, px, |_, _| 0);
     let has_plate = style.shape != IconShape::None;
-    let (fx, fy, fh) = plate_frame(style);
-    let h = n * fh;
-    let (cx, cy) = (n * fx, n * fy);
-    let corner = style.corner as f32 / 100.0;
+    let plate = Plate::icon(style, 0.0, 0.0, n);
+    let Plate { cx, cy, h, .. } = plate;
 
     if has_plate {
-        let bg = parse_color(&style.bg_color);
-        let bg2 = try_parse_color(&style.bg_color2).unwrap_or(bg);
-        let bg_a = style.bg_opacity as f32 / 100.0;
-        let border = try_parse_color(&style.border_color).unwrap_or([255, 255, 255]);
-        let bw = if style.border { (style.border_width * scale).max(0.5) } else { 0.0 };
-        let shadow = if style.shadow { style.shadow_strength as f32 / 100.0 } else { 0.0 };
-        let blur = n * 0.07;
-        let left = cx - h;
-        let top = cy - h;
-        let glass = style.glass;
-        // White glass uses the theme palette; colored plates keep their own tint.
-        let luma = (bg[0] as u32 * 299 + bg[1] as u32 * 587 + bg[2] as u32 * 114) / 1000;
-        let neutral_crystal = !style.gradient && bg[0] > 235 && bg[1] > 235 && bg[2] > 235;
-        let look = GlassLook {
-            tint: bg,
-            custom_tint: !neutral_crystal,
-            tint_alpha: if glass && !style.gradient { bg_a } else { 0.0 },
-            highlight: 0.80,
-            border: 0.82,
-            shadow: 0.0,
-            dark: luma < 128,
-        };
-        let plate_edge = (h * 0.32).clamp(3.0 * scale.max(1.0), 16.0 * scale.max(1.0));
-        let sdf = |x: f32, y: f32| shape_sdf(style.shape, x, y, cx, cy, h, corner);
-        let plate = Bitmap::from_fn(px, px, |x, y| {
-            let d = shape_sdf(style.shape, x, y, cx, cy, h, corner);
-            let mut p = 0u32;
-            if shadow > 0.0 {
-                let ds = shape_sdf(style.shape, x, y - blur * 0.5, cx, cy, h, corner);
-                let a = (1.0 - smoothstep(-blur, blur, ds)) * shadow * 0.55;
-                p = color([0, 0, 0], a);
-            }
-            let cov = coverage(d);
-            if cov <= 0.0 {
-                return p;
-            }
-            let u = ((x - left) / (2.0 * h)).clamp(0.0, 1.0);
-            let t = ((y - top) / (2.0 * h)).clamp(0.0, 1.0);
-            if glass {
-                let normal = sdf_normal(&sdf, x, y);
-                let light = LiquidLight {
-                    d,
-                    u,
-                    t,
-                    normal,
-                    edge: plate_edge,
-                    scale: scale.max(1.0),
-                    rim_scale: 0.96,
-                    look: &look,
-                };
-                let fill = if style.gradient { color(mix(bg, bg2, t), bg_a) } else { 0 };
-                let pane = liquid_glass_px(fill, &light);
-                // Keep the drop shadow outside the translucent plate.
-                p = blend_px(fade_px(p, 1.0 - cov), fade_px(pane, cov));
-            } else {
-                let fill = if style.gradient { mix(bg, bg2, t) } else { bg };
-                p = blend_px(p, color(fill, bg_a * cov));
-            }
-            if bw > 0.0 {
-                let band = coverage(d) - coverage(d + bw);
-                p = blend_px(p, color(border, band.max(0.0)));
-            }
-            p
-        });
-        out = plate;
+        out = draw_plate(style, plate, &plate_look(style, false), (px, px), n * 0.07, scale);
     }
 
     if let Some(pic) = pic {
@@ -312,23 +363,21 @@ pub fn glass_glint(cv: &mut Canvas, bg: RectF, radius: f32, pointer: f32, scale:
 }
 
 /// The ordinary plate only bends the already drawn dock.
-pub fn plate_filter(style: &IconStyle, left: f32, top: f32, size: f32) -> impl Fn(f32, f32) -> BlurSample {
-    plate_lens(style, left, top, size, false, None)
+pub fn plate_filter(style: &IconStyle, plate: Plate) -> impl Fn(f32, f32) -> BlurSample {
+    plate_lens(style, plate, false, None)
 }
 
 /// Same inward bend as the dock lens, following each shape's distance field.
 /// The hover reflection follows the pointer along the dock's long axis.
 pub fn plate_lens(
-    style: &IconStyle, left: f32, top: f32, size: f32, live: bool,
-    hover: Option<(bool, f32, f32)>,
+    style: &IconStyle, plate: Plate, live: bool, hover: Option<(bool, f32, f32)>,
 ) -> impl Fn(f32, f32) -> BlurSample {
-    let (fx, fy, fh) = plate_frame(style);
-    let (cx, cy, h) = (left + fx * size, top + fy * size, fh * size);
+    let h = plate.h;
     let edge = if live { (h * 0.45).min(36.0) } else { h * PLATE_BEVEL };
-    let sdf = move |x, y| shape_sdf(style.shape, x, y, cx, cy, h, style.corner as f32 / 100.0);
+    let sdf = move |x, y| plate.distance(style, x, y);
     move |x, y| {
         if !style.glass {
-            return BlurSample { coverage: plate_coverage(style, left, top, size, x, y), ..Default::default() };
+            return BlurSample { coverage: coverage(sdf(x, y)), ..Default::default() };
         }
         let d = sdf(x, y);
         let coverage = coverage(d);
@@ -521,6 +570,7 @@ pub fn mini_preview(pics: &[Bitmap], px: u32, dark: bool) -> Bitmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use golideck_core::shapes::plate_coverage;
     use crate::dock::gfx::Desktop;
     use windows::Win32::Foundation::RECT;
     use windows_numerics::Matrix3x2;
@@ -696,7 +746,7 @@ mod tests {
         let render = |glass| {
             let style = IconStyle { shape: IconShape::Circle, glass, ..IconStyle::default() };
             let mut b = Bitmap::from_fn(64, 64, |x, _| color([(x * 4.0) as u8; 3], 1.0));
-            b.canvas().blur_under(&rectf(0.0, 0.0, 64.0, 64.0), 5, plate_filter(&style, 0.0, 0.0, 64.0));
+            b.canvas().blur_under(&rectf(0.0, 0.0, 64.0, 64.0), 5, plate_filter(&style, Plate::icon(&style, 0.0, 0.0, 64.0)));
             b
         };
         let flat = render(false);
@@ -723,7 +773,7 @@ mod tests {
                 let mut b = Bitmap::from_fn(80, 80, |_, _| fill);
                 let mut cv = b.canvas();
                 cv.set_clip(Some(&rectf(0.0, 0.0, 64.0, 80.0)));
-                cv.blur_plate(&rectf(8.0, 8.0, 72.0, 72.0), 4, Some(scene), plate_lens(&style, 8.0, 8.0, 64.0, true, hover));
+                cv.blur_plate(&rectf(8.0, 8.0, 72.0, 72.0), 4, Some(scene), plate_lens(&style, Plate::icon(&style, 8.0, 8.0, 64.0), true, hover));
                 b
             };
             let b = draw(None, 0);
@@ -759,7 +809,7 @@ mod tests {
             let original = b.pixels().to_vec();
             let mut cv = b.canvas();
             cv.set_clip(Some(&rectf(8.0, 0.0, 38.0, 48.0)));
-            cv.blur_under(&rectf(-16.0, -8.0, 48.0, 56.0), 5, plate_filter(&style, -16.0, -8.0, 64.0));
+            cv.blur_under(&rectf(-16.0, -8.0, 48.0, 56.0), 5, plate_filter(&style, Plate::icon(&style, -16.0, -8.0, 64.0)));
             assert_premultiplied(&b, "clipped glass");
             assert_ne!(original, b.pixels());
             for (i, &p) in b.pixels().iter().enumerate() {
@@ -858,7 +908,7 @@ mod tests {
             }
             for live in [false, true] {
                 let mut b = Bitmap::from_fn(64, 64, |x, _| color([(x * 3.8).min(255.0) as u8; 3], 1.0));
-                b.canvas().blur_under(&rectf(0.0, 0.0, 64.0, 64.0), 3, plate_lens(&style, 0.0, 0.0, 64.0, live, None));
+                b.canvas().blur_under(&rectf(0.0, 0.0, 64.0, 64.0), 3, plate_lens(&style, Plate::icon(&style, 0.0, 0.0, 64.0), live, None));
                 let row = |x: usize| (b.pixels()[32 * 64 + x] >> 8) & 0xFF;
                 let mut xs = (0..64).filter(|&x| plate_coverage(&style, 0.0, 0.0, 64.0, x as f32 + 0.5, 32.5) > 0.99);
                 let Some(first) = xs.next() else { continue };

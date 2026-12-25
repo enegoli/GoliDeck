@@ -3,20 +3,23 @@
 ## 未リリース / Unreleased
 
 - **操作パネル**: 音量・マイク・明るさ・再生中の曲などを、Windows の設定を開かずにドックの横のパネルで直接操作できます。音のパネルでは、アプリごとの音量と再生デバイスも変えられます。音量・マイク・明るさは、タイルの上でホイールを回すだけでも変わります。
-- **値が見えるタイル**: ウィジェットは、時刻・音量・CPU の使用率などをドックの上に表示します。見た目はガラス・カラー・背景なしから選べます。自分でアイコンを選んだウィジェットは、そのアイコンのままです。v0.2.0 のアイコンに近い見た目は「カラー」です。
+- **値が見えるタイル**: ウィジェットは、時刻・音量・CPU の使用率などをドックの上に表示します。自分でアイコンを選んだウィジェットは、そのアイコンのままです。v0.2.0 のアイコンに近い見た目は「カラー」です。
+- **ウィジェットの見た目**: 初期状態はリキッドグラスです。ガラスの色（自動・ホワイト・ブラック・好きな色）、不透明度、角の丸み、文字とアイコンの色を全体でまとめて変えられ、ウィジェットごとに個別の見た目にもできます。個別に背景を付けても、大きさと表示内容は変わりません。
 - **ウィジェットを 35 種類追加**（計 58 種類）: 時計、アナログ時計、日付、カレンダー、今週、世界時計、今日・今月・今年の経過、音量、マイク、再生中の曲、PC の状態、CPU、メモリ、GPU、通信速度、ストレージ、バッテリー、クイック設定、明るさ、ダークモード、Wi-Fi、Bluetooth、画面をつけたままにする、天気、タイマー、ストップウォッチ、ポモドーロ、やることリスト、メモ、クリップボードの履歴、絵文字と記号、Windows の検索、通知。
-- **設定の「ウィジェット」タブ**: 見本・分類・検索から選んで追加し、並べ替えや見た目の変更もここで行えます。
+- **設定の「ウィジェット」タブ**: 見本・分類・検索から選んで追加できます。全体の見た目と、選択中のウィジェットの設定・見た目もここで変えられます。最上段の一覧には、ウィジェットをドックと同じ見た目で表示します。
 - 「音量ミキサー」と「ディスプレイ設定」（「ディスプレイの操作」に改名）は、Windows の画面ではなくパネルを開くようになりました。Windows の設定はパネルの歯車から開けます。
 - 天気は、ウィジェットを置いている間だけ Open-Meteo から取得します。送るのは選んだ都市のおおよその座標だけです。
 - 今までのウィジェットと設定はそのまま使えます。v0.2.0 に戻すと、この版で追加したウィジェットは「使用できないウィジェット」と表示されて動きません。また、設定を保存すると都市・時間・タイルの見た目の指定が消えます。
 
 **Panels** open beside the dock to change the volume, microphone, brightness or playback without opening Windows Settings. The sound panel also has the volume of each app and the playback device. Over a Volume, Microphone or Brightness tile, the mouse wheel changes the value directly.
 
-**Live tiles**: widgets show the time, volume, CPU load and more on the dock, as glass, colored or plain tiles. A widget with an icon of your own keeps it. Color comes closest to the icons of v0.2.0.
+**Live tiles**: widgets show the time, volume, CPU load and more on the dock. A widget with an icon of your own keeps it. The Color style comes closest to the icons of v0.2.0.
+
+**Widget look**: tiles are liquid glass by default. The glass color (automatic, white, black or any other), opacity, corners and the color of text and signs can be set for all widgets together, or a widget can have a look of its own. A background of its own changes neither its size nor its content.
 
 **35 new widgets** (58 in total): clocks, calendar and progress of the day, month and year; volume, microphone and the playing track; CPU, memory, GPU, network speed, storage and battery; quick settings, brightness, dark mode, Wi-Fi, Bluetooth and keeping the screen on; weather, timer, stopwatch, Pomodoro, to-do list and memo; clipboard history, emoji, Windows search and notifications.
 
-**Settings** has a Widgets tab with previews, categories and search. Volume Mixer and Display Settings (now named Display Controls) open a panel instead of a window of Windows; the gear in the panel still leads there. The weather comes from Open-Meteo, only while that widget is on the dock, and only the rounded coordinates of the chosen city are sent.
+**Settings** has a Widgets tab with previews, categories and search, the look of all widgets, and the options and look of the selected one. The list at the top shows widgets as they appear on the dock. Volume Mixer and Display Settings (now named Display Controls) open a panel instead of a window of Windows; the gear in the panel still leads there. The weather comes from Open-Meteo, only while that widget is on the dock, and only the rounded coordinates of the chosen city are sent.
 
 Existing widgets and settings keep working. In v0.2.0 the new widgets are shown as unavailable, and saving there drops the chosen city, minutes and tile look.
 

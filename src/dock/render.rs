@@ -33,11 +33,10 @@ fn separator_width(image_width: f32, dpi_scale: f32, slot: &Slot) -> f32 {
     (image_width * dpi_scale).min(rest_width).max(1.0)
 }
 
-/// The area of an icon's plate (composed into the square at `left`, `top` of `size`
-/// pixels) for the desktop blur, kept a little inside the plate's antialiased edge.
-fn plate_blur_region(style: &IconStyle, left: f32, top: f32, size: f32) -> Option<BlurRegion> {
-    let (fx, fy, fh) = shapes::plate_frame(style);
-    let (cx, cy, h) = (left + fx * size, top + fy * size, fh * size);
+/// The area of the plate of an icon or a widget for the desktop blur, kept a little inside
+/// the plate's antialiased edge.
+fn plate_blur_region(style: &IconStyle, plate: shapes::Plate) -> Option<BlurRegion> {
+    let (h, wide) = (plate.h, plate.stretch > 0.0);
     let (half, shape) = match style.shape {
         IconShape::None => return None,
         IconShape::Square => (h, BlurShape::Rounded(h * 0.04)),
@@ -46,17 +45,21 @@ fn plate_blur_region(style: &IconStyle, left: f32, top: f32, size: f32) -> Optio
             BlurShape::Rounded(h * 2.0 * (style.corner as f32 / 100.0).min(0.5)),
         ),
         IconShape::Squircle => (h, BlurShape::Rounded(h * 0.44)),
+        // The ends of a wide one are half circles.
+        IconShape::Circle if wide => (h, BlurShape::Rounded(h - 0.75)),
         IconShape::Circle => (h, BlurShape::Ellipse),
         // The circle inside the hexagon (it touches all six sides).
+        IconShape::Hexagon if wide => (h * 0.866, BlurShape::Rounded(h * 0.8)),
         IconShape::Hexagon => (h * 0.866, BlurShape::Ellipse),
+        IconShape::Diamond if wide => (h * 0.6, BlurShape::Rounded(h * 0.3)),
         IconShape::Diamond => (h, BlurShape::Diamond(h * 0.1)),
     };
     let half = half - 0.75;
     (half > 1.0).then_some(BlurRegion {
-        left: cx - half,
-        top: cy - half,
-        right: cx + half,
-        bottom: cy + half,
+        left: plate.cx - half - plate.stretch,
+        top: plate.cy - half,
+        right: plate.cx + half + plate.stretch,
+        bottom: plate.cy + half,
         shape,
     })
 }
@@ -808,10 +811,9 @@ impl Dock {
                 let amount = if hover.slot == Some(si) { hover.amount } else { 0.0 };
                 if let Pic::Item(i) = pic {
                     self.draw_behind_icon(cv, lay, si, i, &pose, amount);
-                    let style = self.icon_look(i);
-                    let tile = self.icons[i].as_ref().is_some_and(|r| r.tile.is_some());
-                    if !tile && !fx.lightweight && style.wants_blur() && opacity > 0.0 {
-                        let region = self.draw_plate_lens(cv, style, &pose, fade, amount);
+                    let (style, plate) = self.plate_of(i, &dst);
+                    if !fx.lightweight && style.wants_blur() && opacity > 0.0 {
+                        let region = self.draw_plate_lens(cv, style, plate, &pose, fade, amount);
                         // The native blur window has no scroll clip. A partial
                         // plate must not blur a fixed neighbor or scroll button.
                         blur.extend(region.filter(|r| {
@@ -849,11 +851,14 @@ impl Dock {
         blur
     }
 
-    /// The look of an item's icon: its own one or that of the dock.
-    pub(super) fn icon_look(&self, item: usize) -> &IconStyle {
-        self.cfg.items[item]
-            .custom_background()
-            .unwrap_or(&self.cfg.icon_style)
+    /// The background of the item that is drawn into `dst`, and where it lies: that of a
+    /// widget, an icon's own one or that of all icons.
+    pub(super) fn plate_of(&self, item: usize, dst: &RectF) -> (&IconStyle, shapes::Plate) {
+        if let Some(tile) = self.icons.get(item).and_then(|r| r.as_ref()?.tile.as_ref()) {
+            return (&tile.style, shapes::Plate::tile(dst));
+        }
+        let style = self.cfg.items[item].custom_background().unwrap_or(&self.cfg.icon_style);
+        (style, shapes::Plate::icon(style, dst.left, dst.top, dst.width()))
     }
 
     /// Highlights and glows under an icon.

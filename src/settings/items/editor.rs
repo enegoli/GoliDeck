@@ -8,7 +8,7 @@ use egui::{Color32, RichText, Sense, Vec2};
 
 use golideck_core::hotkey::{self, VK_ALT, VK_CTRL, VK_SHIFT, VK_WIN};
 
-use super::style_editor::{background_editor, image_editor};
+use super::style_editor::{Behind, background_editor, image_editor};
 use super::{Place, RowDrag, image, kind_hint};
 use crate::config::{
     FolderOptions, IconShape, Item, ItemKind, RunMode, SharedPlace, StackPreview, StackShow, StackSort,
@@ -16,6 +16,7 @@ use crate::config::{
 };
 use crate::i18n::tr;
 use crate::settings::ui::{self, card, combo, glyph, hint, icon_button, row, segments, toggle, toggle_row};
+use crate::settings::pages::WidgetView;
 use crate::settings::{Page, PathCheck, SettingsApp, pick_icon_file};
 
 fn path_edit(value: &mut String) -> egui::TextEdit<'_> {
@@ -965,7 +966,9 @@ impl SettingsApp {
                     Color32::from_rgb(232, 235, 241)
                 };
                 ui.painter().rect_filled(rect, 10.0, plate);
+                let in_group = matches!(place, Place::Child(..));
                 match self.thumbs.item(ctx, item, &self.cfg.icon_style, 128) {
+                    _ if !in_group && self.paint_tile(ui, item, rect, 10.0) => {}
                     Some(t) => {
                         let r = rect.shrink(6.0);
                         ui.painter().image(
@@ -1065,6 +1068,17 @@ impl SettingsApp {
     }
 
     fn look_card(&mut self, ui: &mut egui::Ui, item: &mut Item, place: Place) {
+        // In a group it is an icon.
+        if crate::dock::tile_widget(item, true).is_some() && !matches!(place, Place::Child(..)) {
+            card(ui, tr("Appearance", "見た目"), |ui| {
+                self.widget_look(ui, item);
+                if place != Place::Draft && ui.link(tr("Look of all widgets", "全ウィジェット共通の見た目")).clicked() {
+                    self.page = Page::Widgets;
+                    self.widget_view = WidgetView::Look;
+                }
+            });
+            return;
+        }
         let mut open_common = false;
         card(ui, tr("Appearance", "見た目"), |ui| {
             hint(ui, tr(
@@ -1098,7 +1112,8 @@ impl SettingsApp {
                 item.set_style_overrides(common, background, image);
             }
             if background && let Some(style) = &mut item.style {
-                background_editor(ui, style, self.cfg.effects.lightweight, !matches!(place, Place::Child(..)));
+                let behind = if matches!(place, Place::Child(..)) { Behind::GroupIcon } else { Behind::DockIcon };
+                background_editor(ui, style, self.cfg.effects.lightweight, behind);
             }
         });
         if open_common {

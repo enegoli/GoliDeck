@@ -59,7 +59,7 @@ The dock renders using a lightweight software renderer without keeping a GPU con
 - **Measured example:** **~4.6 MB** Private Working Set (~7.7 MB committed private bytes) while idle with the settings window closed
 - **Measurement conditions:** Windows 11 (x64), 2560×1440 at 100% DPI, 22 items (19 icons + 3 separators), 50 px base icon size (98 px zoomed), reflections enabled, Lightweight Mode off
 - **Typical range:** ~3 MB with a single item, plus about 0.1 MB for each further icon at these sizes. While the dock moves, its picture adds about 1.5 MB on a 2560 px wide screen. Actual usage varies with item count, icon/zoom size, and monitor DPI
-- **Live widgets:** Widgets that show values read them only while they are on the visible dock. A dock with 17 different ones used about 13 MB and 0.9% of one CPU core while idle on the same PC. Without them the dock stays at the values above
+- **Live widgets:** Widgets that show values read them only while they are on the visible dock. A dock with 17 different ones used about 15 MB and 0.7% of one CPU core while idle on the same PC. Without them the dock stays at the values above
 - **Settings window:** Opens as a separate process (`GoliDeck.exe --settings`, rendered with `egui`/OpenGL), so its memory is allocated only while the settings window is open and released immediately on close
 
 ## Usage
@@ -128,7 +128,10 @@ Widgets are live tiles on the dock. Add them under **Settings → Widgets**, whi
 
 - **Panels**: click a tile to open its panel beside the dock. The sound panel has the volume of the PC and of each app, mute, and the playback device. Click the tile again, click elsewhere or press **Esc** to close it. The gear opens the matching page of Windows Settings if you need more.
 - **Mouse wheel**: over a Volume, Microphone or Brightness tile, the wheel changes the value directly. Over other items it works as before.
-- **Look**: choose glass, colored or plain tiles and the opacity of the panels under **Settings → Widgets**. Wide tiles can be made square, and on a dock at the left or right edge they always are. When Windows cannot blur the background (transparency effects off, or Lightweight Mode), tiles and panels are nearly opaque so that they stay readable.
+- **Look**: tiles are clear liquid glass by default. **Settings → Widgets → Look of All Widgets** changes them to colored tiles or none, and sets the glass color (automatic, white, black or any other), opacity, corners, the color of text and signs, and the opacity of the panels. Panels take the glass color, too.
+- **Look of a single widget**: click it in the list at the top of the Widgets tab and turn on **Own look for this widget**. Shape, color, opacity, border and shadow then belong to it alone. Its size and content stay the same.
+- **Blur**: when Windows cannot blur the background (transparency effects off, or Lightweight Mode), the automatic opacity is higher so that tiles stay readable. **Bend the Desktop** blurs and refracts what is behind the tiles even with transparency effects off. It is off by default, uses more CPU, and reads the dock area into memory only. While it is on, supported screenshots and screen sharing omit the dock.
+- **Small tiles**: wide tiles can be made square, and on a dock at the left or right edge they always are.
 - A widget acts only when you click it or turn the wheel over it. Adding, editing, searching, reordering, switching decks or starting GoliDeck never runs it. It does not accept dropped files.
 - Window widgets act on the window you used right before the dock. Windows does not allow this for windows of apps that run as administrator. If a widget could not do its work, the dock briefly says why.
 - Volume and microphone widgets control the default devices of Windows. The mute button of a meeting app is separate.
@@ -188,7 +191,7 @@ The settings window is organized into seven tabs (switching to a two-column layo
 | --- | --- |
 | Items | Item list (drag to reorder or drag into a group), add/duplicate/remove, lock items on dock, edit item properties and per-item appearance |
 | Decks | Create, duplicate, rename, reorder and delete decks, wheel and hotkeys for switching, deck name display, transition scope, motion and duration with a preview |
-| Widgets | The widgets on the dock with their options and order, tile look and panel opacity, and a gallery of all widgets with previews, categories and search |
+| Widgets | A gallery of all widgets with previews, categories and search; the look of all widgets (glass color, opacity, corners, text color, panels); and the options and own look of the selected widget |
 | Icons | Size, spacing, opacity, hover zoom and glow, labels, shared icon styling, click and stack/group animations, add/remove/reorder animations |
 | Running | Running-app indicators, window actions, minimized-window display, and the window list. Both features start off |
 | Dock | Monitor and screen edge, visible item count and scrolling, background (glass / skin / none), theme and reflection, z-order / auto-hide / hotkey, fullscreen behavior |

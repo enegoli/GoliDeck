@@ -121,6 +121,9 @@ pub fn centered<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// The rows of a card stand in two columns from this width on.
+pub const SIDE_BY_SIDE: f32 = 780.0;
+
 /// Cards in two columns side by side when `wide`; otherwise the first column, then the
 /// second.
 pub fn columns(ui: &mut Ui, wide: bool, mut add: impl FnMut(&mut Ui, usize)) {

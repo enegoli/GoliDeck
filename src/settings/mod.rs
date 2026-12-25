@@ -186,8 +186,11 @@ pub(crate) struct SettingsApp {
     doomed: String,
     motion_preview: motion_preview::MotionPreview,
     widget_previews: widget_preview::Previews,
-    /// What the gallery of widgets is narrowed down to.
+    /// The part of the "Widgets" tab that is open, and what its gallery is narrowed down to.
+    widget_view: pages::WidgetView,
     widget_search: items::WidgetSearch,
+    /// The selected item came to the strip a moment ago: it is brought into view.
+    show_selected: bool,
     /// The hotkeys of the decks that Windows refused, and when the dock was asked.
     refused_keys: Option<(Instant, Vec<i32>)>,
     /// Width of the content column this frame, and whether its cards go in two columns.
@@ -291,7 +294,9 @@ impl SettingsApp {
             doomed: String::new(),
             motion_preview: Default::default(),
             widget_previews: widget_preview::Previews::new(),
+            widget_view: Default::default(),
             widget_search: Default::default(),
+            show_selected: false,
             refused_keys: None,
             col_w: ONE_COLUMN_MAX,
             wide: false,
@@ -694,6 +699,9 @@ impl SettingsApp {
         });
         if let Some((p, label)) = go {
             self.page = p;
+            if p == Page::Widgets {
+                self.widget_view = pages::WidgetView::of_row(label);
+            }
             self.search.clear();
             ui::set_highlight(ui.ctx(), label);
         }
@@ -1070,7 +1078,8 @@ impl eframe::App for SettingsApp {
                     bottom: 16,
                 };
                 // Each tab keeps its own scroll position (one opened for the first time starts at the top).
-                let salt = if searching { None } else { Some(self.page) };
+                let view = (self.page == Page::Widgets).then_some(self.widget_view);
+                let salt = if searching { None } else { Some((self.page, view)) };
                 egui::ScrollArea::vertical()
                     .id_salt(("page-scroll", salt))
                     .auto_shrink([false, false])

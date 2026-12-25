@@ -13,7 +13,7 @@ pub use self::glass::{dialog_frame, paint_background, surface};
 pub use self::theme::{apply_theme, setup_fonts, warn_text_color};
 pub use self::widgets::{
     card, centered, color_field, columns, combo, divider, fit, optional_color, primary_button, row,
-    segments, set_highlight, slider_row, stage, tab, tab_width, toggle, toggle_row,
+    SIDE_BY_SIDE, segments, set_highlight, slider_row, stage, tab, tab_width, toggle, toggle_row,
 };
 
 /// Accent color of the window (selection, switches).
