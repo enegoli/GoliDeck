@@ -1,5 +1,11 @@
 # GoliDeck
 
+## v0.2.1
+
+- [#28](https://github.com/enegoli/GoliDeck/issues/28) スタックのグリッド表示とリスト表示で、背景の途中に帯が見える問題を直しました。背景は上から下まで 1 色になります。
+
+The background of a stack in the grid and list views is now a single color. Before, its gloss ended at a hard line, which looked like a bar across the entries.
+
 ## v0.2.0
 
 - **デッキ**: アイテムを用途ごとのデッキに分け、1 本のドックで切り替えられます。右クリック →「デッキ」、ドックの上で Shift+ホイール、ショートカットキー（初期状態は未割り当て）、ウィジェットで切り替えます。設定の「デッキ」で作成・複製・名前の変更・並べ替え・削除ができ、削除は元に戻せます。
