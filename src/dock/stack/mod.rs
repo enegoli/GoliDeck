@@ -1360,6 +1360,48 @@ mod offscreen_tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// #28: the gloss of the small labels looked like bars across a panel.
+    #[test]
+    #[ignore = "Offscreen Windows dock with WIC"]
+    fn a_panel_has_one_color_from_top_to_bottom() {
+        let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
+        let root = temp("one-color");
+        for i in 0..60 {
+            std::fs::create_dir(root.join(format!("Folder {i:02}"))).unwrap();
+        }
+        let mut group = Item::group("Group");
+        group.children = vec![Item::shortcut("Child", "child.txt")];
+        let items = vec![group, Item::stack("Folder", root.to_string_lossy())];
+        for view in [StackView::Grid, StackView::List] {
+            let mut cfg = Config { items: items.clone(), ..Default::default() };
+            for item in &mut cfg.items {
+                item.view = view;
+            }
+            let mut dock = dock(cfg);
+            for (dark, owner) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+                let case = format!("{view:?} dark {dark} item {owner}");
+                dock.dark = dark;
+                dock.open_stack(owner);
+                dock.render_stack();
+                let (r, s) = (dock.stack.as_ref().unwrap().panel, dock.geom.scale);
+                // Between the round corners, left of everything that lies on the panel.
+                let x = (r.left + 6.0 * s) as usize;
+                let rows = (r.top + 18.0 * s) as usize..(r.bottom - 18.0 * s) as usize;
+                assert!(rows.len() > 40, "{case}");
+                let surf = &dock.stack_surf;
+                let colors: std::collections::BTreeSet<[u8; 4]> = rows
+                    .map(|y| {
+                        let i = (y * surf.width as usize + x) * 4;
+                        surf.pixels()[i..i + 4].try_into().unwrap()
+                    })
+                    .collect();
+                assert_eq!(colors.len(), 1, "{case}: {colors:?}");
+                assert!(colors.iter().all(|c| c[3] > 200), "{case}: {colors:?}");
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     #[ignore = "Offscreen Windows dock with WIC"]
     fn subfolders_open_in_place_and_the_registered_folder_stays_the_drop_target() {

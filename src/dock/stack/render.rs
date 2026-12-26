@@ -53,8 +53,12 @@ impl Look<'_> {
     }
 }
 
-/// Pill or panel of liquid glass: cool tinted body, curved top gloss, faint lower
-/// caustic bounce and a crisp prism-tinted rim.
+/// Color of the rim around everything that floats on the desktop.
+const RIM: [u8; 3] = [235, 246, 255];
+
+/// Pill of liquid glass: cool tinted body, curved top gloss, faint lower caustic bounce
+/// and a crisp prism-tinted rim. The gloss ends at a hard line, which only suits a shape
+/// of one line of text: on a panel it looks like a bar across the entries.
 fn framed(cv: &mut Canvas, r: &RectF, radius: f32, rgb: [u8; 3], a: f32, border: f32) {
     cv.fill_round_rect(r, radius, rgb, a);
     let h = r.bottom - r.top;
@@ -65,7 +69,7 @@ fn framed(cv: &mut Canvas, r: &RectF, radius: f32, rgb: [u8; 3], a: f32, border:
     cv.set_clip(Some(&caustic));
     cv.fill_round_rect(r, radius, [232, 224, 255], 0.06 * a);
     cv.set_clip(None);
-    cv.stroke_round_rect(r, radius, [235, 246, 255], border);
+    cv.stroke_round_rect(r, radius, RIM, border);
 }
 
 impl Dock {
@@ -142,7 +146,7 @@ impl Dock {
             let r = &tip.rect;
             let radius = 8.0 * s;
             cv.fill_round_rect(r, radius, hover_body, 0.98);
-            cv.stroke_round_rect(r, radius, [235, 246, 255], 0.55);
+            cv.stroke_round_rect(r, radius, RIM, 0.55);
             let x = (r.left + r.right - tip.label.w) * 0.5;
             let y = (r.top + r.bottom - tip.label.h) * 0.5;
             cv.draw_mask(&tip.label.mask, x, y, text_rgb, 1.0);
@@ -271,7 +275,8 @@ impl Dock {
         });
         cv.set_transform(m);
         let radius = 16.0 * s;
-        framed(cv, &p.panel, radius, body, 0.92 * t, 0.38 * t);
+        cv.fill_round_rect(&p.panel, radius, body, 0.92 * t);
+        cv.stroke_round_rect(&p.panel, radius, RIM, 0.38 * t);
         cv.fill_rect(
             &rectf(
                 p.panel.left + 12.0 * s,

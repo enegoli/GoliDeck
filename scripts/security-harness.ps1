@@ -345,6 +345,7 @@ try {
         Invoke-Step "Offscreen drag-off, animation redraw and stack popup" {
             $tests = @(
                 'dock::stack::offscreen_tests::folder_button_is_reachable_in_every_view_and_on_every_edge'
+                'dock::stack::offscreen_tests::a_panel_has_one_color_from_top_to_bottom'
                 'dock::stack::offscreen_tests::subfolders_open_in_place_and_the_registered_folder_stays_the_drop_target'
                 'dock::stack::offscreen_tests::popups_stay_inside_a_narrow_screen'
                 'dock::stack::offscreen_tests::a_click_never_reaches_an_entry_that_moved_under_the_pointer'
