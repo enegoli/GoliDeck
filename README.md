@@ -8,11 +8,17 @@ A lightweight application dock for Windows 10 / 11 (x64), inspired by RocketDock
 
 The application UI (dock context menu, settings window, and installer) supports both **English** and **Japanese** — it automatically follows your Windows display language and can also be switched anytime under **Settings → General → Language**.
 
+![A dock with widgets for the time, weather, volume, playing track and more, and the open Quick Settings panel](assets/readme/hero-en.webp)
+
+*Apps and widgets on one dock. A click opens a panel to change the volume, brightness and more on the spot*
+
 ![GoliDeck hover magnification demo](assets/demo-dock.gif)
 
 *Hover magnification demo (custom monochrome Liquid Glass icons with reflections)*
 
-![GoliDeck dock screenshot](assets/screenshot-dock.png)
+**Contents**: [Download](#download) · [Getting Started](#getting-started) · [Features](#features) · [Looks](#looks) · [Usage](#usage) · [Decks](#decks) · [Widgets](#widgets) · [Groups & Folder Stacks](#folder-stacks) · [Settings Window](#settings-window) · [Building & Verification](#building--verification)
+
+> The pictures on this page are drawn by GoliDeck itself (the dock is placed over a background image). Track names, weather, PC load and the like are samples.
 
 ## Download
 
@@ -35,6 +41,13 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 >   ```
 > - If you prefer not to run prebuilt binaries, you can build from source yourself (see [Building & Verification](#building--verification)) and run `scripts\security-harness.ps1` to audit the compiled binary's Win32 PE import table against `security\allowed-imports.txt`.
 
+## Getting Started
+
+1. Run the installer, or extract the portable edition and start `GoliDeck.exe`. If you use RocketDock, read [Migrating from RocketDock](#installation--migrating-from-rocketdock) first
+2. Drop the apps, files and folders you use often from Explorer onto the dock. Drop web pages from the address bar of your browser
+3. Right-click the dock and choose **Add Item → Widget** to add a clock, the weather, the volume and more
+4. Right-click → **Dock Settings** to adjust position, size and look. Changes show on the dock right away
+
 ## Features
 
 - Place the dock on any screen edge (top, bottom, left, right) on any monitor, with smooth bubble or plateau magnification on hover
@@ -50,6 +63,25 @@ Download the latest release from [GitHub Releases](https://github.com/enegoli/Go
 - Hides automatically or moves to another monitor while a fullscreen or borderless-fullscreen window covers the dock's monitor, with a configurable exclusion list
 - Automatic one-time import of existing RocketDock settings on first launch (items, position, skins, fonts, auto-hide, etc.)
 - Lightweight CPU software rendering for the dock (no resident GPU context needed; ~3–6 MB Private Working Set while idle — see [Memory Usage](#memory-usage)), single standalone executable, no Visual C++ Redistributable required
+
+### Looks
+
+![A dock at the left edge of the screen, and a dock in the light theme with colored widgets](assets/readme/looks-en.webp)
+
+*Left: at the left edge of the screen, where wide widgets become square. Right: light theme, colored widgets and names always shown*
+
+![A dock without a background, with all icons in monochrome glass](assets/screenshot-dock.png)
+
+*All icons in monochrome glass, with reflections turned on*
+
+| To change | Go to |
+| --- | --- |
+| Place (top, bottom, left, right, monitor) | **Dock → Position** |
+| Background of the dock (glass, skin, none) and its theme | **Dock → Background** |
+| Size, spacing and magnification of icons | **Icons → Size & Opacity**, **On Hover** |
+| Names (on hover, always, never) | **Icons → Item Labels** |
+| Shape, color and glass finish of all icons | **Icons → Shared Icon Look** |
+| Color, opacity and corners of widgets | **Widgets → Look of All Widgets** |
 
 ### Memory Usage
 
@@ -94,6 +126,10 @@ Open the settings window from the dock's right-click menu ("Dock Settings") or b
 
 A deck is a set of items on the dock. With separate decks for, say, work and development, one dock serves both. Settings from older versions appear as a single deck, and nothing looks or behaves differently until you add a second one.
 
+![One dock showing the decks Work, Development and Media in turn](assets/readme/decks-en.webp)
+
+*The same dock with three decks. From the top: Work, Development and Media. The two items on the left and Settings on the right are shared by all decks*
+
 - **Create and manage** decks in **Settings → Decks** (right-click → **Decks → Manage Decks**): create, duplicate, rename, reorder and delete. The last deck cannot be deleted. Deleting a deck also removes the items that only it has. The confirmation shows how many, and how many widgets lose their destination. Files and programs are never deleted. **Undo** in the settings window restores the deck until that window is closed.
 - **Switch** with right-click → **Decks**, `Shift`+wheel over the dock, a deck widget, or hotkeys for the previous, next or a specific deck (not assigned by default). The settings window tells you when a hotkey is already used by something else or refused by Windows.
 - **Shared items**: right-click an item and choose **Shown On → Start of all decks** or **End of all decks** to show it in the same place on every deck. It is one item, so an edit applies to all decks. **This deck only** moves it back into the deck on screen. This is separate from scroll boundaries, which pin items while the dock scrolls.
@@ -113,6 +149,10 @@ Decks change at once with **None**, in Lightweight Mode, while the dock is hidde
 ### Widgets
 
 Widgets are live tiles on the dock. Add them under **Settings → Widgets**, which shows every widget with a preview, or with right-click → **Add Item → Widget**. They can be in a deck, among the shared items or in a group, and the same one can be added several times with different options.
+
+![Panels that open from widgets: Sound, Now Playing, System, Weather, Calendar and To-Do](assets/readme/widgets-en.webp)
+
+*Some of the panels. Top: Sound, Now Playing, System. Bottom: Weather, Calendar, To-Do*
 
 | Category | With a panel or live values | One click |
 | --- | --- | --- |
@@ -142,6 +182,10 @@ Widgets are live tiles on the dock. Add them under **Settings → Widgets**, whi
 - **Go to Deck** keeps its destination when that deck is renamed or moved. If the deck is deleted, the widget stops working until you choose another one with **Edit Widget**.
 
 ### Folder Stacks
+
+![A group as a fan, a folder stack as a grid, and a search in a stack](assets/readme/stacks-en.webp)
+
+*From the left: a group (fan), a folder stack (grid), and a search by name in the stack*
 
 Each stack has its own settings under **Items**. Existing stacks keep their look and behavior: Auto view, folders first, by name, all entries, and subfolders open in Explorer.
 
@@ -186,6 +230,14 @@ Standalone icon images are saved under `icons\` when possible. EXE/DLL resource 
 ### Settings Window
 
 The settings window is organized into seven tabs (switching to a two-column layout when widened), with a search bar at the top to jump directly to any setting:
+
+| Widgets | Decks |
+| --- | --- |
+| [![Widgets tab of the settings window](assets/readme/settings-widgets-en.webp)](assets/readme/settings-widgets-en.webp) | [![Decks tab of the settings window](assets/readme/settings-decks-en.webp)](assets/readme/settings-decks-en.webp) |
+| **Icons** | **Dock** |
+| [![Icons tab of the settings window](assets/readme/settings-icons-en.webp)](assets/readme/settings-icons-en.webp) | [![Dock tab of the settings window](assets/readme/settings-dock-en.webp)](assets/readme/settings-dock-en.webp) |
+
+*Click a picture to enlarge it*
 
 | Tab | Contents |
 | --- | --- |
