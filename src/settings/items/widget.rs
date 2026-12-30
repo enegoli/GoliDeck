@@ -6,7 +6,7 @@ use egui::{Color32, RichText, Sense, Vec2};
 
 use super::{Place, image};
 use crate::config::{IconStyle, Item, ItemKind, Widget, WidgetAction, WidgetCategory};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use golideck_core::places::PLACES;
 use crate::settings::ui::{self, combo, dialog_frame, glyph, hint, icon_button, row};
 use crate::settings::{Draft, SettingsApp};
@@ -388,11 +388,11 @@ impl SettingsApp {
                 if own {
                     ui.label(RichText::new(&name).strong());
                 } else {
-                    hint(ui, &if crate::i18n::is_ja() {
-                        format!("「このデッキのみ」に戻すと「{name}」に入ります。")
-                    } else {
-                        format!("\"This deck only\" puts it into \"{name}\".")
-                    });
+                    hint(ui, &trf!(
+                        "\"This deck only\" puts it into \"{name}\".",
+                        "「このデッキのみ」に戻すと「{name}」に入ります。",
+                        name = name,
+                    ));
                 }
                 ui.horizontal_wrapped(|ui| {
                     for (copy, text) in [

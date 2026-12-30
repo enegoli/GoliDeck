@@ -70,8 +70,8 @@ impl Previews {
         let scale = px / scene.h;
         let size = Vec2::new(scene.w / scene.h * height, height);
         let theme = tile_theme(cfg, item, dark, transparency_enabled());
-        let ja = crate::i18n::is_ja();
-        let key = format!("widget|{widget:?}|{:?}|{:?}|{dark}|{ja}|{px}", theme.ground, theme.text);
+        let lang = crate::i18n::current().code();
+        let key = format!("widget|{widget:?}|{:?}|{:?}|{dark}|{lang}|{px}", theme.ground, theme.text);
         if let Some(made) = self.made.get(&key) {
             return Some((made.clone(), size));
         }

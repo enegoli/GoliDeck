@@ -14,7 +14,7 @@ use crate::config::{
     FolderOptions, IconShape, Item, ItemKind, RunMode, SharedPlace, StackPreview, StackShow, StackSort,
     StackView, is_web_url, parse_color,
 };
-use crate::i18n::tr;
+use crate::i18n::{is_text, tr, trf};
 use crate::settings::ui::{self, card, combo, glyph, hint, icon_button, row, segments, toggle, toggle_row};
 use crate::settings::pages::WidgetView;
 use crate::settings::{Page, PathCheck, SettingsApp, pick_icon_file};
@@ -120,7 +120,7 @@ fn keys_fields(ui: &mut egui::Ui, item: &mut Item, salt: &str) {
                             let label = tr(en, ja);
                             let shown = crate::dock::send_keys::check(preset).unwrap_or_default();
                             if ui.selectable_label(keys == preset, format!("{label}  ({shown})")).clicked() {
-                                let was_preset = KEY_PRESETS.iter().any(|(e, j, _)| *e == item.title || *j == item.title);
+                                let was_preset = KEY_PRESETS.iter().any(|(e, j, _)| is_text(&item.title, e, j));
                                 *keys = preset.to_string();
                                 if item.title.trim().is_empty() || was_preset {
                                     item.title = label.to_string();
@@ -614,11 +614,7 @@ impl SettingsApp {
                         let name = default_name
                             .clone()
                             .unwrap_or_else(|| crate::util::file_name_lower(p));
-                        let tag = if crate::i18n::is_ja() {
-                            format!("（{name}）")
-                        } else {
-                            format!("({name})")
-                        };
+                        let tag = trf!("({note})", "（{note}）", note = name);
                         ui.label(RichText::new(tag).small().weak());
                     }
                     if ui.radio(own, tr("Custom", "指定する")).clicked()
@@ -700,7 +696,7 @@ impl SettingsApp {
                                 {
                                     let was_preset = COMMAND_PRESETS
                                         .iter()
-                                        .any(|(e, j, _)| *e == item.title || *j == item.title);
+                                        .any(|(e, j, _)| is_text(&item.title, e, j));
                                     item.target = cmd.to_string();
                                     if item.title.trim().is_empty() || was_preset {
                                         item.title = label.to_string();
@@ -811,11 +807,7 @@ impl SettingsApp {
         if self.selected_child.map(|k| k >= n).unwrap_or(false) {
             self.selected_child = n.checked_sub(1);
         }
-        let heading = if crate::i18n::is_ja() {
-            format!("グループの中身（{n} 個）")
-        } else {
-            format!("Group Contents ({n})")
-        };
+        let heading = trf!("Group Contents ({n})", "グループの中身（{n} 個）", n = n);
         card(ui, &heading, |ui| {
             let mut dropped: Option<(RowDrag, usize)> = None;
             let frame = egui::Frame::new().corner_radius(8).inner_margin(4);
@@ -921,11 +913,8 @@ impl SettingsApp {
         });
         if let Some(k) = self.selected_child.filter(|&k| k < group.children.len()) {
             let mut child = group.children[k].clone();
-            let sub_heading = if crate::i18n::is_ja() {
-                format!("「{}」の設定", self.cfg.item_title(&child))
-            } else {
-                format!("Settings for \"{}\"", self.cfg.item_title(&child))
-            };
+            let title = self.cfg.item_title(&child);
+            let sub_heading = trf!("Settings for \"{name}\"", "「{name}」の設定", name = title);
             ui.label(RichText::new(sub_heading).strong());
             ui.add_space(4.0);
             self.item_editor(

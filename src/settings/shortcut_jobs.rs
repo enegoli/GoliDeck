@@ -122,16 +122,13 @@ impl SettingsApp {
             skins,
             skipped_docklets,
         } = report;
-        let message = if crate::i18n::is_ja() {
-            format!(
-                "{items} 個のアイテムと {skins} 個のスキンを取り込みました。対象外のドックレット: {skipped_docklets} 個。"
-            )
-        } else {
-            format!(
-                "Imported {items} item(s) and {skins} skin(s). Skipped {skipped_docklets} docklet(s)."
-            )
-        };
-        self.set_status(message);
+        self.set_status(crate::i18n::trf!(
+            "Imported {items} item(s) and {skins} skin(s). Skipped {docklets} docklet(s).",
+            "{items} 個のアイテムと {skins} 個のスキンを取り込みました。対象外のドックレット: {docklets} 個。",
+            items = items,
+            skins = skins,
+            docklets = skipped_docklets,
+        ));
     }
 
     pub(super) fn register_files(&mut self, files: Vec<PathBuf>, group: Option<usize>, pos: usize) {

@@ -506,7 +506,7 @@ impl Default for StyleConfig {
             skin: String::new(),
             skin_opacity: 100,
             label_mode: LabelMode::default(),
-            font_family: tr("Segoe UI", "Yu Gothic UI").into(),
+            font_family: crate::i18n::current().font().into(),
             font_size: 14.0,
             font_bold: true,
             font_italic: false,

@@ -18,7 +18,7 @@ use super::{Entry, dock_hwnd};
 use crate::config::{FolderOptions, IconStyle, Item};
 use crate::dock::gfx::Bitmap;
 use crate::dock::state::{MiniLook, mini_icon, styled_icon};
-use crate::i18n::is_ja;
+use crate::i18n::trf;
 use crate::images::ImageLoader;
 use crate::util::ComGuard;
 
@@ -141,10 +141,13 @@ pub(super) fn date_text(modified: u64) -> String {
     if !known {
         return String::new();
     }
-    let sep = if is_ja() { '/' } else { '-' };
-    format!(
-        "{:04}{sep}{:02}{sep}{:02} {:02}:{:02}",
-        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute
+    trf!(
+        "{year}-{month}-{day} {time}",
+        "{year}/{month}/{day} {time}",
+        year = format!("{:04}", t.wYear),
+        month = format!("{:02}", t.wMonth),
+        day = format!("{:02}", t.wDay),
+        time = format!("{:02}:{:02}", t.wHour, t.wMinute),
     )
 }
 

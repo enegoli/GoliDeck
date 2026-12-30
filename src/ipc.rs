@@ -11,14 +11,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_MESSAGE, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
     SendMessageTimeoutW, WM_COPYDATA, WNDCLASSEXW,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::i18n::{Lang, current};
 
 pub const DOCK_CLASS: PCWSTR = w!("GoliDeck.Dock");
-pub const SETTINGS_TITLE_EN: &str = "GoliDeck Settings";
-pub const SETTINGS_TITLE_JA: &str = "GoliDeck 設定";
+/// The title of the settings window. The dock and the installer find the window by it, so
+/// the installer has the same titles. Not in the catalogs, which the dock would have to
+/// read for the languages that it does not show.
+const fn title_in(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "GoliDeck Settings",
+        Lang::Ja => "GoliDeck 設定",
+        Lang::ZhCn => "GoliDeck 设置",
+        Lang::Ko => "GoliDeck 설정",
+        Lang::Tr => "GoliDeck Ayarları",
+    }
+}
 
 pub fn settings_title() -> &'static str {
-    crate::i18n::tr(SETTINGS_TITLE_EN, SETTINGS_TITLE_JA)
+    title_in(current())
 }
 
 /// Registered message: "config.toml changed, please reload".
@@ -97,20 +109,16 @@ pub fn notify_settings_open(open: bool) -> bool {
     post_to_dock(settings_message(), open as usize)
 }
 
-/// True if the settings window exists.
+/// The settings window, in whatever language it is shown.
+pub fn settings_window() -> Option<HWND> {
+    Lang::ALL.into_iter().find_map(|lang| {
+        let window = unsafe { FindWindowW(PCWSTR::null(), &HSTRING::from(title_in(lang))) };
+        window.ok().filter(|h| !h.is_invalid())
+    })
+}
+
 pub fn settings_window_open() -> bool {
-    unsafe {
-        for name in [SETTINGS_TITLE_EN, SETTINGS_TITLE_JA] {
-            let title = windows::core::HSTRING::from(name);
-            if FindWindowW(PCWSTR::null(), &title)
-                .map(|h| !h.is_invalid())
-                .unwrap_or(false)
-            {
-                return true;
-            }
-        }
-        false
-    }
+    settings_window().is_some()
 }
 
 /// `COPYDATASTRUCT::dwData` of a live preview (UTF-8 TOML of the whole config).
@@ -278,6 +286,21 @@ pub fn start_dock() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_installer_knows_every_language_and_its_window() {
+        let script = include_str!("../installer/golideck.iss");
+        let count = format!("SettingsTitles = {};", Lang::ALL.len());
+        assert!(script.contains(&count), "{count}");
+        let texts = |lang: &str| script.lines().filter(|line| line.starts_with(&format!("{lang}."))).count();
+        for lang in Lang::ALL {
+            let title = title_in(lang);
+            assert!(script.contains(&format!("'{title}';")), "{title}");
+            let name = &lang.code()[..2];
+            assert!(script.contains(&format!("\nName: \"{name}\"; MessagesFile: ")), "{name}");
+            assert_eq!(texts(name), texts("en"), "{name}");
+        }
+    }
 
     #[test]
     fn nested_preview_restores_the_outer_confirmation() {

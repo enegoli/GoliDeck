@@ -19,7 +19,7 @@ use crate::dock::gfx::{Bitmap, Bmp, Canvas, Gfx, Mask, RectF, rectf};
 use crate::dock::shapes;
 use crate::dock::window_list::halo;
 use crate::config::IconShape;
-use crate::i18n::is_ja;
+use crate::i18n::{Lang, current};
 use crate::live::media::Art;
 use crate::vector::render_svg;
 
@@ -32,7 +32,7 @@ pub struct Touch {
 }
 
 /// Size in quarters of a pixel, weight, width in pixels, lines and the text.
-type LabelKey = (i32, Weight, i32, u32, String);
+type LabelKey = (Lang, i32, Weight, i32, u32, String);
 
 struct Label {
     mask: Mask,
@@ -96,7 +96,7 @@ impl Painter {
         if text.is_empty() || width < 1.0 || size < 1.0 {
             return None;
         }
-        let key = ((size * 4.0).round() as i32, weight, width.round() as i32, lines, text.to_string());
+        let key = (current(), (size * 4.0).round() as i32, weight, width.round() as i32, lines, text.to_string());
         let mut labels = self.labels.borrow_mut();
         if labels.len() > KEPT {
             labels.clear();
@@ -105,7 +105,8 @@ impl Painter {
     }
 
     fn make_label(&self, gfx: &Gfx, text: &str, size: f32, weight: Weight, width: f32, lines: u32) -> Option<Label> {
-        let family = if is_latin(text) || !is_ja() { self.latin_font(gfx) } else { "Yu Gothic UI" };
+        let lang = current();
+        let family = if is_latin(text) || !lang.is_wide() { self.latin_font(gfx) } else { lang.font() };
         let weight = DWRITE_FONT_WEIGHT(match weight {
             Weight::Light => 350,
             Weight::Regular => 400,
@@ -121,7 +122,7 @@ impl Painter {
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     size,
-                    w!("ja-jp"),
+                    &HSTRING::from(lang.locale()),
                 )
                 .ok()?;
             let wrap = if lines > 1 { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP };

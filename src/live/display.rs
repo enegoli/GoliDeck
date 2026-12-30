@@ -142,7 +142,7 @@ fn externals() -> Vec<(String, External)> {
             let mut list = vec![PHYSICAL_MONITOR::default(); count as usize];
             if GetPhysicalMonitorsFromHMONITOR(monitor.handle, &mut list).is_ok() {
                 let number = i + 1;
-                let name = if crate::i18n::is_ja() { format!("画面 {number}") } else { format!("Display {number}") };
+                let name = crate::i18n::trf!("Display {n}", "画面 {n}", n = number);
                 found.extend(list.into_iter().map(|m| (name.clone(), External(m))));
             }
         }

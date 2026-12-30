@@ -6,7 +6,7 @@ use golideck_core::timers::{Phase, clock_text};
 use golideck_core::weather::degrees;
 
 use crate::config::{Widget, WidgetAction, WidgetCategory};
-use crate::i18n::{is_ja, tr};
+use crate::i18n::{current, tr, trf};
 use crate::live::clock::{Region, now_in};
 use crate::live::desk::Desk;
 use crate::live::system::{bytes_text, system_drive};
@@ -32,28 +32,60 @@ pub struct Context<'a> {
 }
 
 pub fn weekday_name(weekday: usize, long: bool) -> &'static str {
-    const EN: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const JA: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
-    const EN_LONG: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    const JA_LONG: [&str; 7] = ["日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"];
-    let i = weekday % 7;
-    match (is_ja(), long) {
-        (true, true) => JA_LONG[i],
-        (true, false) => JA[i],
-        (false, true) => EN_LONG[i],
-        (false, false) => EN[i],
-    }
+    const SHORT: [(&str, &str); 7] = [
+        ("Sun", "日"),
+        ("Mon", "月"),
+        ("Tue", "火"),
+        ("Wed", "水"),
+        ("Thu", "木"),
+        ("Fri", "金"),
+        ("Sat", "土"),
+    ];
+    const LONG: [(&str, &str); 7] = [
+        ("Sunday", "日曜日"),
+        ("Monday", "月曜日"),
+        ("Tuesday", "火曜日"),
+        ("Wednesday", "水曜日"),
+        ("Thursday", "木曜日"),
+        ("Friday", "金曜日"),
+        ("Saturday", "土曜日"),
+    ];
+    let (en, ja) = if long { LONG } else { SHORT }[weekday % 7];
+    tr(en, ja)
 }
 
-pub fn month_name(month: u32) -> String {
-    const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    if is_ja() { format!("{month}月") } else { EN[(month as usize + 11) % 12].into() }
+/// The short name of a day where it stands alone, not above a column of days.
+fn weekday_alone(day: Day) -> String {
+    trf!("{weekday}", "{weekday}", weekday = weekday_name(day.weekday(), false))
+}
+
+pub fn month_name(month: u32) -> &'static str {
+    const NAMES: [(&str, &str); 12] = [
+        ("Jan", "1月"),
+        ("Feb", "2月"),
+        ("Mar", "3月"),
+        ("Apr", "4月"),
+        ("May", "5月"),
+        ("Jun", "6月"),
+        ("Jul", "7月"),
+        ("Aug", "8月"),
+        ("Sep", "9月"),
+        ("Oct", "10月"),
+        ("Nov", "11月"),
+        ("Dec", "12月"),
+    ];
+    let (en, ja) = NAMES[(month as usize + 11) % 12];
+    tr(en, ja)
 }
 
 /// `12月26日` or `Dec 26`.
 pub fn date_text(day: Day) -> String {
-    let month = month_name(day.month);
-    if is_ja() { format!("{month}{}日", day.day) } else { format!("{month} {}", day.day) }
+    trf!("{month} {day}", "{month}{day}日", month = month_name(day.month), day = day.day)
+}
+
+/// `12/26`, for places with little room.
+pub fn short_date(day: Day) -> String {
+    trf!("{month}/{day}", "{month}/{day}", month = day.month, day = day.day)
 }
 
 /// `20:08`, or `8:08` and `PM`.
@@ -186,10 +218,11 @@ impl Face<'_> {
         let (time, half) = time_text(self.cx.now, self.cx.region);
         let day = self.cx.now.day;
         if self.wide {
-            let date = if is_ja() {
-                format!("{}/{} ({})", day.month, day.day, weekday_name(day.weekday(), false))
+            let weekday = weekday_name(day.weekday(), false);
+            let date = if current().is_wide() {
+                trf!("{date} ({weekday})", "{date} ({weekday})", date = short_date(day), weekday = weekday)
             } else {
-                format!("{} {}", weekday_name(day.weekday(), false), date_text(day))
+                trf!("{weekday} {date}", "{weekday} {date}", weekday = weekday, date = date_text(day))
             };
             if half.is_empty() {
                 self.scene.text(rect(4.0, 4.0, self.scene.w - 8.0, 26.0), time, 21.0, Weight::Semibold, Ink::Text, Align::Center);
@@ -202,7 +235,7 @@ impl Face<'_> {
             self.center(29.0, 14.0, date, 10.5, Ink::Muted);
         } else {
             self.center(10.0, 18.0, time, 15.0, Ink::Text);
-            let below = if half.is_empty() { format!("{}/{}", day.month, day.day) } else { half.into() };
+            let below = if half.is_empty() { short_date(day) } else { half.into() };
             self.center(28.0, 12.0, below, 9.5, Ink::Muted);
         }
     }
@@ -461,21 +494,21 @@ impl Face<'_> {
                     self.center(6.0, 15.0, weekday_name(day.weekday(), true), 10.5, Ink::Muted);
                     self.center(20.0, 22.0, date_text(day), 16.5, Ink::Text);
                 } else {
-                    self.center(9.0, 18.0, format!("{}/{}", day.month, day.day), 14.5, Ink::Text);
-                    self.center(27.0, 13.0, weekday_name(day.weekday(), false), 9.5, Ink::Muted);
+                    self.center(9.0, 18.0, short_date(day), 14.5, Ink::Text);
+                    self.center(27.0, 13.0, weekday_alone(day), 9.5, Ink::Muted);
                 }
             }
             A::Calendar => {
                 let day = self.cx.now.day;
                 let ink = if day.weekday() == 0 { Ink::Bad } else { Ink::Accent };
-                self.center(6.0, 12.0, weekday_name(day.weekday(), false), 9.5, ink);
+                self.center(6.0, 12.0, weekday_alone(day), 9.5, ink);
                 let r = rect(3.0, 16.0, 42.0, 28.0);
                 self.scene.text(r, day.day.to_string(), 23.0, Weight::Regular, Ink::Text, Align::Center);
             }
             A::Week => self.week(),
             A::WorldClock => self.world(widget),
             A::DayProgress => self.progress(Span::Day, tr("Today", "今日")),
-            A::MonthProgress => self.progress(Span::Month, &month_name(self.cx.now.day.month)),
+            A::MonthProgress => self.progress(Span::Month, month_name(self.cx.now.day.month)),
             A::YearProgress => self.progress(Span::Year, &self.cx.now.day.year.to_string()),
             A::Volume => {
                 let e = live.audio.as_ref().and_then(|a| a.playback.as_ref());

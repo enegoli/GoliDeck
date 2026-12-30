@@ -49,6 +49,10 @@ RestartApplications=no
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
+; 簡体字中国語は Inno Setup に含まれないので、自前の訳を英語に重ねる
+Name: "zh"; MessagesFile: "compiler:Default.isl,languages\ChineseSimplified.isl"
+Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
+Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
 
 [CustomMessages]
 en.GroupStartup=Startup:
@@ -67,6 +71,30 @@ ja.ShortcutSettings=GoliDeck の設定
 ja.RunGoliDeck=GoliDeck を起動する
 ja.StillRunning=GoliDeck がまだ開いています。未保存の設定を確認し、ドックと設定画面を閉じてからやり直してください。
 ja.AskDeleteSettings=GoliDeck の設定も削除しますか？%n%n%1%n%nアイテムの並び、取り込んだアイコンとスキンが消えます。残しておけば、再インストールしたときにそのまま使えます。
+zh.GroupStartup=启动：
+zh.TaskAutoStart=Windows 启动时启动 GoliDeck
+zh.GroupSettings=设置：
+zh.TaskMySettings=使用来源电脑的设置（项目和图标）
+zh.ShortcutSettings=GoliDeck 设置
+zh.RunGoliDeck=启动 GoliDeck
+zh.StillRunning=GoliDeck 仍处于打开状态。请先处理未保存的更改，关闭停靠栏和设置窗口后再重试。
+zh.AskDeleteSettings=是否同时删除 GoliDeck 的设置？%n%n%1%n%n您的项目、导入的图标和皮肤将被删除。如果保留，重新安装 GoliDeck 时可以继续使用。
+ko.GroupStartup=시작:
+ko.TaskAutoStart=Windows 시작 시 GoliDeck 실행
+ko.GroupSettings=설정:
+ko.TaskMySettings=원본 PC의 설정(항목 및 아이콘) 사용
+ko.ShortcutSettings=GoliDeck 설정
+ko.RunGoliDeck=GoliDeck 실행
+ko.StillRunning=GoliDeck이 아직 열려 있습니다. 저장하지 않은 변경 내용을 처리하고 독과 설정 창을 닫은 후 다시 시도하세요.
+ko.AskDeleteSettings=GoliDeck 설정도 삭제하시겠습니까?%n%n%1%n%n항목, 가져온 아이콘 및 스킨이 삭제됩니다. 남겨 두면 GoliDeck을 다시 설치할 때 그대로 사용할 수 있습니다.
+tr.GroupStartup=Başlangıç:
+tr.TaskAutoStart=Windows başladığında GoliDeck'i başlat
+tr.GroupSettings=Ayarlar:
+tr.TaskMySettings=Kaynak bilgisayardaki ayarları (öğeler ve simgeler) kullan
+tr.ShortcutSettings=GoliDeck Ayarları
+tr.RunGoliDeck=GoliDeck'i başlat
+tr.StillRunning=GoliDeck hâlâ açık. Yeniden denemeden önce kaydedilmemiş değişiklikleri sonuçlandırın, Dock'u ve Ayarlar penceresini kapatın.
+tr.AskDeleteSettings=GoliDeck ayarlarınız da silinsin mi?%n%n%1%n%nÖğeleriniz, içe aktarılan simgeler ve kaplamalar kaldırılacak. Saklarsanız GoliDeck'i yeniden yüklediğinizde kullanılırlar.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -114,8 +142,7 @@ Filename: "{app}\GoliDeck.exe"; Flags: nowait; Check: RestartAfterSilentUpdate
 const
   WM_CLOSE = $0010;
   DockClass = 'GoliDeck.Dock';
-  SettingsTitleJa = 'GoliDeck 設定';
-  SettingsTitleEn = 'GoliDeck Settings';
+  SettingsTitles = 5;
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 
 var
@@ -143,25 +170,41 @@ begin
   Result := DockWasRunning and WizardSilent;
 end;
 
-{ 実行中のドックと設定画面に閉じるよう頼み、終わるまで待つ。ドックが動いていたら True。 }
-function FindSettingsWindow: HWND;
+{ 設定画面のタイトル（表示言語ごと）。src/ipc.rs の title_in と同じもの。 }
+function SettingsTitle(I: Integer): String;
 begin
-  Result := FindWindowByWindowName(SettingsTitleJa);
-  if Result = 0 then
-    Result := FindWindowByWindowName(SettingsTitleEn);
+  case I of
+    1: Result := 'GoliDeck Settings';
+    2: Result := 'GoliDeck 設定';
+    3: Result := 'GoliDeck 设置';
+    4: Result := 'GoliDeck 설정';
+  else
+    Result := 'GoliDeck Ayarları';
+  end;
 end;
 
+function FindSettingsWindow: HWND;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 1 to SettingsTitles do
+    if Result = 0 then
+      Result := FindWindowByWindowName(SettingsTitle(I));
+end;
+
+{ 実行中のドックと設定画面に閉じるよう頼み、終わるまで待つ。ドックが動いていたら True。 }
 function CloseGoliDeck: Boolean;
 var
   Wnd: HWND;
   I: Integer;
 begin
-  Wnd := FindWindowByWindowName(SettingsTitleJa);
-  if Wnd <> 0 then
-    PostMessage(Wnd, WM_CLOSE, 0, 0);
-  Wnd := FindWindowByWindowName(SettingsTitleEn);
-  if Wnd <> 0 then
-    PostMessage(Wnd, WM_CLOSE, 0, 0);
+  for I := 1 to SettingsTitles do
+  begin
+    Wnd := FindWindowByWindowName(SettingsTitle(I));
+    if Wnd <> 0 then
+      PostMessage(Wnd, WM_CLOSE, 0, 0);
+  end;
   Wnd := FindWindowByClassName(DockClass);
   Result := Wnd <> 0;
   if Result then

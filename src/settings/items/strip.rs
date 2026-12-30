@@ -6,7 +6,7 @@ use egui::{Color32, RichText, Sense, Vec2};
 
 use super::{RowDrag, short_tile_label};
 use crate::config::{Item, ItemKind, SharedPlace, scroll_bounds};
-use crate::i18n::tr;
+use crate::i18n::{tr, with_note};
 use crate::settings::ui::{self, glyph, glyph_button, icon_button};
 use crate::settings::{Page, SettingsApp};
 
@@ -251,17 +251,12 @@ impl SettingsApp {
                     base = format!("{base} - {}", item.shared.label());
                 }
                 if show_zone {
-                    if in_scroll_zone {
-                        if crate::i18n::is_ja() {
-                            format!("{base}（スクロール可動範囲）")
-                        } else {
-                            format!("{base} (scrolling range)")
-                        }
-                    } else if crate::i18n::is_ja() {
-                        format!("{base}（固定範囲）")
+                    let zone = if in_scroll_zone {
+                        tr("scrolling range", "スクロール可動範囲")
                     } else {
-                        format!("{base} (pinned)")
-                    }
+                        tr("pinned", "固定範囲")
+                    };
+                    with_note(&base, zone)
                 } else {
                     base
                 }

@@ -5,12 +5,15 @@
 //!
 //! An item uses one with the icon spec `lib:<set>:<name>` (e.g. `lib:lucide:house`).
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
+
+use crate::i18n::{Lang, current, fold};
 
 const API_HOST: &str = "api.iconify.design";
 const API: &str = "https://api.iconify.design";
@@ -140,7 +143,8 @@ pub fn fetch_svgs(ids: &[String]) -> Result<usize, String> {
     Ok(stored)
 }
 
-/// Japanese words people may type, and the English names icons use.
+/// Japanese words people may type, and the English names icons use. Those of the other
+/// languages are in their catalogs.
 const JA_WORDS: [(&str, &str); 56] = [
     ("ホーム", "home"), ("家", "home"), ("設定", "settings"), ("歯車", "settings"), ("フォルダ", "folder"),
     ("検索", "search"), ("ブラウザ", "browser"), ("ネット", "globe"), ("地球", "globe"), ("メール", "mail"),
@@ -155,12 +159,23 @@ const JA_WORDS: [(&str, &str); 56] = [
     ("通知", "bell"), ("会社", "building"), ("ツール", "tool"), ("グラフ", "chart"), ("アプリ", "app"),
 ];
 
-/// Translates known Japanese words of a query into the English icon names.
-pub fn translate_query(q: &str) -> String {
+/// Translates known words of a query, Japanese or in `lang`, into the English icon names.
+pub fn translate_query(q: &str, lang: Lang) -> String {
     let mut out = q.trim().to_string();
     for (ja, en) in JA_WORDS {
         if out.contains(ja) {
             out = out.replace(ja, &format!(" {en} "));
+        }
+    }
+    if let Some(catalog) = lang.catalog() {
+        // Only Chinese and Korean write words without spaces around them.
+        let edge = if lang.is_wide() { "" } else { " " };
+        let mut words: Vec<_> = catalog.icons.iter().collect();
+        // "Wallpaper" before the "paper" in it.
+        words.sort_by_key(|(word, _)| (Reverse(word.len()), *word));
+        out = format!(" {} ", fold(&out));
+        for (word, en) in words {
+            out = out.replace(&format!("{edge}{}{edge}", fold(word)), &format!(" {en} "));
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -168,7 +183,7 @@ pub fn translate_query(q: &str) -> String {
 
 /// Searches icons by keyword in the given sets. Returns ids ("set:name").
 pub fn search(query: &str, prefixes: &[&str], limit: usize) -> Result<Vec<String>, String> {
-    let q = translate_query(query);
+    let q = translate_query(query, current());
     if q.is_empty() {
         return Ok(Vec::new());
     }
@@ -304,7 +319,12 @@ mod tests {
         assert!(id_parts("lucide:../x").is_none());
         assert!(id_parts("x").is_none());
         assert_eq!(url_encode("a b/c"), "a%20b%2Fc");
-        assert_eq!(translate_query("設定"), "settings");
-        assert_eq!(translate_query("blue 音楽"), "blue music");
+        assert_eq!(translate_query("設定", Lang::En), "settings");
+        assert_eq!(translate_query("blue 音楽", Lang::Ja), "blue music");
+        assert_eq!(translate_query("设置", Lang::ZhCn), "settings");
+        assert_eq!(translate_query("파란 음악", Lang::Ko), "파란 music");
+        assert_eq!(translate_query("ÇÖP KUTUSU", Lang::Tr), "trash");
+        // Words of a language with spaces are not found inside of others.
+        assert_eq!(translate_query("seven", Lang::Tr), "seven");
     }
 }

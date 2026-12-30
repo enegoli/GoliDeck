@@ -22,7 +22,7 @@ use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_SZ, RegGetV
 use windows::core::{HRESULT, Result as WinResult, w};
 
 use crate::config::WidgetAction;
-use crate::i18n::{is_ja, tr};
+use crate::i18n::{tr, trf};
 use crate::util::{ComGuard, expand_env};
 
 /// What to show when a widget is done: a new state, nothing, or why it did not work.
@@ -125,11 +125,10 @@ fn step_volume<E: Endpoint>(open: impl Fn() -> WinResult<E>, points: f32) -> Out
     });
     let (level, muted) = step.map_err(|e| audio_failure(Sound::Playback, &e))?;
     let level = (level * 100.0).round();
-    Ok(Some(match (is_ja(), muted) {
-        (true, false) => format!("音量 {level}%"),
-        (true, true) => format!("音量 {level}%（ミュート中）"),
-        (false, false) => format!("Volume {level}%"),
-        (false, true) => format!("Volume {level}% (muted)"),
+    Ok(Some(if muted {
+        trf!("Volume {level}% (muted)", "音量 {level}%（ミュート中）", level = level)
+    } else {
+        trf!("Volume {level}%", "音量 {level}%", level = level)
     }))
 }
 

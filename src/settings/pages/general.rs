@@ -8,8 +8,8 @@ use eframe::egui;
 use egui::{Color32, RichText};
 
 use crate::config::{LanguageMode, ShortcutMode, ThemeMode};
-use crate::i18n::tr;
-use crate::settings::ui::{self, card, glyph, hint, icon_button, row, segments, toggle_row};
+use crate::i18n::{tr, trf};
+use crate::settings::ui::{self, card, combo, glyph, hint, icon_button, row, segments, toggle_row};
 use crate::settings::{Confirm, SettingsApp};
 
 fn bundled_license_files() -> &'static (Option<PathBuf>, Option<PathBuf>) {
@@ -56,16 +56,11 @@ impl SettingsApp {
                 ui,
                 tr("Language", "言語"),
                 tr(
-                    "\"Match Windows\" uses Japanese on Japanese Windows and English otherwise.",
-                    "「Windows に合わせる」は Windows の表示言語に合わせて英語／日本語を切り替えます。",
+                    "\"Match Windows\" uses the display language of Windows, or English if it is not in this list.",
+                    "「Windows に合わせる」は Windows の表示言語を使います。一覧にない言語のときは英語になります。",
                 ),
                 |ui| {
-                    segments(
-                        ui,
-                        &mut self.cfg.settings.language,
-                        &LanguageMode::ALL,
-                        LanguageMode::label,
-                    );
+                    combo(ui, "language", &mut self.cfg.settings.language, &LanguageMode::ALL, LanguageMode::label);
                 },
             );
             row(ui, tr("Settings theme", "設定画面のテーマ"), "", |ui| {
@@ -202,11 +197,7 @@ impl SettingsApp {
                 },
             );
             ui::divider(ui);
-            let location = if crate::i18n::is_ja() {
-                format!("場所: {}", crate::paths::config_path().display())
-            } else {
-                format!("Location: {}", crate::paths::config_path().display())
-            };
+            let location = trf!("Location: {path}", "場所: {path}", path = crate::paths::config_path().display());
             row(ui, tr("Config file", "設定ファイル"), &location, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if icon_button(

@@ -184,12 +184,7 @@ impl SettingsApp {
         let list = &mut self.cfg.behavior.fullscreen_ignore;
         if !list.iter().any(|r| r.eq_ignore_ascii_case(rule)) {
             list.push(rule.to_string());
-            let msg = if crate::i18n::is_ja() {
-                format!("「{rule}」を追加しました。")
-            } else {
-                format!("Added \"{rule}\".")
-            };
-            self.set_status(msg);
+            self.set_status(crate::i18n::trf!("Added \"{name}\".", "「{name}」を追加しました。", name = rule));
         }
     }
 }

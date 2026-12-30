@@ -1,42 +1,86 @@
 //! Font installation and light/dark egui theme configuration.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use eframe::egui;
 use egui::epaint::Shadow;
+use egui::epaint::text::{FallbackRequest, FontData, FontInsert};
 use egui::{Color32, FontFamily, Stroke, Vec2};
 
 use super::{ACCENT, ACCENT_LIGHT, icon_family, ink, text_color, white};
+use crate::i18n::Lang;
 
-/// Installs the Japanese UI font, the symbol font and the icon font.
-pub fn setup_fonts(ctx: &egui::Context) {
+/// A font file of Windows and the face in it.
+type FontFile = (&'static str, u32);
+
+const YAHEI: FontFile = ("msyh.ttc", 1);
+const MALGUN: FontFile = ("malgun.ttf", 0);
+const SEGOE: FontFile = ("segoeui.ttf", 0);
+
+/// The fonts for the interface in a language: the first one that is there is used. The
+/// number moves the text down, as a part of its size, to the middle of buttons and fields.
+fn interface_fonts(lang: Lang) -> &'static [(FontFile, f32)] {
+    match lang {
+        // Yu Gothic has a tall line gap (measured: ~0.24 em).
+        Lang::En | Lang::Ja => &[
+            (("YuGothM.ttc", 0), 0.24),
+            (("meiryo.ttc", 0), 0.0),
+            (("msgothic.ttc", 0), 0.0),
+            (SEGOE, 0.0),
+        ],
+        Lang::ZhCn => &[(YAHEI, 0.0), (("simsun.ttc", 0), 0.0), (SEGOE, 0.0)],
+        Lang::Ko => &[(MALGUN, -0.06), (("gulim.ttc", 0), 0.0), (SEGOE, 0.0)],
+        Lang::Tr => &[(SEGOE, -0.06)],
+    }
+}
+
+fn read_font(file: &str) -> Option<Vec<u8>> {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let fonts_dir = std::path::Path::new(&windir).join("Fonts");
-    let read = |name: &str| std::fs::read(fonts_dir.join(name)).ok();
+    std::fs::read(std::path::Path::new(&windir).join("Fonts").join(file)).ok()
+}
+
+fn load_font((file, face): FontFile, nudge: f32) -> Option<FontData> {
+    let mut data = FontData::from_owned(read_font(file)?);
+    data.index = face;
+    data.tweak.y_offset_factor = nudge;
+    Some(data)
+}
+
+/// Finds characters that the font of the interface does not have, such as the names of
+/// other languages, files and apps. Their fonts are large: each is read when it is needed.
+fn other_scripts(nudge: f32) -> impl Fn(&FallbackRequest<'_>) -> Option<FontInsert> + Send + Sync {
+    let loaded = [YAHEI, MALGUN].map(|font| (font, OnceLock::new()));
+    move |request| {
+        let hangul = match request.cluster.chars().next()? as u32 {
+            0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => true,
+            0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF => false,
+            _ => return None,
+        };
+        let (font, data) = &loaded[usize::from(hangul)];
+        // On the line of the text around them.
+        let data = data.get_or_init(|| load_font(*font, nudge)).clone()?;
+        Some(FontInsert::new(font.0, data, Vec::new()))
+    }
+}
+
+/// Installs the font for the language of the interface, the symbol font and the icon font.
+pub fn setup_fonts(ctx: &egui::Context, lang: Lang) {
     let mut fonts = egui::FontDefinitions::default();
-    // The Japanese fonts have a tall ascent: without a nudge their text sits above the
-    // middle of buttons and fields (measured: ~0.24 em for Yu Gothic).
-    // Fall back to Segoe UI on non-Japanese Windows installations where CJK fonts are absent.
-    for (file, nudge) in [
-        ("YuGothM.ttc", 0.24),
-        ("meiryo.ttc", 0.0),
-        ("msgothic.ttc", 0.0),
-        ("segoeui.ttf", 0.0),
-    ] {
-        if let Some(bytes) = read(file) {
-            let mut data = egui::FontData::from_owned(bytes);
-            data.tweak.y_offset_factor = nudge;
-            fonts.font_data.insert("jp".into(), Arc::new(data));
+    let mut nudge = 0.0;
+    for &(font, down) in interface_fonts(lang) {
+        if let Some(data) = load_font(font, down) {
+            nudge = down;
+            fonts.font_data.insert("interface".into(), Arc::new(data));
             if let Some(f) = fonts.families.get_mut(&FontFamily::Proportional) {
-                f.insert(0, "jp".into());
+                f.insert(0, "interface".into());
             }
             if let Some(f) = fonts.families.get_mut(&FontFamily::Monospace) {
-                f.push("jp".into());
+                f.push("interface".into());
             }
             break;
         }
     }
-    if let Some(bytes) = read("seguisym.ttf") {
+    if let Some(bytes) = read_font("seguisym.ttf") {
         fonts
             .font_data
             .insert("symbols".into(), Arc::new(egui::FontData::from_owned(bytes)));
@@ -48,7 +92,7 @@ pub fn setup_fonts(ctx: &egui::Context) {
     }
     // Windows 11: Segoe Fluent Icons; Windows 10: Segoe MDL2 Assets (same code points).
     for c in ["SegoeIcons.ttf", "segmdl2.ttf"] {
-        if let Some(bytes) = read(c) {
+        if let Some(bytes) = read_font(c) {
             let mut data = egui::FontData::from_owned(bytes);
             // Centers the glyphs on the middle of the text next to them.
             data.tweak.y_offset_factor = -0.05;
@@ -58,6 +102,7 @@ pub fn setup_fonts(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+    ctx.set_font_providers(vec![Arc::new(other_scripts(nudge))]);
 }
 
 /// Secondary / hint text color with WCAG AA (>= 4.5:1) contrast on frosted cards.

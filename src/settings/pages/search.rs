@@ -1,9 +1,10 @@
 //! Search index and matcher for the settings window search bar.
 
 use super::super::Page;
-use crate::i18n::tr;
+use crate::i18n::{Lang, current, fold};
 
-/// (tab, English row label, Japanese row label, additional search words in both languages)
+/// (tab, English row label, Japanese row label, additional search words in both languages).
+/// Those of the other languages are in their catalogs, by the English label.
 pub const INDEX: &[(Page, &str, &str, &str)] = &[
     // Items
     (
@@ -825,23 +826,61 @@ pub const INDEX: &[(Page, &str, &str, &str)] = &[
 
 /// Entries of the index that match the search words.
 pub fn search(query: &str) -> Vec<(Page, &'static str)> {
-    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    search_in(query, current())
+}
+
+fn search_in(query: &str, lang: Lang) -> Vec<(Page, &'static str)> {
+    let words: Vec<String> = query.split_whitespace().map(fold).collect();
     if words.is_empty() {
         return Vec::new();
     }
     INDEX
         .iter()
         .filter(|(page, en, ja, more)| {
-            let hay = format!("{} {} {} {}", page.label(), en, ja, more).to_lowercase();
+            let own = lang.catalog().and_then(|c| c.search.get(*en)).map_or("", String::as_str);
+            let hay = fold(&format!("{} {} {} {} {} {}", page.label(), en, ja, more, lang.text(en, ja), own));
             words.iter().all(|w| hay.contains(w.as_str()))
         })
-        .map(|(p, en, ja, _)| (*p, tr(en, ja)))
+        .map(|(p, en, ja, _)| (*p, lang.text(en, ja)))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_are_discoverable_in_the_languages_of_the_catalogs() {
+        for (lang, query, row) in [
+            (Lang::ZhCn, "自动隐藏", "自动隐藏"),
+            (Lang::ZhCn, "天气", "添加小组件"),
+            (Lang::ZhCn, "备份", "配置文件"),
+            (Lang::ZhCn, "简体中文", "语言"),
+            (Lang::Ko, "자동 숨기기", "자동 숨기기"),
+            (Lang::Ko, "날씨", "위젯 추가"),
+            (Lang::Ko, "백업", "설정 파일"),
+            (Lang::Ko, "한국어", "언어"),
+            (Lang::Tr, "otomatik gizle", "Otomatik gizle"),
+            // Without the Turkish letters, and with their capitals.
+            (Lang::Tr, "gecis suresi", "Geçiş süresi"),
+            (Lang::Tr, "GEÇİŞ SÜRESİ", "Geçiş süresi"),
+            (Lang::Tr, "hava durumu", "Widget Ekle"),
+            (Lang::Tr, "yedek", "Yapılandırma dosyası"),
+            (Lang::Tr, "language", "Dil"),
+        ] {
+            let found = search_in(query, lang);
+            assert!(found.iter().any(|(_, name)| *name == row), "{query}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn catalogs_have_words_only_for_rows_that_exist() {
+        for lang in Lang::ALL {
+            for row in lang.catalog().iter().flat_map(|catalog| catalog.search.keys()) {
+                assert!(INDEX.iter().any(|(_, en, ..)| en == row), "{}: {row}", lang.code());
+            }
+        }
+    }
 
     #[test]
     fn shortcut_actions_are_discoverable_in_both_languages() {
