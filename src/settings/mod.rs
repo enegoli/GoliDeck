@@ -151,10 +151,12 @@ pub struct Start {
     pub deck: Option<String>,
 }
 
-pub(crate) const FONT_SUGGESTIONS: [&str; 8] = [
+pub(crate) const FONT_SUGGESTIONS: [&str; 10] = [
     "Yu Gothic UI",
     "Meiryo UI",
     "BIZ UDPGothic",
+    "Microsoft YaHei UI",
+    "Malgun Gothic",
     "Segoe UI",
     "Tahoma",
     "MS UI Gothic",
@@ -566,11 +568,12 @@ impl SettingsApp {
         ctx.request_repaint_after(Duration::from_millis(1000));
     }
 
-    /// Applies the selected UI language and updates the window title when it changes.
+    /// Applies the selected UI language, with its font and window title when it changes.
     fn update_language(&mut self, ctx: &egui::Context) {
         let lang = crate::i18n::apply(self.cfg.settings.language);
         if self.lang_applied != Some(lang) {
             self.lang_applied = Some(lang);
+            ui::setup_fonts(ctx, lang);
             let title = if self.isolated {
                 format!("{} (test)", crate::ipc::settings_title())
             } else {
@@ -658,11 +661,7 @@ impl SettingsApp {
         let q = self.search.trim().to_string();
         let found = pages::search(&q);
         let mut go: Option<(Page, &'static str)> = None;
-        let heading = if crate::i18n::is_ja() {
-            format!("「{q}」の検索結果")
-        } else {
-            format!("Search results for \"{q}\"")
-        };
+        let heading = crate::i18n::trf!("Search results for \"{query}\"", "「{query}」の検索結果", query = q);
         ui::card(ui, &heading, |ui| {
             if found.is_empty() {
                 ui.label(
@@ -680,11 +679,7 @@ impl SettingsApp {
                     continue;
                 }
                 ui.add_space(4.0);
-                let tab_title = if crate::i18n::is_ja() {
-                    format!("{} タブ", p.label())
-                } else {
-                    format!("{} tab", p.label())
-                };
+                let tab_title = crate::i18n::trf!("{tab} tab", "{tab} タブ", tab = p.label());
                 ui.label(RichText::new(tab_title).strong());
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
@@ -839,11 +834,11 @@ impl SettingsApp {
             ),
             Confirm::ResetPage(p) => (
                 crate::i18n::tr("Reset to Defaults", "初期値に戻す"),
-                if crate::i18n::is_ja() {
-                    format!("「{}」タブの設定を初期値に戻します。よろしいですか？", p.label())
-                } else {
-                    format!("Reset settings on the \"{}\" tab to defaults. Continue?", p.label())
-                },
+                crate::i18n::trf!(
+                    "Reset settings on the \"{tab}\" tab to defaults. Continue?",
+                    "「{tab}」タブの設定を初期値に戻します。よろしいですか？",
+                    tab = p.label(),
+                ),
             ),
         };
         if self.cfg.deck_count() > 1 && matches!(kind, Confirm::Import | Confirm::ResetAll) {
@@ -1172,24 +1167,15 @@ fn set_window_icon(cc: &eframe::CreationContext<'_>) {
 
 /// Brings an already open settings window to the front. Returns true if one exists.
 fn focus_existing() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
+    let Some(h) = crate::ipc::settings_window() else { return false };
     unsafe {
-        for name in [crate::ipc::SETTINGS_TITLE_EN, crate::ipc::SETTINGS_TITLE_JA] {
-            let title = windows::core::HSTRING::from(name);
-            if let Ok(h) = FindWindowW(windows::core::PCWSTR::null(), &title)
-                && !h.is_invalid()
-            {
-                if IsIconic(h).as_bool() {
-                    let _ = ShowWindow(h, SW_RESTORE);
-                }
-                let _ = SetForegroundWindow(h);
-                return true;
-            }
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
         }
-        false
+        let _ = SetForegroundWindow(h);
     }
+    true
 }
 
 /// Item kind of the `--new` argument.
@@ -1338,7 +1324,7 @@ pub fn run(start: Start, ui_script: Option<&str>) {
         Box::new(move |cc| {
             app.hwnd = window_hwnd(cc);
             set_window_icon(cc);
-            ui::setup_fonts(&cc.egui_ctx);
+            ui::setup_fonts(&cc.egui_ctx, crate::i18n::current());
             // The window exists now: the dock stays shown while it is open.
             if !isolated {
                 crate::ipc::notify_settings_open(true);

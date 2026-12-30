@@ -1012,6 +1012,7 @@ mod offscreen_tests {
     #[test]
     #[ignore = "Offscreen Windows dock with WIC and DirectWrite"]
     fn every_panel_is_drawn_in_both_modes() {
+        crate::i18n::use_picture_language();
         let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
         for dark in [true, false] {
             let mut dock = dock(vec![widget(WidgetAction::Volume)]);
@@ -1036,6 +1037,7 @@ mod offscreen_tests {
     #[test]
     #[ignore = "Offscreen Windows dock with WIC and DirectWrite"]
     fn docks_with_widgets_are_drawn_in_every_look() {
+        crate::i18n::use_picture_language();
         let _com = ComGuard::new(COINIT_APARTMENTTHREADED).unwrap();
         let actions: Vec<WidgetAction> = WidgetAction::ALL.into_iter().filter(|a| a.panel().is_some() || a.is_wide()).collect();
         for (n, actions) in actions.chunks(11).enumerate() {

@@ -9,7 +9,7 @@ use crate::config::{
     BlurMode, Config, DockBackground, Edge, FullscreenMode, Item, ItemKind, Layering, ShowEffect,
     ThemeMode, scroll_bounds,
 };
-use crate::i18n::tr;
+use crate::i18n::{tr, trf, with_note};
 use crate::settings::anim_preview;
 use crate::settings::apppick;
 use crate::settings::ui::{
@@ -432,10 +432,8 @@ impl SettingsApp {
                                     );
                                     let place = if rule.contains('\\') {
                                         format!("{file}  —  {rule}")
-                                    } else if crate::i18n::is_ja() {
-                                        format!("{file}（この名前の実行ファイルすべて）")
                                     } else {
-                                        format!("{file} (any executable with this name)")
+                                        with_note(&file, tr("any executable with this name", "この名前の実行ファイルすべて"))
                                     };
                                     ui.label(RichText::new(place).small().weak());
                                 });
@@ -894,11 +892,13 @@ impl SettingsApp {
         let (pre, suf) = self.fixed_counts();
         let total = items.iter().filter(|it| !it.kind.is_divider()).count();
         let mid = total - pre - suf;
-        if crate::i18n::is_ja() {
-            format!("先頭の {pre} 個を固定 ／ {mid} 個がスクロール ／ 末尾の {suf} 個を固定")
-        } else {
-            format!("{pre} pinned at start / {mid} scrolling / {suf} pinned at end")
-        }
+        trf!(
+            "{start} pinned at start / {middle} scrolling / {end} pinned at end",
+            "先頭の {start} 個を固定 ／ {middle} 個がスクロール ／ 末尾の {end} 個を固定",
+            start = pre,
+            middle = mid,
+            end = suf,
+        )
     }
 }
 

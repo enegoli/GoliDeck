@@ -5,7 +5,7 @@
 
 use super::SettingsApp;
 use crate::config::{Config, Deck, DeckView, Item, SharedPlace};
-use crate::i18n::{is_ja, tr};
+use crate::i18n::{tr, trf};
 
 const MAX_STEPS: usize = 20;
 
@@ -121,7 +121,7 @@ impl DeckHistory {
 
 /// `name` in quotation marks, for use inside a sentence.
 pub(super) fn quoted(name: &str) -> String {
-    if is_ja() { format!("「{name}」") } else { format!("\"{name}\"") }
+    trf!("\"{name}\"", "「{name}」", name = name)
 }
 
 impl SettingsApp {
@@ -205,11 +205,8 @@ impl SettingsApp {
     pub(super) fn duplicate_deck(&mut self, id: &str) {
         let Some(at) = self.cfg.deck_index(id) else { return };
         let title = self.cfg.deck_title(at);
-        let (name, what) = if is_ja() {
-            (format!("{title} のコピー"), format!("{}の複製", quoted(&title)))
-        } else {
-            (format!("{title} copy"), format!("Duplicate {}", quoted(&title)))
-        };
+        let name = trf!("{name} copy", "{name} のコピー", name = title);
+        let what = trf!("Duplicate {name}", "{name}の複製", name = quoted(&title));
         let mut copy = String::new();
         self.change_decks(what, |cfg| copy = cfg.duplicate_deck(id, &name));
         self.edit_deck(&copy);
@@ -218,15 +215,15 @@ impl SettingsApp {
     pub(super) fn remove_deck(&mut self, id: &str) {
         let Some(at) = self.cfg.deck_index(id) else { return };
         let title = quoted(&self.cfg.deck_title(at));
-        let what = if is_ja() { format!("{title}の削除") } else { format!("Delete {title}") };
+        let what = trf!("Delete {name}", "{name}の削除", name = title);
         self.change_decks(what, |cfg| {
             cfg.remove_deck(id);
         });
-        self.set_status(if is_ja() {
-            format!("{title}を削除しました。「デッキ」タブの「元に戻す」で復元できます。")
-        } else {
-            format!("Deleted {title}. Undo on the Decks tab brings it back.")
-        });
+        self.set_status(trf!(
+            "Deleted {name}. Undo on the Decks tab brings it back.",
+            "{name}を削除しました。「デッキ」タブの「元に戻す」で復元できます。",
+            name = title,
+        ));
     }
 
     /// Moves the item at `place` of the edited deck in front of the one at `to`. What is

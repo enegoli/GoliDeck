@@ -17,7 +17,7 @@ use crate::config::{Edge, Item, StackView, parse_color};
 use crate::dock::gfx::{Mask, RectF, rectf};
 use crate::dock::state::styled_icon;
 use crate::dock::{Bmp, Dock, SlotRef};
-use crate::i18n::{is_ja, tr};
+use crate::i18n::{current, tr, trf};
 
 /// Rows of a list that is not limited by the screen.
 const MAX_LIST_ROWS: usize = 16;
@@ -775,20 +775,12 @@ impl Dock {
             hits.push(Hit::Retry);
         }
         if b.has_more() {
-            parts.push(if is_ja() {
-                format!("{total} 件中 {shown} 件")
-            } else {
-                format!("{shown} of {total}")
-            });
+            parts.push(trf!("{shown} of {total}", "{total} 件中 {shown} 件", shown = shown, total = total));
             hits.push(Hit::More);
         } else if b.query().is_some_and(|q| !q.trim().is_empty()) {
-            parts.push(if is_ja() {
-                format!("{total} 件一致")
-            } else {
-                format!("{total} found")
-            });
+            parts.push(trf!("{total} found", "{total} 件一致", total = total));
         } else if b.query().is_some() || (!b.is_whole() && shown > 0) {
-            parts.push(if is_ja() { format!("{total} 件") } else { format!("{total} items") });
+            parts.push(trf!("{total} items", "{total} 件", total = total));
         }
         if b.filter_lifted() && shown > 0 {
             parts.push(tr("conditions lifted", "表示条件を解除中").into());
@@ -1071,7 +1063,7 @@ impl Dock {
         }
         let text = p.browse.query().unwrap_or("").to_owned();
         let family = match self.cfg.style.font_family.trim() {
-            "" => "Yu Gothic UI",
+            "" => current().text_font(),
             family => family,
         };
         let look = search::Look {

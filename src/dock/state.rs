@@ -785,7 +785,7 @@ impl Dock {
             DWRITE_FONT_STYLE_NORMAL
         };
         let family = if s.font_family.trim().is_empty() {
-            "Yu Gothic UI"
+            crate::i18n::current().text_font()
         } else {
             s.font_family.trim()
         };
@@ -799,7 +799,7 @@ impl Dock {
                     style,
                     DWRITE_FONT_STRETCH_NORMAL,
                     px,
-                    w!("ja-jp"),
+                    &HSTRING::from(crate::i18n::current().locale()),
                 )
                 .ok()
         };
@@ -1175,7 +1175,7 @@ impl Dock {
         if layout_changed || (!old.behavior.lock_items && self.cfg.behavior.lock_items) {
             self.cancel_layout_input();
         }
-        if geometry_changed {
+        if geometry_changed || old.settings.language != self.cfg.settings.language {
             self.relayout();
         }
         if items_changed {

@@ -33,7 +33,8 @@ fn replace_target(
     candidate.literal_target = literal;
     candidate.shortcut_note.clear();
     if let Some(title) = title
-        && matches!(candidate.title.trim(), "" | "新しいアイテム" | "New Item")
+        && (candidate.title.trim().is_empty()
+            || crate::i18n::is_text(candidate.title.trim(), "New Item", "新しいアイテム"))
     {
         candidate.title = title;
     }

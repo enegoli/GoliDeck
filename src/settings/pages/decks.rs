@@ -8,7 +8,7 @@ use egui::{Color32, RichText};
 use super::lightweight_note;
 use crate::config::{DeckScope, DecksConfig, MAX_DECKS, MOTION_MS, WheelKey};
 use crate::dock::{HOTKEY_DECK_NEXT, HOTKEY_DECK_PREVIOUS, HOTKEY_DECKS, KeyUse, deck_keys};
-use crate::i18n::{is_ja, tr};
+use crate::i18n::{tr, trf};
 use crate::settings::decks::quoted;
 use crate::settings::motion_preview::Look;
 use crate::settings::ui::{
@@ -187,10 +187,9 @@ impl SettingsApp {
                 });
             });
             let items = self.cfg.deck_items(&id);
-            let mut about = match (is_ja(), items) {
-                (true, n) => format!("アイテム {n} 個"),
-                (false, 1) => "1 item".into(),
-                (false, n) => format!("{n} items"),
+            let mut about = match items {
+                1 => tr("1 item", "アイテム 1 個").into(),
+                n => trf!("{n} items", "アイテム {n} 個", n = n),
             };
             if edited && count > 1 {
                 about += tr(", edited in this window", "・この画面で編集中");
@@ -198,11 +197,14 @@ impl SettingsApp {
             hint(ui, &about);
             if self.cfg.deck_name_taken(i) {
                 let plain = self.cfg.decks.list.get(i).is_some_and(|d| d.name.trim() == title);
-                let text = match (is_ja(), plain) {
-                    (true, true) => "同じ名前のデッキがほかにもあります。".to_string(),
-                    (true, false) => format!("同じ名前のデッキがあるため、「{title}」と表示します。"),
-                    (false, true) => "Another deck has the same name.".to_string(),
-                    (false, false) => format!("Another deck has the same name. This one is shown as \"{title}\"."),
+                let text = if plain {
+                    tr("Another deck has the same name.", "同じ名前のデッキがほかにもあります。").to_string()
+                } else {
+                    trf!(
+                        "Another deck has the same name. This one is shown as \"{name}\".",
+                        "同じ名前のデッキがあるため、「{name}」と表示します。",
+                        name = title,
+                    )
                 };
                 ui.colored_label(ui.visuals().warn_fg_color, text);
             }
@@ -214,17 +216,18 @@ impl SettingsApp {
         let id = &self.doomed;
         let title = quoted(&self.cfg.deck_index(id).map(|i| self.cfg.deck_title(i)).unwrap_or_default());
         let (items, widgets) = (self.cfg.deck_items(id), self.cfg.widgets_to(id));
-        let mut text = if is_ja() {
-            format!("{title}と、このデッキだけの {items} 個のアイテムを削除します。")
-        } else {
-            format!("Delete {title} and its {items} own item(s)?")
-        };
+        let mut text = trf!(
+            "Delete {name} and its {n} own item(s)?",
+            "{name}と、このデッキだけの {n} 個のアイテムを削除します。",
+            name = title,
+            n = items,
+        );
         if widgets > 0 {
-            text += &if is_ja() {
-                format!("\n\nこのデッキへ移動するウィジェット {widgets} 個は、移動先を選び直すまで使えなくなります。")
-            } else {
-                format!("\n\n{widgets} widget(s) that go to this deck will do nothing until they get another one.")
-            };
+            text += &trf!(
+                "\n\n{n} widget(s) that go to this deck will do nothing until they get another one.",
+                "\n\nこのデッキへ移動するウィジェット {n} 個は、移動先を選び直すまで使えなくなります。",
+                n = widgets,
+            );
         }
         text += tr(
             "\n\nShared items stay. Files, apps and folders themselves are not deleted.",
@@ -407,7 +410,7 @@ impl SettingsApp {
             self.key_row(ui, tr("Next deck", "次のデッキ"), HOTKEY_DECK_NEXT, &keys, &titles);
             if titles.len() > 1 {
                 for (id, title) in (HOTKEY_DECKS..).zip(&titles) {
-                    let label = if is_ja() { format!("「{title}」へ") } else { format!("To \"{title}\"") };
+                    let label = trf!("To \"{name}\"", "「{name}」へ", name = title);
                     self.key_row(ui, &label, id, &keys, &titles);
                 }
             }
@@ -450,11 +453,8 @@ impl SettingsApp {
                             }
                             _ => tr("Toggle hotkey", "表示切り替えキー").to_string(),
                         };
-                        ui.colored_label(bad, if is_ja() {
-                            format!("{}と重複しています", quoted(&by))
-                        } else {
-                            format!("Already used for {}", quoted(&by))
-                        });
+                        let by = quoted(&by);
+                        ui.colored_label(bad, trf!("Already used for {name}", "{name}と重複しています", name = by));
                     }
                     KeyUse::Free(..) if refused => {
                         ui.colored_label(bad, tr(

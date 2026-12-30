@@ -6,8 +6,10 @@ use golideck_core::timers::{Phase, Pomodoro, clock_text};
 use golideck_core::weather::{self, SOURCE, degrees};
 
 use crate::config::{Widget, WidgetAction, WidgetPanel};
-use crate::face::{Context, date_text, load_ink, month_name, offset_text, percent, phase_name, speaker, time_text, weekday_name};
-use crate::i18n::{is_ja, tr};
+use crate::face::{
+    Context, date_text, load_ink, month_name, offset_text, percent, phase_name, short_date, speaker, time_text, weekday_name,
+};
+use crate::i18n::{current, tr, trf};
 use crate::live::clock::now_in;
 use crate::live::radio::Kind;
 use crate::live::system::bytes_text;
@@ -391,10 +393,10 @@ impl Page<'_> {
         let (time, half) = time_text(now, self.cx.region);
         let mut r = self.row(42.0);
         let date = r.cut_right(150.0);
-        let clock = if half.is_empty() { time } else { format!("{time} {half}") };
+        let clock = if half.is_empty() { time } else { trf!("{time} {half}", "{time} {half}", time = time, half = half) };
         self.scene.text(r, clock, 31.0, Weight::Light, Ink::Text, Align::Start);
         let day = now.day;
-        let long = if is_ja() { format!("{}年{}", day.year, date_text(day)) } else { format!("{}, {}", date_text(day), day.year) };
+        let long = trf!("{date}, {year}", "{year}年{date}", date = date_text(day), year = day.year);
         self.scene.text(rect(date.x, date.y + 5.0, date.w, 17.0), long, 12.5, Weight::Semibold, Ink::Text, Align::End);
         self.scene.text(rect(date.x, date.y + 22.0, date.w, 16.0), weekday_name(day.weekday(), true), 11.5, Weight::Regular, Ink::Muted, Align::End);
         self.line();
@@ -408,7 +410,7 @@ impl Page<'_> {
             let today = r.cut_right(62.0);
             self.scene.text_button(rect(today.x, today.y + 2.0, 58.0, 24.0), Surface::Glass, tr("Today", "今日"), Act::ThisMonth);
         }
-        let name = if is_ja() { format!("{}年{}", first.year, month_name(first.month)) } else { format!("{} {}", month_name(first.month), first.year) };
+        let name = trf!("{month} {year}", "{year}年{month}", month = month_name(first.month), year = first.year);
         self.scene.text(r, name, 14.0, Weight::Semibold, Ink::Text, Align::Start);
         self.gap(6.0);
         let week_start = self.cx.region.week_start;
@@ -478,7 +480,7 @@ impl Page<'_> {
             _ => tr("Yesterday", "昨日"),
         };
         let offset = offset_text(there.minutes_from(here));
-        if is_ja() { format!("{day}　時差 {offset} 時間") } else { format!("{day}, {offset} h") }
+        trf!("{day}, {offset} h", "{day}　時差 {offset} 時間", day = day, offset = offset)
     }
 
     /// A name with its value and the past minute as bars.
@@ -522,8 +524,8 @@ impl Page<'_> {
         self.gap(10.0);
         for drive in now.drives.iter().take(4) {
             let r = self.row(32.0);
-            let free = tr("free of", "空き /");
-            let text = format!("{} {free} {}", bytes_text(drive.free as f64), bytes_text(drive.total as f64));
+            let (free, total) = (bytes_text(drive.free as f64), bytes_text(drive.total as f64));
+            let text = trf!("{free} free of {total}", "{free} 空き / {total}", free = free, total = total);
             self.scene.text(rect(r.x, r.y, 60.0, 16.0), drive.name.clone(), 11.5, Weight::Semibold, Ink::Text, Align::Start);
             self.scene.text(rect(r.x + 60.0, r.y, r.w - 60.0, 16.0), text, 11.0, Weight::Regular, Ink::Muted, Align::End);
             let used = drive.used();
@@ -535,12 +537,12 @@ impl Page<'_> {
             let state = match (b.charging, b.plugged, b.left) {
                 (true, ..) => tr("charging", "充電中").to_string(),
                 (_, true, _) => tr("plugged in", "電源に接続").into(),
-                (_, _, Some(s)) => format!("{} {}", tr("about", "残り約"), duration(u64::from(s))),
+                (_, _, Some(s)) => trf!("about {time}", "残り約 {time}", time = duration(u64::from(s))),
                 _ => String::new(),
             };
             foot.push(format!("{} {} {state}", tr("Battery", "バッテリー"), percent(b.level)).trim_end().to_string());
         }
-        foot.push(format!("{} {}", tr("Running for", "起動から"), duration(now.uptime)));
+        foot.push(trf!("Running for {time}", "起動から {time}", time = duration(now.uptime)));
         for text in foot {
             let r = self.row(18.0);
             self.scene.text(r, text, 11.0, Weight::Regular, Ink::Muted, Align::Start);
@@ -611,7 +613,7 @@ impl Page<'_> {
         let microphone = self.cx.live.audio.as_ref().and_then(|a| a.microphone.as_ref());
         let switches = [
             (WidgetAction::Wifi, "Wi-Fi", radios.wifi, Act::Radio(Kind::Wifi)),
-            (WidgetAction::Bluetooth, "Bluetooth", radios.bluetooth, Act::Radio(Kind::Bluetooth)),
+            (WidgetAction::Bluetooth, tr("Bluetooth", "Bluetooth"), radios.bluetooth, Act::Radio(Kind::Bluetooth)),
             (WidgetAction::DarkMode, tr("Dark Mode", "ダークモード"), Some(self.cx.dark), Act::Dark),
             (WidgetAction::KeepAwake, tr("Keep On", "画面をつけたまま"), Some(self.cx.awake), Act::Awake),
             (WidgetAction::Microphone, tr("Microphone", "マイク"), microphone.map(|m| !m.muted), Act::Mute(Sound::Microphone)),
@@ -669,11 +671,13 @@ impl Page<'_> {
             self.scene.text(rect(text.x + 4.0, text.y, text.w - 4.0, text.h), percent(b.level), 11.0, Weight::Regular, Ink::Muted, Align::Start);
         }
         let day = self.cx.now.day;
-        let date = if is_ja() {
-            format!("{} ({})", date_text(day), weekday_name(day.weekday(), false))
-        } else {
-            format!("{}, {}", weekday_name(day.weekday(), true), date_text(day))
-        };
+        let weekday = day.weekday();
+        let date = trf!(
+            "{weekday}, {date}",
+            "{date} ({weekday})",
+            weekday = weekday_name(weekday, !current().is_wide()),
+            date = date_text(day),
+        );
         self.scene.text(r, date, 11.0, Weight::Regular, Ink::Muted, Align::End);
     }
 
@@ -713,13 +717,13 @@ impl Page<'_> {
         self.dial(t.passed(now), clock_text(t.left(now), true), &below, Ink::Accent);
         let r = self.row(30.0);
         for (minutes, r) in [1, 3, 5, 10, 15, 30].into_iter().zip(r.columns(6, 6.0)) {
-            let text = if is_ja() { format!("{minutes}分") } else { format!("{minutes}m") };
+            let text = trf!("{minutes}m", "{minutes}分", minutes = minutes);
             self.scene.text_button(r, Surface::Glass, text, Act::TimerSet(minutes));
         }
         self.gap(8.0);
         let r = self.row(30.0);
         for ((minutes, text), r) in [(-1, "−1"), (1, "+1"), (5, "+5"), (10, "+10")].into_iter().zip(r.columns(4, 6.0)) {
-            let text = format!("{text} {}", tr("min", "分"));
+            let text = trf!("{minutes} min", "{minutes} 分", minutes = text);
             self.scene.text_button(r, Surface::Quiet, text, Act::TimerAdd(minutes));
         }
         self.gap(10.0);
@@ -732,7 +736,11 @@ impl Page<'_> {
         let seconds = u64::from(now.seconds_of_day()) + ms / 1000;
         let end = Moment { hour: (seconds / 3600 % 24) as u32, minute: (seconds / 60 % 60) as u32, ..now };
         let (time, half) = time_text(end, self.cx.region);
-        if is_ja() { format!("{time}{half} に終了") } else { format!("until {time} {half}").trim_end().into() }
+        if half.is_empty() {
+            trf!("until {time}", "{time} に終了", time = time)
+        } else {
+            trf!("until {time} {half}", "{time}{half} に終了", time = time, half = half)
+        }
     }
 
     fn stopwatch(&mut self) {
@@ -763,7 +771,7 @@ impl Page<'_> {
                     scene.text(r, text, 12.0, Weight::Regular, ink, align);
                 }
             };
-            cell(&mut self.scene, format!("{} {number}", tr("Lap", "ラップ")), Ink::Muted, Align::Start);
+            cell(&mut self.scene, trf!("Lap {n}", "ラップ {n}", n = number), Ink::Muted, Align::Start);
             cell(&mut self.scene, time(lap), Ink::Text, Align::Center);
             cell(&mut self.scene, time(total), Ink::Muted, Align::End);
         }
@@ -839,7 +847,7 @@ impl Page<'_> {
             self.scene.text_button(clear, Surface::Quiet, tr("Remove Completed", "完了した項目を削除"), Act::TodoClear);
         }
         let left = notes.left();
-        let text = if is_ja() { format!("残り {left} 件") } else { format!("{left} left") };
+        let text = trf!("{left} left", "残り {left} 件", left = left);
         self.scene.text(r, text, 11.0, Weight::Regular, Ink::Muted, Align::Start);
     }
 
@@ -889,7 +897,7 @@ impl Page<'_> {
             let r = self.row(66.0);
             for (hour, r) in w.hours.iter().zip(r.columns(6, 0.0)) {
                 let daylight = (6..18).contains(&hour.hour);
-                let hours = if is_ja() { format!("{}時", hour.hour) } else { format!("{}:00", hour.hour) };
+                let hours = trf!("{hour}:00", "{hour}時", hour = hour.hour);
                 self.scene.text(rect(r.x, r.y, r.w, 16.0), hours, 10.5, Weight::Regular, Ink::Muted, Align::Center);
                 self.scene.sign(rect(r.x + (r.w - 24.0) * 0.5, r.y + 19.0, 24.0, 24.0), Sign::Sky { sky: hour.sky, daylight }, Ink::Text);
                 self.scene.text(rect(r.x, r.y + 46.0, r.w, 17.0), degrees(hour.temp, f), 12.0, Weight::Semibold, Ink::Text, Align::Center);
@@ -919,7 +927,7 @@ impl Page<'_> {
         self.scene.sign_button(refresh, Surface::Quiet, Sign::Refresh, 13.0, Act::Refresh);
         let source = r.cut_left(150.0);
         self.scene.button(source, Surface::Quiet, 7.0, Act::Source);
-        let text = format!("{} {SOURCE}", tr("Data:", "データ:"));
+        let text = trf!("Data: {source}", "データ: {source}", source = SOURCE);
         self.scene.text(rect(source.x + 6.0, source.y, source.w - 8.0, source.h), text, 10.5, Weight::Regular, Ink::Muted, Align::Start);
     }
 
@@ -933,12 +941,13 @@ impl Page<'_> {
         let mut lines = vec![(w.sky.label().to_string(), Weight::Semibold, Ink::Text)];
         let mut small = |text: String| lines.push((text, Weight::Regular, Ink::Muted));
         if let Some(v) = w.feels {
-            small(format!("{} {}", tr("Feels like", "体感"), degrees(v, fahrenheit)));
+            small(trf!("Feels like {degrees}", "体感 {degrees}", degrees = degrees(v, fahrenheit)));
         }
-        let humidity = w.humidity.map(|v| format!("{} {}%", tr("Humidity", "湿度"), v.round()));
-        let wind = w.wind.map(|v| format!("{} {:.0} m/s", tr("Wind", "風"), v));
+        let humidity = w.humidity.map(|v| trf!("Humidity {percent}%", "湿度 {percent}%", percent = v.round()));
+        let wind = w.wind.map(|v| trf!("Wind {speed} m/s", "風 {speed} m/s", speed = format!("{v:.0}")));
         let both: Vec<String> = humidity.into_iter().chain(wind).collect();
-        if is_ja() && both.len() == 2 {
+        // The two words are short enough for one line.
+        if current().is_wide() && both.len() == 2 {
             small(both.join("　"));
         } else {
             both.into_iter().for_each(small);
@@ -952,20 +961,17 @@ impl Page<'_> {
 }
 
 fn weekday_long(day: Day) -> String {
-    let date = if is_ja() { format!("{}/{}", day.month, day.day) } else { date_text(day) };
-    format!("{} {date}", weekday_name(day.weekday(), false))
+    let date = if current().is_wide() { short_date(day) } else { date_text(day) };
+    trf!("{weekday} {date}", "{weekday} {date}", weekday = weekday_name(day.weekday(), false), date = date)
 }
 
 /// `2 d 3 h`, `4 h 20 min`.
 fn duration(seconds: u64) -> String {
     let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
-    match (days, hours, is_ja()) {
-        (0, 0, true) => format!("{minutes}分"),
-        (0, 0, false) => format!("{minutes} min"),
-        (0, h, true) => format!("{h}時間{minutes}分"),
-        (0, h, false) => format!("{h} h {minutes} min"),
-        (d, h, true) => format!("{d}日{h}時間"),
-        (d, h, false) => format!("{d} d {h} h"),
+    match (days, hours) {
+        (0, 0) => trf!("{m} min", "{m}分", m = minutes),
+        (0, h) => trf!("{h} h {m} min", "{h}時間{m}分", h = h, m = minutes),
+        (d, h) => trf!("{d} d {h} h", "{d}日{h}時間", d = d, h = h),
     }
 }
 
@@ -1002,8 +1008,8 @@ impl Page<'_> {
         let now = self.cx.now;
         let left = now.days_left(Span::Year);
         let r = self.row(16.0);
-        let text = if is_ja() { format!("第{}週", now.day.iso_week()) } else { format!("Week {}", now.day.iso_week()) };
-        let rest = if is_ja() { format!("今年は残り {left} 日") } else { format!("{left} days left this year") };
+        let text = trf!("Week {n}", "第{n}週", n = now.day.iso_week());
+        let rest = trf!("{left} days left this year", "今年は残り {left} 日", left = left);
         self.scene.text(rect(r.x, r.y, r.w * 0.35, r.h), text, 10.5, Weight::Regular, Ink::Muted, Align::Start);
         self.scene.text(rect(r.x + r.w * 0.35, r.y, r.w * 0.65, r.h), rest, 10.5, Weight::Regular, Ink::Muted, Align::End);
         self.gap(2.0);

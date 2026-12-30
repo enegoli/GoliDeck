@@ -13,7 +13,7 @@ use egui::{Color32, RichText, Sense, Vec2};
 use super::SettingsApp;
 use super::ui::{glyph, has_icons, icon_button};
 use crate::config::parse_color;
-use crate::i18n::tr;
+use crate::i18n::{tr, with_note};
 use crate::iconlib::{self, COLLECTIONS, Ids, Index, Prefs};
 
 /// Which item gets the chosen icon.
@@ -380,11 +380,7 @@ impl Picker {
                 }
                 for (name, n) in cats {
                     let sel = self.category.as_deref() == Some(name.as_str());
-                    let label = if crate::i18n::is_ja() {
-                        format!("{name}（{n}）")
-                    } else {
-                        format!("{name} ({n})")
-                    };
+                    let label = with_note(&name, n);
                     let b = egui::Button::selectable(sel, (label.clone(), egui::Atom::grow()));
                     if ui.add_sized([size.x - 14.0, 28.0], b).on_hover_text(label).clicked() {
                         self.category = Some(name);
@@ -584,11 +580,7 @@ impl SettingsApp {
                     if let Some((prefix, name)) = iconlib::id_parts(&id) {
                         ui.add(egui::Label::new(RichText::new(name).strong()).wrap());
                         if let Some(c) = iconlib::collection_info(prefix) {
-                            let credit = if crate::i18n::is_ja() {
-                                format!("{}（{}）", c.display_name(), c.license)
-                            } else {
-                                format!("{} ({})", c.display_name(), c.license)
-                            };
+                            let credit = with_note(c.display_name(), c.license);
                             ui.label(RichText::new(credit).small());
                             if c.brands {
                                 ui.label(

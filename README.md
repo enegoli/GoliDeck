@@ -6,7 +6,7 @@
 
 A lightweight application dock for Windows 10 / 11 (x64), inspired by RocketDock and written from scratch in Rust. Released under the [MIT License](LICENSE).
 
-The application UI (dock context menu, settings window, and installer) supports both **English** and **Japanese** — it automatically follows your Windows display language and can also be switched anytime under **Settings → General → Language**.
+The application UI (dock context menu, settings window, and installer) is available in **English**, **Japanese**, **Simplified Chinese**, **Korean** and **Turkish** — it automatically follows your Windows display language and can also be switched anytime under **Settings → General → Language**.
 
 ![A dock with widgets for the time, weather, volume, playing track and more, and the open Quick Settings panel](assets/readme/hero-en.webp)
 
@@ -247,7 +247,7 @@ The settings window is organized into seven tabs (switching to a two-column layo
 | Icons | Size, spacing, opacity, hover zoom and glow, labels, shared icon styling, click and stack/group animations, add/remove/reorder animations |
 | Running | Running-app indicators, window actions, minimized-window display, and the window list. Both features start off |
 | Dock | Monitor and screen edge, visible item count and scrolling, background (glass / skin / none), theme and reflection, z-order / auto-hide / hotkey, fullscreen behavior |
-| General | Language (Match Windows / English / Japanese), settings theme (light/dark/system, optional translucent backdrop on Windows 11 22H2+), start with Windows, lightweight mode, RocketDock import, config folder, licenses |
+| General | Language (Match Windows / English / Japanese / Simplified Chinese / Korean / Turkish), settings theme (light/dark/system, optional translucent backdrop on Windows 11 22H2+), start with Windows, lightweight mode, RocketDock import, config folder, licenses |
 
 Under **Items → Appearance**, turn on **Customize icon image** and leave **Customize icon background** off to recolor one icon while keeping its background in sync with **Icons → Shared Icon Look**. You can also override just the background. Existing per-item styles keep both switches on.
 
@@ -307,7 +307,7 @@ Apps such as wallpaper utilities can be added to the exclusion list on the same 
 
 ## Installer & Portable Packaging
 
-The installer performs a per-user installation to `%LOCALAPPDATA%\Programs\GoliDeck` without administrator privileges. Installer language automatically follows Windows UI language (English / Japanese).
+The installer performs a per-user installation to `%LOCALAPPDATA%\Programs\GoliDeck` without administrator privileges. Installer language automatically follows Windows UI language (English / Japanese / Simplified Chinese / Korean / Turkish).
 
 - Creates a **`GoliDeck` folder in the Start Menu** containing **GoliDeck** and **GoliDeck Settings** (desktop shortcut is optional)
 - Optional "Start GoliDeck when Windows starts" task (synced with the same toggle in Settings)

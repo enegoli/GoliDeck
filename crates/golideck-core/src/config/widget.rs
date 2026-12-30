@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::deck::lenient;
 use super::item::is_default;
 use super::style::{IconShape, IconStyle, try_parse_color};
-use crate::i18n::tr;
+use crate::i18n::{fold, tr};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum WidgetCategory {
@@ -748,17 +748,16 @@ impl WidgetAction {
         self.category() == WidgetCategory::Window
     }
 
-    /// Case-insensitive search in names, categories and descriptions of both languages.
+    /// Search in the name, category and description.
     pub fn matches(self, query: &str) -> bool {
-        let text = format!(
+        let text = fold(&format!(
             "{} {} {} {}",
             self.label(),
             self.category().label(),
             self.hint(),
             self.key().replace('-', " "),
-        )
-        .to_lowercase();
-        query.to_lowercase().split_whitespace().all(|word| text.contains(word))
+        ));
+        fold(query).split_whitespace().all(|word| text.contains(word))
     }
 }
 
