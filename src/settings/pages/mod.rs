@@ -71,11 +71,11 @@ pub(super) fn lightweight_note(ui: &mut egui::Ui, lightweight: &mut bool, what: 
         return;
     }
     ui.horizontal_wrapped(|ui| {
-        let msg = if crate::i18n::is_ja() {
-            format!("軽量モードがオンのため、{what}は停止しています。")
-        } else {
-            format!("{what} paused while Lightweight Mode is enabled.")
-        };
+        let msg = crate::i18n::trf!(
+            "{what} paused while Lightweight Mode is enabled.",
+            "軽量モードがオンのため、{what}は停止しています。",
+            what = what,
+        );
         ui.label(
             RichText::new(msg)
                 .small()
@@ -214,14 +214,10 @@ impl SettingsApp {
                 c.style.skin_opacity = d.style.skin_opacity;
             }
         }
-        let status = if crate::i18n::is_ja() {
-            format!("「{}」タブの設定を初期値に戻しました。", page.label())
-        } else {
-            format!(
-                "Reset settings on the \"{}\" tab to defaults.",
-                page.label()
-            )
-        };
-        self.set_status(status);
+        self.set_status(crate::i18n::trf!(
+            "Reset settings on the \"{tab}\" tab to defaults.",
+            "「{tab}」タブの設定を初期値に戻しました。",
+            tab = page.label(),
+        ));
     }
 }

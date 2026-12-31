@@ -18,7 +18,7 @@ pub(super) use self::style_editor::{shade_field, widget_look_editor};
 pub(super) use self::target::TargetEdit;
 pub(super) use self::widget::WidgetSearch;
 use crate::config::{Item, ItemKind, SharedPlace};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf, with_note};
 use crate::settings::iconpick::IconTarget;
 use crate::settings::{Draft, SettingsApp};
 
@@ -120,20 +120,8 @@ pub(super) fn list_label(item: &Item) -> String {
     match item.kind {
         ItemKind::Separator => tr("—— Separator ——", "―― 区切り線 ――").into(),
         ItemKind::ScrollBoundary => tr("| Scroll Boundary |", "｜スクロール境界｜").into(),
-        ItemKind::Group => {
-            if crate::i18n::is_ja() {
-                format!("{}（{}）", item.display_title(), item.children.len())
-            } else {
-                format!("{} ({})", item.display_title(), item.children.len())
-            }
-        }
-        ItemKind::Stack => {
-            if crate::i18n::is_ja() {
-                format!("{}（フォルダ）", item.display_title())
-            } else {
-                format!("{} (Folder)", item.display_title())
-            }
-        }
+        ItemKind::Group => with_note(&item.display_title(), item.children.len()),
+        ItemKind::Stack => with_note(&item.display_title(), tr("Folder", "フォルダ")),
         _ => item.display_title(),
     }
 }
@@ -143,7 +131,7 @@ pub(super) fn short_tile_label(text: &str, max_units: usize) -> String {
     let mut out = String::new();
     let mut units = 0usize;
     for c in text.chars() {
-        let w = if c.is_ascii() { 1 } else { 2 };
+        let w = if (c as u32) < 0x2E80 { 1 } else { 2 };
         if units + w > max_units {
             out.push('…');
             return out;
@@ -253,12 +241,10 @@ impl SettingsApp {
                 self.selected_child = Some(pos);
             }
         }
-        let msg = if crate::i18n::is_ja() {
-            format!("{n} 個のアイテムを追加しました。")
-        } else if n == 1 {
-            "Added 1 item.".to_string()
+        let msg = if n == 1 {
+            tr("Added 1 item.", "1 個のアイテムを追加しました。").to_string()
         } else {
-            format!("Added {n} items.")
+            trf!("Added {n} items.", "{n} 個のアイテムを追加しました。", n = n)
         };
         self.set_status(match note {
             Some(note) => format!("{msg} {note}"),

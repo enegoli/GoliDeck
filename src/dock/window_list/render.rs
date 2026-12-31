@@ -15,7 +15,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::Win32::UI::WindowsAndMessaging::HICON;
-use windows::core::{HSTRING, Interface, w};
+use windows::core::{HSTRING, Interface};
 
 use super::colors::{Colors, HIGHLIGHT, Rgb, colors};
 use super::layout::{Hit, Layout, rect};
@@ -24,7 +24,7 @@ use crate::config::{Edge, WindowList};
 use crate::dock::Dock;
 use crate::dock::gfx::{Bitmap, Bmp, Canvas, Gfx, Mask, RectF, Surface, rectf};
 use crate::dock::shapes::{GlassLook, glass_background_for_edge, glass_glint};
-use crate::i18n::tr;
+use crate::i18n::{current, tr};
 
 const CLOSE_RED: Rgb = [208, 50, 40];
 const ON_RED: Rgb = [255; 3];
@@ -89,7 +89,7 @@ fn format(dwrite: &IDWriteFactory, family: &str, px: i32) -> Option<IDWriteTextF
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 px as f32,
-                w!("ja-jp"),
+                &HSTRING::from(current().locale()),
             )
             .ok()?;
         format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
@@ -145,7 +145,7 @@ impl Painter {
         let pad = l.px(12);
         let (w, h) = l.size();
         gfx.ensure_size(w + 2 * pad, h + 2 * pad)?;
-        let family = tr("Segoe UI", "Yu Gothic UI");
+        let family = current().font();
         let formats = [
             format(&gfx.dwrite, family, l.px(12)),
             format(&gfx.dwrite, family, l.px(11)),
@@ -757,6 +757,7 @@ mod offscreen_tests {
     #[test]
     #[ignore = "writes images for a visual check"]
     fn every_style() {
+        crate::i18n::use_picture_language();
         crate::dock::init_process();
         let out = std::env::var("GOLIDECK_LIST_OUT").expect("GOLIDECK_LIST_OUT");
         for kind in WindowList::ALL {

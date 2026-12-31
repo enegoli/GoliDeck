@@ -8,7 +8,7 @@ use egui::{Align2, Color32, FontId, RichText, Sense, Stroke, StrokeKind, Vec2, p
 use crate::config::{Item, ItemKind, Widget, WidgetAction, WidgetCategory, WidgetLook};
 use crate::dock::glass::transparency_enabled;
 use crate::dock::{common_tile, tile_widget, tiles_blurred};
-use crate::i18n::{is_ja, tr};
+use crate::i18n::{is_text, tr, trf};
 use crate::settings::items::{shade_field, widget_look_editor};
 use crate::settings::ui::{self, card, columns, glyph, hint, icon_button, row, segments, slider_row, stage};
 use crate::settings::widget_preview::dock_is_dark;
@@ -39,7 +39,7 @@ impl WidgetView {
 
     /// Where a setting is that was found by the search.
     pub(in crate::settings) fn of_row(label: &str) -> WidgetView {
-        let is = |rows: &[(&str, &str)]| rows.iter().any(|(en, ja)| [*en, *ja].contains(&label));
+        let is = |rows: &[(&str, &str)]| rows.iter().any(|(en, ja)| is_text(label, en, ja));
         if is(&LOOK_ROWS) {
             WidgetView::Look
         } else if is(&[CITY, OWN_LOOK]) {
@@ -445,11 +445,7 @@ impl SettingsApp {
             // Nor without a city.
             self.widget_view = WidgetView::One;
         }
-        self.set_status(if is_ja() {
-            format!("「{}」をドックに追加しました。", action.label())
-        } else {
-            format!("Added \"{}\" to the dock.", action.label())
-        });
+        self.set_status(trf!("Added \"{name}\" to the dock.", "「{name}」をドックに追加しました。", name = action.label()));
     }
 }
 

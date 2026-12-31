@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::state::Dock;
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 
 /// Keys whose character depends on the keyboard layout.
 const LAYOUT_KEYS: [u16; 13] =
@@ -78,11 +78,7 @@ pub fn check(chord: &str) -> Result<String, String> {
         }
         Err(ChordError::Missing) => Err(tr("Enter a key.", "キーを入力してください。").into()),
         Err(ChordError::TooMany) => Err(tr("Up to 8 keys.", "同時に押せるのは 8 キーまでです。").into()),
-        Err(ChordError::Unknown(key)) => Err(if crate::i18n::is_ja() {
-            format!("「{key}」というキーはありません。")
-        } else {
-            format!("Unknown key: {key}")
-        }),
+        Err(ChordError::Unknown(key)) => Err(trf!("Unknown key: {key}", "「{key}」というキーはありません。", key = key)),
     }
 }
 

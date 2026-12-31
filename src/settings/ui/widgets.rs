@@ -361,6 +361,8 @@ pub fn combo<T: Copy + PartialEq>(
     let mut changed = false;
     egui::ComboBox::from_id_salt(id)
         .width(fit(ui, 240.0, 0.0))
+        // Eight lines: a list that ends after the fifth hides that there are more.
+        .height(304.0)
         .selected_text(label(*value))
         .show_ui(ui, |ui| {
             for &v in all {

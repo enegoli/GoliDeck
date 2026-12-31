@@ -91,7 +91,7 @@ impl Field {
                 CLIP_DEFAULT_PRECIS,
                 DEFAULT_QUALITY,
                 0,
-                w!("Yu Gothic UI"),
+                &HSTRING::from(crate::i18n::current().text_font()),
             );
             SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(font.0 as usize)), None);
             SendMessageW(hwnd, EM_SETLIMITTEXT, Some(WPARAM(limit)), None);

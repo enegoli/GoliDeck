@@ -1,7 +1,7 @@
 //! Cities for the world clock and the weather. A widget stores the key of a city; the
 //! position and the time zone come from this list only, never from the PC's location.
 
-use crate::i18n::tr;
+use crate::i18n::{fold, tr};
 
 #[derive(Debug, PartialEq)]
 pub struct Place {
@@ -20,10 +20,10 @@ impl Place {
         tr(self.en, self.ja)
     }
 
-    /// Case-insensitive search in the names of both languages.
+    /// Search in the English, the Japanese and the shown name.
     pub fn matches(&self, query: &str) -> bool {
-        let text = format!("{} {} {}", self.en, self.ja, self.key).to_lowercase();
-        query.to_lowercase().split_whitespace().all(|word| text.contains(word))
+        let text = fold(&format!("{} {} {} {}", self.en, self.ja, self.label(), self.key));
+        fold(query).split_whitespace().all(|word| text.contains(word))
     }
 }
 

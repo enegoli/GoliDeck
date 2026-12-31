@@ -1,5 +1,15 @@
 # GoliDeck
 
+## v0.2.2
+
+- **表示言語**: 簡体字中国語・韓国語・トルコ語を追加しました。ドック、操作パネル、ウィジェット、設定画面、インストーラーが対象です。Windows の表示言語に合わせて自動で選び、設定の「全般」→「言語」でも変えられます。対応していない言語の Windows（繁体字中国語を含む）では英語で表示します。
+- 設定の検索とアイコンライブラリの検索は、表示中の言語の言葉でも探せます。
+- 「言語」で追加した 3 言語のどれかを選ぶと、v0.2.1 以前はその設定ファイルを読めません。前の版に戻すときは、先に「Windows に合わせる」・English・日本語のどれかに戻してください。
+
+GoliDeck is now also available in **Simplified Chinese, Korean and Turkish**: the dock, its panels, the widgets, the settings and the installer. It follows the display language of Windows, or the choice under General → Language. On a Windows in any other language, including Traditional Chinese, it stays in English. The search of the settings and of the icon library also understands words of the language in use.
+
+v0.2.1 and earlier cannot read a settings file in which one of the three new languages was chosen under Language. Before going back to an older version, choose Match Windows, English or Japanese there.
+
 ## v0.2.1
 
 - [#28](https://github.com/enegoli/GoliDeck/issues/28) スタックのグリッド表示とリスト表示で、背景の途中に帯が見える問題を直しました。背景は上から下まで 1 色になります。
