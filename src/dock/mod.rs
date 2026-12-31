@@ -19,6 +19,7 @@ pub mod launch;
 pub mod layout;
 mod menu;
 pub mod motion;
+mod recycle;
 mod render;
 mod running;
 pub mod send_keys;
@@ -671,6 +672,7 @@ impl Dock {
                         if self.registration.is_some() {
                             self.finish_registration();
                         }
+                        self.finish_recycle();
                         self.update_tracking();
                         self.update_window_hover();
                         // Avoid an extra frame between animation ticks. Modal loops
@@ -693,7 +695,9 @@ impl Dock {
                     TIMER_RECYCLE => {
                         self.free_idle_picture(Instant::now());
                         self.free_spare_icons();
-                        self.check_recycle();
+                        if self.window_visible {
+                            self.ask_recycle();
+                        }
                         if self.config_file.blocked()
                             && let Ok(Some(c)) = self.config_file.load(false)
                         {

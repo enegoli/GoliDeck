@@ -117,6 +117,8 @@ try {
             'dock::menu::tests::item_lock_covers_removal_and_history_but_not_settings'
             'dock::frame_layout::tests::frame_layout_hit_separates_fixed_buttons_and_clipped_scroll'
             'dock::gfx::golden::drawing_stays_bit_identical'
+            'dock::recycle::tests::a_slow_recycle_bin_never_holds_up_the_dock'
+            'dock::recycle::tests::a_long_answer_is_followed_by_a_longer_rest'
             'dock::render::separator_tests::skin_separator_keeps_rest_width_under_bubble_zoom'
             'dock::stack::tests::bounded_folder_selection_preserves_order_and_avoids_placeholder_reads'
             'dock::stack::tests::only_visible_local_entries_reach_the_file_loader'
@@ -298,6 +300,7 @@ try {
             $windowsTests = @(
                 'config::interruption::forced_exit_keeps_complete_files'
                 'dock::launch::apartment_tests::failed_apartment_switch_does_not_release_the_callers_com'
+                'dock::recycle::dock_tests::the_icon_follows_the_answer'
                 'images::tests::checks_source_dimensions_before_downscaling'
                 'images::tests::an_icon_on_a_share_is_never_requested'
                 'images::tests::a_program_with_only_small_icons_fills_its_slot'
