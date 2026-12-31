@@ -1,5 +1,12 @@
 # GoliDeck
 
+## v0.2.3
+
+- [#33](https://github.com/enegoli/GoliDeck/issues/33) ドックに「ごみ箱」があると、表示中に約 2 秒ごとに動きが止まることがある問題を直しました。ごみ箱が空かどうかの確認は、削除したファイルが多いほど時間がかかります。この確認を裏で行うようにしたので、その間も拡大やスクロールが続きます。デッキの切り替えも同じ理由で遅れなくなりました。
+- ごみ箱の確認に時間がかかる PC では、確認の間隔を自動で広げます。そのため、空にした後などのアイコンの切り替わりが数秒遅れることがあります。
+
+A dock with the Recycle Bin on it could stop moving about every two seconds while it was shown. Windows needs longer to tell whether the bin is empty the more deleted files it holds, and the dock waited for that. It now asks in the background, so zooming and scrolling go on, and changing decks no longer waits either. Where the answer takes long, the dock asks less often, so the icon can change a few seconds after the bin was filled or emptied.
+
 ## v0.2.2
 
 - **表示言語**: 簡体字中国語・韓国語・トルコ語を追加しました。ドック、操作パネル、ウィジェット、設定画面、インストーラーが対象です。Windows の表示言語に合わせて自動で選び、設定の「全般」→「言語」でも変えられます。対応していない言語の Windows（繁体字中国語を含む）では英語で表示します。

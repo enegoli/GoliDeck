@@ -1,28 +1,18 @@
 //! Folder watchers (skins & folder stacks), background web title/icon fetches,
-//! settings-window hold state, and Recycle Bin polling.
+//! and settings-window hold state.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
-use windows::core::PCWSTR;
 
 use super::skin::Skin;
 use super::state::Dock;
 use super::undo::ItemChange;
 use super::{MAX_FOLDER_WATCHES, TIMER_SETTINGS, TIMER_WATCH, WEB_DONE_QUEUE, WM_APP_WEB_DONE};
-use crate::config::{Item, ItemKind, Layering, StackPreview};
+use crate::config::{Item, Layering, StackPreview};
 use crate::watch::{DirWatch, WatchKind};
-
-pub(crate) fn query_recycle_full() -> bool {
-    let mut info = SHQUERYRBINFO {
-        cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
-        ..Default::default()
-    };
-    unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info).is_ok() && info.i64NumItems > 0 }
-}
 
 impl Dock {
     /// The settings window opened or closed: while it is open the dock is shown whatever
@@ -274,23 +264,5 @@ impl Dock {
                 && self.cfg.position.layering == Layering::Normal)
             || self.hovering
             || self.zoom > 0.0
-    }
-
-    pub(crate) fn check_recycle(&mut self) {
-        if !self.window_visible || !self.shows_kind(ItemKind::RecycleBin) {
-            return;
-        }
-        let full = query_recycle_full();
-        if full != self.recycle_full {
-            self.recycle_full = full;
-            for (i, item) in self.cfg.items.iter().enumerate() {
-                if item.kind == ItemKind::RecycleBin
-                    && let Some(slot) = self.icons.get_mut(i)
-                {
-                    *slot = None;
-                }
-            }
-            self.reload_icons();
-        }
     }
 }

@@ -28,7 +28,6 @@ use super::skin::Skin;
 use super::tiles::Tile;
 use super::undo::{ItemChange, ItemHistory};
 use super::decks::{DeckState, LastDeck};
-use super::watch_web::query_recycle_full;
 use super::{
     HOTKEY_TOGGLE, TIMER_FULLSCREEN, TIMER_POLL, TIMER_RECYCLE, TIMER_WEB_RETRY, dragdrop, glass,
     hotkey, shapes, stack,
@@ -359,7 +358,9 @@ pub struct Dock {
     /// Windows shows the desktop above all windows and the dock stays in front of it.
     pub(super) desktop_shown: bool,
     pub(super) desktop_marker: Option<super::desktop::Marker>,
+    /// As far as known: asking Windows can take long, see `recycle`.
     pub(crate) recycle_full: bool,
+    pub(super) recycle: super::recycle::Watcher,
     pub(crate) hotkey_registered: bool,
     /// The window of another program that last had the focus.
     pub(super) last_foreground: isize,
@@ -518,6 +519,7 @@ impl Dock {
             desktop_shown: false,
             desktop_marker: None,
             recycle_full: false,
+            recycle: super::recycle::Watcher::default(),
             hotkey_registered: false,
             last_foreground: unsafe { GetForegroundWindow() }.0 as isize,
             reload_msg: crate::ipc::reload_message(),
@@ -575,8 +577,13 @@ impl Dock {
         d.ids = (1..=d.cfg.items.len() as u64).collect();
         d.next_id = d.ids.len() as u64 + 1;
         d.dark = glass::is_dark(d.cfg.glass.theme);
+        // A picture that is drawn only once needs the answer now.
+        if offscreen {
+            d.recycle_full = super::recycle::query_full();
+        } else {
+            d.ask_recycle();
+        }
         d.relayout();
-        d.recycle_full = query_recycle_full();
         d.reload_icons();
         Ok(d)
     }
@@ -602,6 +609,8 @@ impl Dock {
         }
         self.check_fullscreen();
         self.configure_tracking(true);
+        // Usually known by now, so the first picture is already the right one.
+        self.finish_recycle();
         self.needs_redraw = true;
         self.frame();
     }

@@ -239,9 +239,7 @@ impl Dock {
         let view = &self.view;
         self.effects.retain(|i, _| view.items.contains(i));
         self.label_cache.retain(|i, _| view.items.contains(i));
-        if self.shows_kind(ItemKind::RecycleBin) {
-            self.recycle_full = super::watch_web::query_recycle_full();
-        }
+        self.ask_recycle();
         self.reload_icons_for_deck();
         self.refresh_watches();
         self.scroll = self.deck_state.scroll.get(&self.deck).copied().unwrap_or(0.0);
